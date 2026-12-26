@@ -6,17 +6,18 @@ Relevo para el próximo agente o desarrollador. Leer antes: `AGENTS.md`, `.agent
 
 Documentos + spike + **Corte 1** + **Corte 2**, y seguir por cortes sin pedir confirmación por cada detalle. Decisiones del usuario: conservar terminal/Ghostty/cliente y escribir la ventana desde cero; documento de workspace propio `sasori`; ramas, commits y comentarios de código en inglés desde el Corte 2.
 
-## Estado del Corte 2
+## Estado del Corte 2 + Corte 2.5
 
-Completo. Próximo: Corte 3 (Files), pantallas 03 y 09, más los estados vacío/loading/error de G06. No quedan pendientes del Corte 2.
+Completo. El Corte 2.5 dejó la sidebar izquierda alineada con la pantalla 01 del diseño. Próximo: Corte 3 (Files), pantallas 03 y 09, más los estados vacío/loading/error de G06. No quedan pendientes del Corte 2/2.5.
 
 Hecho:
 - `sasori-domain::workspace`: proyectos (folder/máquina), spaces, tabs, árbol de splits fila/columna con pesos, foco, zoom, cierre con vecino, reconciliación con terminales vivos, subagentes por `parent`, persistencia JSON versionada. 15 pruebas de dominio (incluye 2, 3 y 4 panes, resize, zoom, reconciliación y round-trip).
 - `sasori-protocol`: `doc.get`/`doc.set`, `terminal.kill`, `machine.list`, eventos `DocChanged`, `parent` en `Terminal`; `USES` exige los métodos nuevos. 18 pruebas de protocolo.
 - `views/shell.rs`: sidebar virtualizada de máquinas, proyectos/worktrees (rama y worktree detectados con `git rev-parse` en segundo plano), agentes y subagentes indentados; tabs con overflow y menú `More (N)`; splits redimensionables con divisores arrastrables y atajos; foco visible, zoom; paleta `Ctrl+P`; alta de proyecto con validación en segundo plano; cierre con confirmación; persistencia en `doc "sasori"` con conflicto y refresco al reconectar/activar ventana; panel Files provisional hasta el Corte 3.
-- Pruebas UI de `shell.rs`: 8 pruebas GPUI (estados de conexión, reconciliación de tabs/subagentes, tick de estado sin reconstrucción, arrastre del divisor de splits, cierre con confirmación, paleta, alta de proyecto, reintento de attach) más la prueba pura de overflow de tabs.
+- Pruebas UI de `shell.rs`: 9 pruebas GPUI (estados de conexión, reconciliación de tabs/subagentes, cabecera de máquina remota, tick de estado sin reconstrucción, arrastre del divisor de splits, cierre con confirmación, paleta, alta de proyecto, reintento de attach) más la prueba pura de overflow de tabs.
+- Corte 2.5 (sidebar visual): búsqueda, `PROJECTS`, proyectos activos/inactivos, tarjeta de space activo con rama/agentes/selección, worktrees inactivos, agentes de proyecto inactivo y footer `Settings`/`Help ?` según la pantalla 01; iconos SVG monocromos propios en `assets/icons/sidebar/`; `ListState` variable para las tarjetas; `git rev-parse` normaliza rutas de subcarpetas. Verificado en pantalla con core aislado y repo de prueba (pantalla 2182x1406). Decisiones en [decisiones.md](decisiones.md), sección «Sidebar visual».
 - Verificado en pantalla con core aislado: `Ctrl+Shift+T`, `Ctrl+Shift+E` (2 y 3 panes), `Ctrl+Shift+D`, zoom, paleta con filtro y Enter, prompt de cierre, y persistencia tras reiniciar la app. El arrastre del divisor se cubre con una prueba GPUI de extremo a extremo (down/move/up sintéticos sobre el hitbox real).
-- Compatibilidad: `just compat` pasa 4/4 en `hc` 0.1.12, 0.1.13, 0.1.15, 0.1.18, 0.1.23 y `herdr-core main` (compilado en `.dev/herdr-core`). `suite`: **254 pruebas en verde** (`219` app + `2` notices + `15` dominio + `18` protocolo), más 4 de compat ignoradas por defecto.
+- Compatibilidad: `just compat` pasa 4/4 en `hc` 0.1.12, 0.1.13, 0.1.15, 0.1.18, 0.1.23 y `herdr-core main` (compilado en `.dev/herdr-core`). `suite`: **255 pruebas en verde** (`220` app + `2` notices + `15` dominio + `18` protocolo), más 4 de compat ignoradas por defecto.
 - Decisiones G02–G05 y persistencia documentadas en [decisiones.md](decisiones.md).
 - `README.md`, `docs/upstream.md` y este relevo actualizados.
 

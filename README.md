@@ -2,7 +2,7 @@
 
 Front-end nativo de escritorio (Rust + GPUI) para [herdr-core](https://github.com/herdrdev/herdr-core). Plataforma principal: Windows 11 ARM64.
 
-**Estado:** Corte 2 (workspace diario) completado. Sidebar de máquinas/proyectos/worktrees/agentes, tabs, splits redimensionables, foco, zoom, paleta, atajos y persistencia del workspace en el documento `sasori` del core; Files y Changes llegan en los cortes 3 y 4.
+**Estado:** Corte 2 (workspace diario) y Corte 2.5 (sidebar izquierda alineada con la pantalla 01) completados. Sidebar de máquinas/proyectos/worktrees/agentes, tabs, splits redimensionables, foco, zoom, paleta, atajos y persistencia del workspace en el documento `sasori` del core; Files y Changes llegan en los cortes 3 y 4.
 
 ## Origen y licencia
 

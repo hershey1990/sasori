@@ -45,6 +45,15 @@ Sasori y la app oficial pueden adjuntarse al mismo terminal del core.
 - Agentes y subagentes: los terminales raíz se agrupan en su proyecto por ruta más larga (o por `parent` si son hijos) y se les asigna una tab automáticamente al reconciliar. Los hijos con `parent` se muestran indentados bajo su agente padre en la sidebar y no abren tab propia hasta que la persona los selecciona. El estado y palabras de atención usan los reportes OSC 7501 del core; no se usan logos de agentes (G11), solo punto de estado y palabra.
 - Un proyecto se puede colapsar; el estado se persiste. Los proyectos sin terminales siguen visibles para poder lanzar uno nuevo en su carpeta.
 
+## Sidebar visual (Corte 2.5; G02, G03, G04, G13, G14)
+
+- La sidebar izquierda sigue la anatomía de la pantalla 01: bajo la barra de título nativa (que ya muestra `Sasori`) va la búsqueda de 208 x 30, la cabecera `PROJECTS` con sus acciones, la lista de proyectos/worktrees/agentes y el pie `Settings` / `Help ?`. Se eliminó la cabecera `Sasori` duplicada del Corte 2.
+- La lista usa `ListState` con medición variable para dibujar tarjetas de espacio activo de 212 px con borde y radio de 8, filas de agente de 25 px seleccionadas en `#383A3F`, worktrees inactivos y proyectos inactivos con sus agentes. Los colores nuevos (`#2A2C30`, `#393B40`, `#969CA5`, etc.) son observados en la captura 01 y quedan provisionales como los demás (G13).
+- Los iconos son máscaras SVG monocromas propias en `assets/icons/sidebar/` teñidas con el color semántico; no se copian logos de agentes del handoff (G11). El icono de agente se elige por `program`, título y `app` del estado (estrella, rombo, documento, robot o terminal).
+- Datos: el proyecto activo usa chevron/rombo y cuenta de agentes; el proyecto inactivo usa carpeta; la tarjeta muestra nombre del space, rama (o carpeta si no hay git), `N agents` y filas de agentes con punto de estado, icono, etiqueta y palabra de atención si bloqueado/falló. La cabecera de la tarjeta agrega el estado de sus terminales. No hay tiempos relativos en el protocolo, así que no se inventan; el lado derecho solo muestra atención.
+- Decisiones para huecos: `primary` es una etiqueta visual de la space activa; el chevron de `N agents` es decorativo hasta que el diseño defina colapsar agentes; `Settings`, `Help ?` y la acción de lista de `PROJECTS` son visuales hasta que existan sus flujos (G10). `+` abre el alta de proyecto y la búsqueda abre la paleta. Los worktrees inactivos se mapean a spaces del proyecto y sus agentes se ven al seleccionarlos; un proyecto inactivo muestra sus agentes directamente como en `sasori-docs`. El footer conserva 67 px y el borde superior de la captura.
+- `git rev-parse` usa `--path-format=absolute` para comparar `--git-dir` y `--git-common-dir` en subcarpetas (antes una ruta relativa podía marcar un proyecto normal como worktree).
+
 ## Interacción, atajos y paleta (G04)
 
 - Botones con hover y estado deshabilitado; las acciones que cambian el estado del core comprueban la conexión (`can_act`). Los campos de la paleta y del alta de proyecto tienen foco visible con borde de acento.
