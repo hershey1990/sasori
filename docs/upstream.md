@@ -29,6 +29,11 @@ Revisar al sincronizar con upstream:
 | `scripts/install-windows.ps1` | Instalador propio en `%LOCALAPPDATA%\Programs\Sasori` y menú Inicio |
 | `scripts/notices.ts`, `scripts/notices.hbs`, `tests/notices.rs`, `licenses/inventory.json` | Generación adaptada a Sasori, salida de cargo-about por archivo en Windows e inventario sin mods ni QuickJS |
 | `justfile` | Recetas aisladas, `install`, `notices` y captura de esquema sin corromper UTF-8 |
+| `crates/sasori-domain/src/workspace.rs` | Modelo propio de proyectos, spaces, tabs, splits, foco y reconciliación con el documento `sasori` |
+| `crates/sasori-protocol/src/client.rs`, `session.rs`, `mapping.rs` | `doc.get`/`doc.set`, `terminal.kill`, eventos de documento y `parent` para subagentes |
+| `src/views/shell.rs` | Shell del Corte 2: sidebar, tabs, panes, zoom, paleta, diálogos y persistencia |
+| `src/keys.rs` | Atajos globales del workspace |
+| `src/services.rs` | Consulta de rama/worktree de git en segundo plano |
 
 ## Sin cambios
 

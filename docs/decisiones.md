@@ -25,15 +25,42 @@ Sasori y la app oficial pueden adjuntarse al mismo terminal del core.
 
 ## Versión mínima del core
 
-`0.1.12` (upstream admite `0.1.11`). En 0.1.11, `hc server status` arranca un core detenido, y Sasori lo usa para saber si está corriendo sin arrancarlo. Verificado con la suite `just compat` en 0.1.12 y 0.1.23.
+`0.1.12` (upstream admite `0.1.11`). En 0.1.11, `hc server status` arranca un core detenido, y Sasori lo usa para saber si está corriendo sin arrancarlo. Verificado con la suite `just compat` en 0.1.12, 0.1.13, 0.1.15, 0.1.18, 0.1.23 y `herdr-core` `main` compilado desde fuente.
 
 ## Ventana y layout (G02, G05)
 
-Corte 1: barra de título nativa de Windows, sidebar fijo de 228 px, un solo pane, ventana mínima 720 × 480. Tabs, splits y la barra de título del diseño son del Corte 2.
+- Ventana mínima 720 × 480, con barra de título nativa de Windows. En Corte 1 solo había un pane; el Corte 2 añade tabs y splits.
+- Sidebar fija de 228 px; panel Files de 240 px a la derecha. El panel Files se oculta automáticamente por debajo de 1000 px de ancho de ventana sin perder la preferencia guardada; `Ctrl+Shift+B` lo muestra u oculta.
+- Tabs de 38 px de alto, entre 96 y 196 px de ancho, con el nombre del terminal activo como fallback; la tab activa conserva su línea de acento. Si no caben, las primeras posiciones quedan visibles, la activa siempre se muestra y el botón `More (N)` abre un menú con todas las tabs.
+- El área central es un árbol de panes fila/columna: admite 1, 2, 3 y 4 panes (o más) anidando splits. Dividir en el mismo eje inserta un hermano; el tamaño inicial se reparte a la mitad del pane objetivo. Los divisores de 3 px se arrastran para redimensionar y los pesos se persisten; `Ctrl+Alt+←/→` ajusta el pane enfocado un 5 %. El redimensionado de la ventana reflowa los panes con `flex_grow`.
+- Foco visible: el pane enfocado tiene borde y cabecera con acento; al pulsar un pane, cambiar de tab o cerrar un pane el foco pasa al pane vecino y el terminal recibe el foco. Zoom muestra solo el pane enfocado y sigue el foco mientras está activo.
+- Cerrar un pane con terminal pide confirmación indicando qué terminal(es) se terminarán en `herdr-core`; cerrar la última pane cierra la tab y deja la space sin tabs. Cerrar una tab enumera todos sus terminales antes de confirmar.
+- Archivos (Corte 3) muestra por ahora el nombre y la carpeta del proyecto, la rama si existe y un aviso de que el árbol llega en el Corte 3; el botón de ocultar ya funciona.
 
-## Interacción (G04)
+## Sidebar, proyectos y agentes (G03)
 
-Botones con hover y estado deshabilitado. Foco de teclado visible y orden de tabulación quedan para el Corte 2. Atajos heredados de herdr-app: `Ctrl+Shift+T` (nuevo terminal), `Ctrl+Shift+C/V`, `Ctrl+Shift+F`.
+- La sidebar se dibuja con una lista uniforme virtualizada y filas de descriptores cacheadas. Se reconstruye solo cuando cambia la estructura del workspace, los proyectos o la lista de terminales; un tick de estado/atención actualiza la fila visible sin reconstruir el documento ni las filas.
+- Máquinas: `Local` siempre está presente; las máquinas remotas salen de `machine.list` cuando el core las conoce. Cada máquina agrupa sus proyectos.
+- Proyectos/folders: se añaden explícitamente con el botón `+` o la paleta mediante un campo de ruta; se guardan en el documento `sasori` con nombre, carpeta y máquina. Un high-level project es también el folder de arranque de sus terminales. En segundo plano se consulta `git rev-parse` para mostrar rama y si es un worktree enlazado; nunca se ejecuta git en el hilo de UI.
+- Agentes y subagentes: los terminales raíz se agrupan en su proyecto por ruta más larga (o por `parent` si son hijos) y se les asigna una tab automáticamente al reconciliar. Los hijos con `parent` se muestran indentados bajo su agente padre en la sidebar y no abren tab propia hasta que la persona los selecciona. El estado y palabras de atención usan los reportes OSC 7501 del core; no se usan logos de agentes (G11), solo punto de estado y palabra.
+- Un proyecto se puede colapsar; el estado se persiste. Los proyectos sin terminales siguen visibles para poder lanzar uno nuevo en su carpeta.
+
+## Interacción, atajos y paleta (G04)
+
+- Botones con hover y estado deshabilitado; las acciones que cambian el estado del core comprueban la conexión (`can_act`). Los campos de la paleta y del alta de proyecto tienen foco visible con borde de acento.
+- Atajos globales: `Ctrl+Shift+T` nuevo terminal/tab, `Ctrl+P` paleta de comandos, `Ctrl+Shift+E` split derecha, `Ctrl+Shift+D` split abajo, `Ctrl+Shift+Z` zoom, `Ctrl+Shift+W` cerrar pane, `Ctrl+Tab` / `Ctrl+Shift+Tab` siguiente/anterior tab, `Ctrl+Shift+B` alternar Files, `Ctrl+Alt+←/→` redimensionar pane. Se conservan los atajos de copiar/pegar/buscar del terminal.
+- Paleta `Ctrl+P`: filtra por etiqueta o atajo, navega con ↑/↓, ejecuta con Enter o clic y cierra con Escape o clic fuera. Incluye nuevo terminal, splits, cerrar pane/tab, zoom, foco siguiente/anterior, tabs, añadir proyecto, alternar Files y refrescar workspace.
+- Escape cierra la paleta, el alta de proyecto, el menú de tabs o una confirmación pendiente y devuelve el foco al terminal activo (o al foco raíz si no hay terminal).
+
+## Persistencia del workspace `sasori`
+
+- Documento opaco `sasori` del core (`doc.get`/`doc.set`) con `version: 1`: proyectos, spaces, tabs, árbol de panes con terminal, foco, zoom, space/tab activa y visibilidad de Files. Las escrituras usan la versión optimista del documento; un conflicto recarga el documento y los eventos `doc` de otros clientes refrescan el estado.
+- Al conectar, al volver a activar la ventana y al recibir un evento `doc`, se relee el documento. Al reconectar se reconcilia con los terminales vivos: se adoptan raíces nuevas, se quitan panes/tabs de terminales desaparecidos y se conservan asociaciones válidas.
+- El documento no guarda contenido de terminal ni credenciales; solo layout y referencias a direcciones del core.
+
+## Compatibilidad y documento en el Corte 2
+
+`just compat` cubre handshake/attach/streams/eventos, core detenido y reiniciado conservando terminales, recuperación tras eventos perdidos y documentos `doc.get`/`doc.set` con conflicto de versión y evento de documento. El documento propio es `sasori`; la app oficial conserva su documento `herdr-app`. Los métodos nuevos usados por Sasori (`terminal.kill`, `doc.get`, `doc.set`) existen desde 0.1.12; `machine.list` se trata como opcional en cores muy viejos.
 
 ## Idioma de la interfaz
 
