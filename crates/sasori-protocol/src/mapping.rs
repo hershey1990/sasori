@@ -33,6 +33,7 @@ pub(crate) fn terminal(record: &Value) -> Option<Terminal> {
         program,
         cwd: t.foreground.map(|f| f.cwd).filter(|cwd| !cwd.is_empty()).unwrap_or(t.cwd),
         status: t.status.map(|s| AgentStatus { state: AgentState::from_word(&s.state), app: s.app, message: s.msg }),
+        parent: t.parent.filter(|p| !p.is_empty()).map(TerminalId::new),
     })
 }
 
@@ -87,5 +88,15 @@ mod tests {
         let mut r = record();
         r.as_object_mut().unwrap().remove("address");
         assert!(terminal(&r).is_none());
+    }
+
+    #[test]
+    fn a_parent_address_is_kept_for_subagent_grouping() {
+        let mut r = record();
+        assert!(terminal(&r).unwrap().parent.is_none());
+        r["parent"] = json!("t1");
+        assert_eq!(terminal(&r).unwrap().parent.map(|p| p.as_str().to_owned()), Some("t1".to_owned()));
+        r["parent"] = Value::Null;
+        assert!(terminal(&r).unwrap().parent.is_none());
     }
 }

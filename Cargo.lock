@@ -5499,6 +5499,10 @@ dependencies = [
 [[package]]
 name = "sasori-domain"
 version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "sasori-protocol"

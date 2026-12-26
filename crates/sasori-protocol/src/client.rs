@@ -65,6 +65,9 @@ pub struct EventLines {
 pub struct Pushed {
     /// A layout document changed, or events were missed: read them again.
     pub docs: bool,
+    /// Names of documents whose change events were seen (empty with `docs`
+    /// means an unknown/all refresh, e.g. after missed events).
+    pub changed_docs: Vec<String>,
     pub terminals: bool,
     /// Events were missed: every terminal was replaced.
     pub resynced: bool,
@@ -153,6 +156,7 @@ impl EventLines {
                     self.seq = p["seq"].as_u64().unwrap_or(self.seq);
                     self.resynced = true;
                     pushed.docs = true;
+                    pushed.changed_docs.clear();
                     pushed.terminals = true;
                     pushed.resynced = true;
                     pushed.changed.clear();
@@ -161,6 +165,9 @@ impl EventLines {
                     self.seq = p["seq"].as_u64().unwrap_or(self.seq);
                     if p["type"] == "doc" {
                         pushed.docs = true;
+                        if let Some(name) = p["data"]["name"].as_str() {
+                            pushed.changed_docs.push(name.to_owned());
+                        }
                     } else if self.apply(p) {
                         pushed.terminals = true;
                         if let Some(address) = p["terminal"].as_str() {
@@ -257,7 +264,7 @@ fn now_ms() -> u64 {
 /// The supported core API generation; a generation change requires a matching app update.
 pub const GENERATION: u64 = 1;
 /// What the app calls on the core: a core without one of them can't run it.
-pub const USES: &[&str] = &["terminal.run", "terminal.attach", "events.subscribe"];
+pub const USES: &[&str] = &["terminal.run", "terminal.kill", "terminal.attach", "doc.get", "doc.set", "events.subscribe"];
 
 #[derive(Debug)]
 pub struct RpcError(pub Value);
@@ -552,6 +559,29 @@ impl Core {
             .ok_or_else(|| anyhow!("terminal.run returned no address: {r}"))
     }
 
+    /// Ends a terminal's program through the core.
+    pub fn kill(&self, terminal: &str) -> Result<()> {
+        self.call("terminal.kill", json!({"terminal": terminal}))?;
+        Ok(())
+    }
+
+    /// Reads one named workspace document and its version.
+    pub fn doc_get(&self, name: &str) -> Result<(Value, u64)> {
+        let result = self.call("doc.get", json!({"name": name}))?;
+        Ok((result.get("value").cloned().unwrap_or(Value::Null), result["version"].as_u64().unwrap_or(0)))
+    }
+
+    /// Writes a named workspace document if its version still matches.
+    pub fn doc_set(&self, name: &str, value: Value, version: u64) -> Result<u64> {
+        let result = self.call("doc.set", json!({"name": name, "value": value, "version": version}))?;
+        result["version"].as_u64().ok_or_else(|| anyhow!("doc.set returned no version"))
+    }
+
+    /// Remote machines configured on this core (optional on very old cores).
+    pub fn machine_list(&self) -> Result<Value> {
+        self.call("machine.list", json!({}))
+    }
+
     /// One subscription includes local and forwarded remote events.
     /// The event stream, and its snapshot (`seq`, `terminals`) to apply it to.
     pub fn subscribe(&self) -> Result<(u32, async_channel::Receiver<Stream>, Value)> {
@@ -726,6 +756,9 @@ mod tests {
         assert!(got.terminals && got.docs, "missed: everything again");
         assert_eq!(addresses(&lines), ["t9"]);
         assert!(lines.push(format!("{}\n", json!({"method": "event", "params": {"seq": 21, "type": "doc"}})).as_bytes()).docs);
+        let got = lines.push(format!("{}\n", json!({"method": "event", "params": {"seq": 22, "type": "doc", "data": {"name": "sasori", "version": 1}}})).as_bytes());
+        assert!(got.docs);
+        assert_eq!(got.changed_docs, ["sasori"]);
     }
 
     #[test]
