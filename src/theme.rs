@@ -31,6 +31,13 @@ pub mod observed {
     pub const STATUS_IDLE: u32 = 0x62676E;
     // Sidebar values observed in design/screens/01-workspace-files@2x.png.
     pub const SIDEBAR_CARD: u32 = 0x2A2C30;
+    pub const TITLEBAR_BG: u32 = 0x17181B;
+    pub const TITLEBAR_CONTROLS: u32 = 0x151619;
+    pub const WINDOW_CONTROL_ICON: u32 = 0xD7D9DC;
+    pub const WINDOW_CONTROL_HOVER: u32 = 0x2A2C30;
+    pub const WINDOW_CLOSE_HOVER: u32 = 0xE81123;
+    pub const TITLEBAR_TEXT: u32 = 0xE2E4E8;
+    pub const TITLEBAR_MUTED: u32 = 0xAEB3BB;
     pub const SIDEBAR_CARD_BORDER: u32 = 0x393B40;
     pub const SIDEBAR_CARD_TITLE: u32 = 0xF1F2F4;
     pub const SIDEBAR_ICON: u32 = 0xAEB6C2;

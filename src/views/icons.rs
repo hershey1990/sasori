@@ -7,8 +7,8 @@ use std::sync::{Arc, OnceLock};
 pub const SEARCH: &[u8] = include_bytes!("../../assets/icons/sidebar/search.svg");
 pub const LIST: &[u8] = include_bytes!("../../assets/icons/sidebar/list.svg");
 pub const PLUS: &[u8] = include_bytes!("../../assets/icons/sidebar/plus.svg");
-pub const CARET_DOWN: &[u8] = include_bytes!("../../assets/icons/sidebar/caret-down.svg");
-pub const CARET_RIGHT: &[u8] = include_bytes!("../../assets/icons/sidebar/caret-right.svg");
+pub const CHEVRON_DOWN: &[u8] = include_bytes!("../../assets/icons/sidebar/chevron-down.svg");
+pub const CHEVRON_RIGHT: &[u8] = include_bytes!("../../assets/icons/sidebar/chevron-right.svg");
 pub const DIAMOND: &[u8] = include_bytes!("../../assets/icons/sidebar/diamond.svg");
 pub const FOLDER: &[u8] = include_bytes!("../../assets/icons/sidebar/folder.svg");
 pub const STAR: &[u8] = include_bytes!("../../assets/icons/sidebar/star.svg");
@@ -17,6 +17,9 @@ pub const DOC: &[u8] = include_bytes!("../../assets/icons/sidebar/doc.svg");
 pub const ROBOT: &[u8] = include_bytes!("../../assets/icons/sidebar/robot.svg");
 pub const TERMINAL: &[u8] = include_bytes!("../../assets/icons/sidebar/terminal.svg");
 pub const GEAR: &[u8] = include_bytes!("../../assets/icons/sidebar/gear.svg");
+pub const WIN_MINIMIZE: &[u8] = include_bytes!("../../assets/icons/sidebar/win-minimize.svg");
+pub const WIN_MAXIMIZE: &[u8] = include_bytes!("../../assets/icons/sidebar/win-maximize.svg");
+pub const WIN_CLOSE: &[u8] = include_bytes!("../../assets/icons/sidebar/win-close.svg");
 
 pub fn icon(data: &'static [u8], width: f32, height: f32, color: Hsla) -> Svg {
     svg().data(data).w(px(width)).h(px(height)).flex_none().text_color(color)
