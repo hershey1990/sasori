@@ -14,8 +14,9 @@ pub struct GitInfo {
 /// Reads the branch and whether `path` is a linked worktree. None when the
 /// folder is not a git checkout (or git fails). Never called on the UI thread.
 pub fn git_info(path: &str) -> Option<GitInfo> {
+    // `--path-format=absolute` keeps a subdirectory's relative common dir comparable to git-dir.
     let output = crate::spawn::command("git")
-        .args(["-C", path, "rev-parse", "--abbrev-ref", "HEAD", "--git-dir", "--git-common-dir"])
+        .args(["-C", path, "rev-parse", "--abbrev-ref", "HEAD", "--path-format=absolute", "--git-dir", "--git-common-dir"])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
