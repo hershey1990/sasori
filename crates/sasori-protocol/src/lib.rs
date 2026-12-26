@@ -10,4 +10,4 @@ mod session;
 
 pub use client::*;
 pub use guard::{assert_off_ui_thread, mark_ui_thread};
-pub use session::{Locate, Session, SessionEvent, start};
+pub use session::{Locate, Located, Session, SessionEvent, start};

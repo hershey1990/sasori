@@ -6,6 +6,8 @@ pub enum ConnectionState {
     Connected { core_version: String },
     /// The connection dropped or an attempt failed; the next one is scheduled.
     Reconnecting { reason: String, attempt: u32, retry_secs: u64 },
+    /// The core stopped after Sasori had connected. Only the person starts it again.
+    Stopped,
     /// No herdr-core was found on this computer.
     NoCore,
     /// The running core can't serve this Sasori. Nothing is run or updated.

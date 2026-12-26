@@ -11,6 +11,8 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 const NO_CORE_RETRY: Duration = Duration::from_secs(5);
+/// How often a stopped core is looked at again, without starting it.
+const STOPPED_RETRY: Duration = Duration::from_secs(3);
 /// The person may update the core; Sasori never does it for them.
 const UPDATE_RETRY: Duration = Duration::from_secs(30);
 const MAX_BACKOFF_SECS: u64 = 10;
@@ -25,8 +27,18 @@ pub enum SessionEvent {
     Removed(TerminalId),
 }
 
-/// The `hc` command of the core to use; Ok(None) when none is installed.
-pub type Locate = Box<dyn FnMut() -> Result<Option<Command>, String> + Send>;
+/// What looking for the core found.
+pub enum Located {
+    /// No herdr-core is installed.
+    Missing,
+    /// Installed but not running, and it may not be started.
+    Stopped,
+    /// Run `connect` with this `hc`.
+    Ready(Command),
+}
+
+/// Finds the core to use. The flag says whether connecting may start it.
+pub type Locate = Box<dyn FnMut(bool) -> Result<Located, String> + Send>;
 
 /// The running session. Dropping it stops retrying.
 pub struct Session {
@@ -34,7 +46,7 @@ pub struct Session {
 }
 
 impl Session {
-    /// Skips the current wait before the next attempt.
+    /// The person asked: try now, starting the core if it is stopped.
     pub fn retry_now(&self) {
         let _ = self.wake.send(());
     }
@@ -51,6 +63,7 @@ enum End {
     /// Nobody listens any more.
     Closed,
     NoCore,
+    Stopped,
     Incompatible(String),
     /// Failed or lost; `connected` if it got as far as subscribing.
     Dropped { reason: String, connected: bool },
@@ -62,12 +75,18 @@ fn run(mut locate: Locate, events: async_channel::Sender<SessionEvent>, woken: m
         return;
     }
     let mut attempt = 0;
+    // Opening Sasori starts the core; later only the person does.
+    let mut may_start = true;
     loop {
-        let (state, wait) = match connection(&mut locate, &events) {
+        let (state, wait) = match connection(&mut locate, may_start, &events) {
             End::Closed => return,
             End::NoCore => (ConnectionState::NoCore, NO_CORE_RETRY),
+            End::Stopped => (ConnectionState::Stopped, STOPPED_RETRY),
             End::Incompatible(message) => (ConnectionState::UpdateRequired { message }, UPDATE_RETRY),
             End::Dropped { reason, connected } => {
+                if connected {
+                    may_start = false;
+                }
                 attempt = if connected { 1 } else { attempt + 1 };
                 let secs = backoff_secs(attempt);
                 (ConnectionState::Reconnecting { reason, attempt, retry_secs: secs }, Duration::from_secs(secs))
@@ -77,7 +96,11 @@ fn run(mut locate: Locate, events: async_channel::Sender<SessionEvent>, woken: m
             return;
         }
         match woken.recv_timeout(wait) {
-            Ok(()) | Err(mpsc::RecvTimeoutError::Timeout) => while woken.try_recv().is_ok() {},
+            Ok(()) => {
+                while woken.try_recv().is_ok() {}
+                may_start = true;
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => return,
         }
     }
@@ -87,11 +110,12 @@ fn backoff_secs(attempt: u32) -> u64 {
     (1u64 << attempt.saturating_sub(1).min(8)).min(MAX_BACKOFF_SECS)
 }
 
-fn connection(locate: &mut Locate, events: &async_channel::Sender<SessionEvent>) -> End {
+fn connection(locate: &mut Locate, may_start: bool, events: &async_channel::Sender<SessionEvent>) -> End {
     let failed = |reason: String| End::Dropped { reason, connected: false };
-    let command = match locate() {
-        Ok(Some(command)) => command,
-        Ok(None) => return End::NoCore,
+    let command = match locate(may_start) {
+        Ok(Located::Ready(command)) => command,
+        Ok(Located::Missing) => return End::NoCore,
+        Ok(Located::Stopped) => return End::Stopped,
         Err(e) => return failed(e),
     };
     let core = match Core::connect(command) {

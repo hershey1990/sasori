@@ -315,16 +315,17 @@ impl Shell {
     fn banner(&self, cx: &mut Context<Self>) -> Option<Div> {
         let (text, tone, retry) = match &self.connection {
             ConnectionState::Connected { .. } => return None,
-            ConnectionState::Connecting => ("Connecting to herdr-core…".to_owned(), observed::TEXT_SECONDARY, false),
+            ConnectionState::Connecting => ("Connecting to herdr-core…".to_owned(), observed::TEXT_SECONDARY, None),
             ConnectionState::Reconnecting { reason, attempt, retry_secs } => {
-                (format!("{reason} Retrying in {retry_secs}s (attempt {attempt})."), observed::STATUS_WORKING, true)
+                (format!("{reason} Retrying in {retry_secs}s (attempt {attempt})."), observed::STATUS_WORKING, Some("Retry now"))
             }
+            ConnectionState::Stopped => ("herdr-core is stopped.".to_owned(), observed::STATUS_WORKING, Some("Start core")),
             ConnectionState::NoCore => (
                 "herdr-core isn't installed. Install it from herdr.dev; Sasori connects on its own.".to_owned(),
                 observed::STATUS_BLOCKED,
-                true,
+                Some("Retry now"),
             ),
-            ConnectionState::UpdateRequired { message } => (message.clone(), declared::STATUS_ERROR, true),
+            ConnectionState::UpdateRequired { message } => (message.clone(), declared::STATUS_ERROR, Some("Retry now")),
         };
         Some(
             div()
@@ -337,7 +338,7 @@ impl Shell {
                 .border_b_1()
                 .border_color(color(observed::BORDER))
                 .child(div().flex_1().min_w_0().text_color(color(tone)).child(text))
-                .when(retry, |d| d.child(button("retry", "Retry now", true, cx.listener(|this, _, _, _| this.retry())))),
+                .when_some(retry, |d, label| d.child(button("retry", label, true, cx.listener(|this, _, _, _| this.retry())))),
         )
     }
 
@@ -417,6 +418,7 @@ impl Shell {
             ConnectionState::Connected { core_version } => format!("Local · herdr-core {core_version}"),
             ConnectionState::Connecting => "Connecting…".to_owned(),
             ConnectionState::Reconnecting { .. } => "Reconnecting…".to_owned(),
+            ConnectionState::Stopped => "Core stopped".to_owned(),
             ConnectionState::NoCore => "No herdr-core".to_owned(),
             ConnectionState::UpdateRequired { .. } => "Update required".to_owned(),
         };

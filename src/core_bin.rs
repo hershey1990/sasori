@@ -27,6 +27,12 @@ pub fn command() -> Command {
     }
 }
 
+/// Whether the core answers, without starting it.
+pub fn is_running() -> bool {
+    sasori_protocol::assert_off_ui_thread("running hc server status");
+    command().args(["server", "status", "--json"]).stdin(Stdio::null()).output().is_ok_and(|out| out.status.success())
+}
+
 fn home() -> PathBuf {
     crate::wsl::home().or_else(std::env::home_dir).unwrap_or_else(|| "/".into())
 }
