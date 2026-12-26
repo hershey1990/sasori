@@ -46,11 +46,11 @@ fn manifest_inputs(manifest: &str) -> String {
 
 #[test]
 fn lock_fingerprint_tracks_third_party_packages_only() {
-    let workspace = BTreeSet::from(["herdr-app"]);
+    let workspace = BTreeSet::from(["sasori"]);
     let lock = r#"
 [[package]]
-name = "herdr-app"
-version = "0.1.7"
+name = "sasori"
+version = "0.1.0"
 [[package]]
 name = "registry-dep"
 version = "1.2.3"
@@ -63,7 +63,7 @@ version = "2.3.4"
     let fingerprint = lock_inputs(lock, &workspace);
     assert_eq!(
         fingerprint,
-        lock_inputs(&lock.replace("0.1.7", "0.1.8"), &workspace)
+        lock_inputs(&lock.replace("0.1.0", "0.1.1"), &workspace)
     );
     for (old, new) in [
         ("1.2.3", "1.2.4"),
@@ -155,6 +155,8 @@ fn third_party_notices_are_current_and_complete() {
         );
     }
     assert!(notices.contains("Cargo dependencies"));
-    assert!(notices.contains("quickjs-jit-sys"));
     assert!(notices.contains("gpui-pre"));
+    assert!(notices.contains("Ghostty"));
+    assert!(!notices.contains("quickjs-jit-sys"));
+    assert!(!notices.contains("herdr-shell"));
 }

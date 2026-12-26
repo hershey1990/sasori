@@ -5,8 +5,7 @@ all-features = true
 [advisories]
 unmaintained = "workspace"
 ignore = [
-    { id = "RUSTSEC-2023-0071", reason = "LLRT crypto needs rsa's sha2 feature, removed in 0.10.0. Remove this exception when LLRT drops rsa or supports a fixed release." },
-    { id = "RUSTSEC-2026-0192", reason = "Herdr shares ttf-parser with GPUI for font parsing. Remove this exception when GPUI and Herdr migrate." },
+    { id = "RUSTSEC-2026-0192", reason = "Sasori shares ttf-parser with GPUI for font parsing. Remove this exception when GPUI migrates." },
 ]
 
 [licenses]
@@ -40,7 +39,3 @@ allow-wildcard-paths = true
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
-allow-git = [
-    "https://github.com/awslabs/llrt",
-    "https://github.com/longbridge/quickjs-jit",
-]

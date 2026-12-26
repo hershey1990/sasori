@@ -1,5 +1,12 @@
 /target
 /dist
+/.dev
 /.brain
 /AGENTS.local.md
 /node_modules
+
+# Third-party agent skills: reinstall from skills-lock.json.
+/.agents/skills/*
+!/.agents/skills/sasori-project/
+/.claude/skills/*
+!/.claude/skills/sasori-project

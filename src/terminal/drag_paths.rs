@@ -1,7 +1,14 @@
 //! Routing and pasting paths without treating another machine's files as local.
 
-use herdr_shell::DraggedPaths;
 use std::path::PathBuf;
+
+/// Paths dragged from a Sasori view, with the machine they're on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DraggedPaths {
+    pub paths: Vec<String>,
+    /// None means this computer.
+    pub on: Option<String>,
+}
 
 fn validate_paths(paths: impl IntoIterator<Item = impl AsRef<str>>) -> Result<(), &'static str> {
     let mut any = false;
@@ -49,13 +56,6 @@ pub(super) fn quote_paths(paths: impl IntoIterator<Item = String>, target: &str,
     let mut out = paths.into_iter().map(quote).collect::<Vec<_>>().join(" ");
     out.push(' ');
     Ok(out)
-}
-
-pub(super) fn unavailable(body: &str) {
-    crate::mods::request(crate::mods::Request::OpenOverlay {
-        id: crate::mods::new_overlay_id(),
-        spec: serde_json::json!({"kind":"toast", "notification":{"title":"File drop unavailable", "body":body, "level":"info"}}),
-    });
 }
 
 #[cfg(test)]

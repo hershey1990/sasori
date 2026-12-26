@@ -62,10 +62,9 @@ pub fn word(text: &str, at: usize) -> Option<Range<usize>> {
 
 /// Bare addresses refer to the hovered terminal's machine, never its names.
 pub fn terminal_address<'a>(word: &str, source: &str, live: impl IntoIterator<Item = &'a str>) -> Option<String> {
-    let address = if word.contains('/') {
-        word.to_owned()
-    } else {
-        crate::mirror::qualify(word, source.split_once('/').map(|(machine, _)| machine))
+    let address = match source.split_once('/') {
+        Some((machine, _)) if !word.contains('/') => format!("{machine}/{word}"),
+        _ => word.to_owned(),
     };
     live.into_iter().any(|a| a == address).then_some(address)
 }
