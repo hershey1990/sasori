@@ -3,6 +3,7 @@
 //! values observed in the screen exports; docs/decisiones.md lists them.
 
 /// Variables declared in the design file.
+#[allow(dead_code)]
 pub mod declared {
     pub const TEXT_PRIMARY: u32 = 0xE6EDF4;
     pub const ACCENT_ACTION: u32 = 0xD2F36B;
@@ -31,6 +32,7 @@ pub mod observed {
 }
 
 /// The row height of lists in the sidebar, as in screen 01.
+#[allow(dead_code)]
 pub const ROW_HEIGHT: f32 = 40.0;
 pub const SIDEBAR_WIDTH: f32 = 228.0;
 pub const HEADER_HEIGHT: f32 = 34.0;

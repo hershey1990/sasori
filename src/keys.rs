@@ -15,7 +15,19 @@ const TERMINAL: &[(&str, &str)] = &[
     ("shift-insert", "terminal.paste"),
 ];
 
-const GLOBAL: &[(&str, &str)] = &[("ctrl-shift-t", "terminal.new")];
+const GLOBAL: &[(&str, &str)] = &[
+    ("ctrl-shift-t", "terminal.new"),
+    ("ctrl-p", "palette.open"),
+    ("ctrl-shift-w", "pane.close"),
+    ("ctrl-shift-e", "pane.split_right"),
+    ("ctrl-shift-d", "pane.split_down"),
+    ("ctrl-shift-z", "pane.zoom"),
+    ("ctrl-shift-b", "pane.files_toggle"),
+    ("ctrl-tab", "tab.next"),
+    ("ctrl-shift-tab", "tab.prev"),
+    ("ctrl-alt-left", "pane.resize_left"),
+    ("ctrl-alt-right", "pane.resize_right"),
+];
 
 fn binding(keys: &'static str, id: &'static str, context: Option<&'static str>) -> KeyBinding {
     KeyBinding::new(keys, ShellAction::new(id), context)

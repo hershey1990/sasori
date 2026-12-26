@@ -78,6 +78,8 @@ pub struct Terminal {
     pub program: String,
     pub cwd: String,
     pub status: Option<AgentStatus>,
+    /// The terminal that started this one, for sub-agent grouping.
+    pub parent: Option<TerminalId>,
 }
 
 impl Terminal {
@@ -113,7 +115,7 @@ mod tests {
     use super::*;
 
     fn terminal() -> Terminal {
-        Terminal { id: TerminalId::new("t1"), name: None, title: String::new(), program: "pwsh".into(), cwd: String::new(), status: None }
+        Terminal { id: TerminalId::new("t1"), name: None, title: String::new(), program: "pwsh".into(), cwd: String::new(), status: None, parent: None }
     }
 
     #[test]

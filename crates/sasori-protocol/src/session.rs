@@ -23,6 +23,9 @@ pub enum SessionEvent {
     Connected(Arc<Core>),
     /// Every live terminal, after subscribing or missing events.
     Reset(Vec<Terminal>),
+    /// A workspace document changed; an empty name means read every document
+    /// again (for example after missed events).
+    DocChanged(String),
     Upsert(Terminal),
     Removed(TerminalId),
 }
@@ -159,6 +162,14 @@ fn connection(locate: &mut Locate, may_start: bool, events: &async_channel::Send
         for event in changes {
             if events.send_blocking(event).is_err() {
                 return End::Closed;
+            }
+        }
+        if pushed.docs {
+            let names = if pushed.resynced { vec![String::new()] } else { pushed.changed_docs };
+            for name in names {
+                if events.send_blocking(SessionEvent::DocChanged(name)).is_err() {
+                    return End::Closed;
+                }
             }
         }
     }

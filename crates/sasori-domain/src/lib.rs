@@ -4,7 +4,9 @@
 mod connection;
 mod store;
 mod terminal;
+mod workspace;
 
 pub use connection::ConnectionState;
 pub use store::{Change, TerminalStore};
 pub use terminal::{AgentState, AgentStatus, Terminal, TerminalId};
+pub use workspace::{PaneNode, Project, Space, SplitAxis, Tab, Workspace, WORKSPACE_DOC, WORKSPACE_VERSION};

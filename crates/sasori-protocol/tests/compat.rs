@@ -191,6 +191,32 @@ fn a_stopped_core_waits_for_the_person_and_a_restarted_one_keeps_terminals() {
 
 #[test]
 #[ignore = "needs herdr-core: just compat"]
+fn workspace_documents_round_trip_with_conflict_checks_and_events() {
+    let private = PrivateCore::new("docs");
+    let _cleanup = Cleanup(private.clone());
+    let (_session, events) = private.session();
+    let (core, _) = connected_core(&events);
+
+    let (initial, zero) = core.doc_get("sasori-test").expect("doc.get missing");
+    assert!(initial.is_null());
+    assert_eq!(zero, 0);
+    let value = json!({"version": 1, "projects": [], "spaces": []});
+    let version = core.doc_set("sasori-test", value.clone(), 0).expect("doc.set");
+    assert_eq!(version, 1);
+    wait_for(&events, "the document event", |e| match e {
+        SessionEvent::DocChanged(name) if name == "sasori-test" => Some(()),
+        _ => None,
+    });
+    let (read, read_version) = core.doc_get("sasori-test").expect("doc.get after set");
+    assert_eq!((read, read_version), (value, 1));
+    let stale = core.doc_set("sasori-test", json!({"stale": true}), 0).expect_err("stale version must conflict");
+    assert_eq!(sasori_protocol::error_kind(&stale), Some("conflict"));
+    let version = core.doc_set("sasori-test", json!({"version": 2}), 1).expect("doc.set v2");
+    assert_eq!(version, 2);
+}
+
+#[test]
+#[ignore = "needs herdr-core: just compat"]
 fn missed_events_are_replaced_by_a_fresh_snapshot() {
     let private = PrivateCore::new("missed");
     let _cleanup = Cleanup(private.clone());

@@ -39,10 +39,11 @@ pub fn attention(status: Option<&AgentStatus>) -> Option<(&'static str, Hsla)> {
 /// A text button; a disabled one neither hovers nor clicks.
 pub fn button(
     id: &'static str,
-    label: &'static str,
+    label: impl Into<gpui::SharedString>,
     enabled: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
+    let label = label.into();
     div()
         .id(id)
         .flex_none()

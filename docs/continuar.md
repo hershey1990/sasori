@@ -4,32 +4,28 @@ Relevo para el próximo agente o desarrollador. Leer antes: `AGENTS.md`, `.agent
 
 ## Alcance acordado
 
-Documentos + spike + **Corte 1**, y parar para revisión. Decisiones del usuario: conservar terminal/Ghostty/cliente y escribir la ventana desde cero; documento de workspace propio `sasori`.
+Documentos + spike + **Corte 1** + **Corte 2**, y seguir por cortes sin pedir confirmación por cada detalle. Decisiones del usuario: conservar terminal/Ghostty/cliente y escribir la ventana desde cero; documento de workspace propio `sasori`; ramas, commits y comentarios de código en inglés desde el Corte 2.
 
-## Estado del Corte 1
+## Estado del Corte 2
 
-Completo. Pendiente antes de seguir: revisión del usuario del PR #1 y aprobación explícita para empezar el Corte 2 (workspace diario). No iniciar el Corte 2 sin esa aprobación.
+Completo. Próximo: Corte 3 (Files), pantallas 03 y 09, más los estados vacío/loading/error de G06. No quedan pendientes del Corte 2.
 
 Hecho:
-- Build nativo Windows ARM64.
-- Mods, QuickJS, telemetría, actualizador e instalador del core eliminados.
-- `sasori-protocol` (tipos generados desde `hc schema`) y `sasori-domain`.
-- Ventana: lista de terminales, adjuntar, crear, estados de conexión.
-- `New terminal`, `Ctrl+Shift+T`, `Core stopped` con `Start core`, copiar, pegar y buscar comprobados en pantalla contra un core aislado.
-- Corregido: tras `Start core`, el visor pierde el terminal y espera al evento `restarted`; `Shell` reintenta el attach cuando llega un `Upsert` del terminal adjunto.
-- Recetas `just` probadas: `build`, `dev`, `test`, `compat` (sin argumento y con ruta), `schema-check`, `schema-update`, `deny`, `notices`, `install` y `hc`.
-- Corregidos `compat` sin argumento y la captura de `hc schema` en PowerShell (UTF-8 sin corromper guiones largos).
-- Pruebas de UI de `src/views/shell.rs`: estados de conexión, selección al aplicar `Reset`/`Upsert`/`Removed`, y reintento de attach tras `Upsert`.
-- Instalador `scripts/install-windows.ps1` y receta `just install`: release, copia atómica con rollback a `%LOCALAPPDATA%\Programs\Sasori`, acceso directo `Sasori.lnk` en el menú Inicio, y copia de `LICENSE`/`THIRD-PARTY-NOTICES`.
-- Licencias: `deny.toml` sin fuentes git de QuickJS/LLRT; `cargo deny check` en verde sin avisos; `THIRD-PARTY-NOTICES` y `licenses/` regenerados con solo las dependencias y componentes actuales (script `just notices` restaurado y adaptado a cargo-about 0.9.3/Bun; test `tests/notices.rs`).
-- Matriz de compatibilidad: `hc` 0.1.12, 0.1.13, 0.1.15, 0.1.18, 0.1.23 y `herdr-core` `main` (`b7a5ad1`, compilado desde fuente) — 3/3 en `compat` en todos. `schema-gen --check` en verde contra 0.1.23 y contra el `hc` construido de `main`.
-- Dos clientes en el mismo terminal comprobado con la app oficial v0.1.21 y core aislado (ver [decisiones.md](decisiones.md), sección G01): con `main`/`size_control` el PTY conserva el tamaño del primer visor y Sasori muestra `Another client is controlling this pane` + `Click to fit`; con 0.1.23 el nuevo `terminal.attach` reclama el tamaño del PTY (114×37 → 162×53).
-- Suite: 237 pruebas en verde (`213` de la app, `2` de notices, `5` de dominio, `17` de protocolo), más `compat` 3/3 por core.
-- Instalación real verificada: `Sasori.exe` en `%LOCALAPPDATA%\Programs\Sasori`, acceso directo en el menú Inicio y arranque del release con entorno aislado.
+- `sasori-domain::workspace`: proyectos (folder/máquina), spaces, tabs, árbol de splits fila/columna con pesos, foco, zoom, cierre con vecino, reconciliación con terminales vivos, subagentes por `parent`, persistencia JSON versionada. 15 pruebas de dominio (incluye 2, 3 y 4 panes, resize, zoom, reconciliación y round-trip).
+- `sasori-protocol`: `doc.get`/`doc.set`, `terminal.kill`, `machine.list`, eventos `DocChanged`, `parent` en `Terminal`; `USES` exige los métodos nuevos. 18 pruebas de protocolo.
+- `views/shell.rs`: sidebar virtualizada de máquinas, proyectos/worktrees (rama y worktree detectados con `git rev-parse` en segundo plano), agentes y subagentes indentados; tabs con overflow y menú `More (N)`; splits redimensionables con divisores arrastrables y atajos; foco visible, zoom; paleta `Ctrl+P`; alta de proyecto con validación en segundo plano; cierre con confirmación; persistencia en `doc "sasori"` con conflicto y refresco al reconectar/activar ventana; panel Files provisional hasta el Corte 3.
+- Pruebas UI de `shell.rs`: 8 pruebas GPUI (estados de conexión, reconciliación de tabs/subagentes, tick de estado sin reconstrucción, arrastre del divisor de splits, cierre con confirmación, paleta, alta de proyecto, reintento de attach) más la prueba pura de overflow de tabs.
+- Verificado en pantalla con core aislado: `Ctrl+Shift+T`, `Ctrl+Shift+E` (2 y 3 panes), `Ctrl+Shift+D`, zoom, paleta con filtro y Enter, prompt de cierre, y persistencia tras reiniciar la app. El arrastre del divisor se cubre con una prueba GPUI de extremo a extremo (down/move/up sintéticos sobre el hitbox real).
+- Compatibilidad: `just compat` pasa 4/4 en `hc` 0.1.12, 0.1.13, 0.1.15, 0.1.18, 0.1.23 y `herdr-core main` (compilado en `.dev/herdr-core`). `suite`: **254 pruebas en verde** (`219` app + `2` notices + `15` dominio + `18` protocolo), más 4 de compat ignoradas por defecto.
+- Decisiones G02–G05 y persistencia documentadas en [decisiones.md](decisiones.md).
+- `README.md`, `docs/upstream.md` y este relevo actualizados.
 
 Pendiente:
-- Nada del Corte 1.
-- Corte 2 (workspace diario) espera aprobación del usuario.
+- Corte 3: Files (pantalla 03 y 09): árbol lazy virtualizado en memoria, `ignore` + `notify` con debounce, búsqueda con estados empty/loading/error, symlinks/junctions, visor, edición con guardado atómico que rechaza sobrescritura externa, apertura en editor externo. El panel derecho actual es un placeholder con carpeta/rama y toggle.
+
+## Corte 1 (histórico)
+
+Completo y fusionado en `develop` (PR #1, merge `0225081`). `New terminal`, `Ctrl+Shift+T`, `Core stopped` + `Start core`, copiar/pegar/buscar, instalador Windows con menú Inicio, licencias regeneradas, suite `compat` y prueba con app oficial + `herdr-core main` (`size_control` conserva el PTY del primer visor; 0.1.23 sin `size_control` lo cambia al último attach). Ver commits del PR #1 y secciones G01/G02–G05 en [decisiones.md](decisiones.md).
 
 ## Entorno (máquina de Gershell)
 
@@ -42,7 +38,8 @@ powershell -ExecutionPolicy Bypass -File scripts\compat.ps1 -Hc <ruta a hc.exe>
 
 - Zig 0.16.0 **x86_64** en `%LOCALAPPDATA%\sasori-tools\` (el ARM64 se cae). Ahí también hay `hc-0.1.11` a `hc-0.1.18` para compatibilidad.
 - `scripts\window-shot.ps1 -ProcessId <pid> -Path x.png` captura solo la ventana de Sasori.
-- `just notices` requiere `cargo-about 0.9.3` (con `--features cli`) y Bun instalados; ya quedaron en esta máquina.
+- `just notices` requiere `cargo-about 0.9.3` (con `--features cli`) y Bun instalados; ya quedaron en esta máquina. Recordar correr `just notices` si cambia `Cargo.lock` o el inventario.
+- `just install` compila release e instala en `%LOCALAPPDATA%\Programs\Sasori` con `Sasori.lnk` en el menú Inicio.
 - La app oficial v0.1.21 y el core aislado se pueden probar con `HERDR_APP_HOME`, `HERDR_CORE_DIRS`, `HERDR_APP_NO_UPDATE=1`, `HERDR_TELEMETRY=0`, `HC_SESSION` y `XDG_*` propios; nunca usar el home/sesión reales.
 - Nunca usar el core real: los builds debug se niegan a arrancar sin entorno aislado. Los builds release instalados respetan las mismas variables de aislamiento.
 
@@ -50,6 +47,6 @@ powershell -ExecutionPolicy Bypass -File scripts\compat.ps1 -Hc <ruta a hc.exe>
 
 - Git flow: `main`, `develop` (rama por defecto), `feature/*` con PR hacia `develop`.
 - Remotes: `origin` = `git@github.com:hershey1990/sasori.git`; `upstream` = `herdrdev/herdr-app`.
-- Autor: `Gershell Lopez <grlopez90@gmail.com>` (configurado en el repo). No usar emails de trabajo.
-- La llave SSH por defecto de `github.com` es la de `hershey1990`. Para `gh`, la cuenta activa es otra: `$env:GH_TOKEN = gh auth token --user hershey1990`.
+- Autor: `Gershell Lopez <grlopez90@gmail.com>` (configurado en el repo). No usar emails de trabajo. Ramas, commits y comentarios de código en inglés.
+- La llave SSH por defecto de `github.com` es la de `hershey1990`. Para `gh`, la cuenta activa es otra: `$env:GH_TOKEN = gh auth token --user hershey1990`; con `gh` indicar siempre `-R hershey1990/sasori` (el remote `upstream` confunde el repo por defecto).
 - El repo es **público**. Las skills de terceros están ignoradas (sin archivos de licencia); se reinstalan según `skills-lock.json`.
