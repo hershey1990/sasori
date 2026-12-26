@@ -29,6 +29,17 @@ pub mod observed {
     pub const STATUS_BLOCKED: u32 = 0xE79770;
     pub const STATUS_DONE: u32 = 0x55BC8E;
     pub const STATUS_IDLE: u32 = 0x62676E;
+    // Sidebar values observed in design/screens/01-workspace-files@2x.png.
+    pub const SIDEBAR_CARD: u32 = 0x2A2C30;
+    pub const SIDEBAR_CARD_BORDER: u32 = 0x393B40;
+    pub const SIDEBAR_HOVER: u32 = 0x32343A;
+    pub const SIDEBAR_MUTED: u32 = 0x969CA5;
+    pub const SIDEBAR_WORKTREE_TEXT: u32 = 0xD5D8DC;
+    pub const SIDEBAR_ICON: u32 = 0xAEB6C2;
+    pub const SIDEBAR_FOOTER_TEXT: u32 = 0xA6AAB2;
+    pub const SIDEBAR_BADGE_BORDER: u32 = 0x4A4D53;
+    pub const FOLDER_ACCENT: u32 = 0xD6A94D;
+    pub const CLAUDE_ACCENT: u32 = 0xD97757;
 }
 
 /// The row height of lists in the sidebar, as in screen 01.

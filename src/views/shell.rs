@@ -3,7 +3,8 @@
 //! Views only draw and send input; core calls and filesystem work run off the
 //! UI thread through background tasks.
 
-use super::widgets::{button, color, status_dot};
+use super::icons;
+use super::widgets::{attention, button, color, status_dot};
 use crate::action::ShellAction;
 use crate::services::GitInfo;
 use crate::terminal::{TerminalEvent, TerminalView};
@@ -11,16 +12,22 @@ use crate::theme::{self, declared, observed};
 use gpui::{prelude::FluentBuilder as _, *};
 use gpui_base::input::{Input, InputEvent, InputState};
 use sasori_domain::{
-    Change, ConnectionState, PaneNode, SplitAxis, Tab, Terminal, TerminalId, TerminalStore, Workspace, WORKSPACE_DOC,
+    AgentState, AgentStatus, Change, ConnectionState, PaneNode, SplitAxis, Tab, Terminal, TerminalId, TerminalStore, Workspace,
+    WORKSPACE_DOC,
 };
 use sasori_protocol::{Core, Session, SessionEvent};
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::ops::Range;
 use std::sync::Arc;
 
 const SIZE_HINT: (u16, u16) = (120, 40);
-const SIDEBAR_ROW_HEIGHT: f32 = 32.0;
+const SIDEBAR_PROJECT_HEIGHT: f32 = 29.0;
+const SIDEBAR_INACTIVE_PROJECT_HEIGHT: f32 = 36.0;
+const SIDEBAR_CARD_TOP_HEIGHT: f32 = 65.0;
+const SIDEBAR_CARD_AGENT_HEIGHT: f32 = 27.0;
+const SIDEBAR_CARD_BOTTOM_HEIGHT: f32 = 8.0;
+const SIDEBAR_WORKTREE_HEIGHT: f32 = 44.0;
+const SIDEBAR_MACHINE_HEIGHT: f32 = 30.0;
 const TAB_BAR_HEIGHT: f32 = 38.0;
 const FILES_PANEL_WIDTH: f32 = 240.0;
 const NARROW_VIEWPORT: f32 = 1000.0;
@@ -86,8 +93,87 @@ struct ProjectInfo {
 enum SidebarRow {
     Machine { key: String, name: String, detail: String, projects: usize },
     Project { project_id: String, active: bool, agent_count: usize },
-    Agent { terminal: TerminalId, depth: usize, has_children: bool },
+    CardTop { space_id: String, project_id: String, terminals: Vec<TerminalId> },
+    Agent { terminal: TerminalId, depth: usize, in_card: bool },
+    CardBottom,
+    Worktree { space_id: String, project_id: String, terminals: Vec<TerminalId> },
+    Gap { height: u16 },
     Empty { text: &'static str },
+}
+
+fn status_priority(state: &AgentState) -> u8 {
+    match state {
+        AgentState::Failed => 5,
+        AgentState::Blocked => 4,
+        AgentState::Working => 3,
+        AgentState::Done => 2,
+        AgentState::Idle => 1,
+        AgentState::Other(_) => 0,
+    }
+}
+
+fn push_agent_rows(rows: &mut Vec<SidebarRow>, terminals: &[&Terminal], in_card: bool) {
+    let ids: Vec<&str> = terminals.iter().map(|terminal| terminal.id.as_str()).collect();
+    let mut children: HashMap<&str, Vec<&Terminal>> = HashMap::new();
+    let mut roots = Vec::new();
+    for terminal in terminals {
+        let parent = terminal
+            .parent
+            .as_ref()
+            .map(|parent| parent.as_str())
+            .filter(|parent| ids.contains(parent) && *parent != terminal.id.as_str());
+        if let Some(parent) = parent {
+            children.entry(parent).or_default().push(*terminal);
+        } else {
+            roots.push(*terminal);
+        }
+    }
+    fn push_rec(rows: &mut Vec<SidebarRow>, terminal: &Terminal, depth: usize, children: &HashMap<&str, Vec<&Terminal>>, seen: &mut Vec<String>, in_card: bool) {
+        if seen.iter().any(|id| id == terminal.id.as_str()) {
+            return;
+        }
+        seen.push(terminal.id.as_str().to_owned());
+        rows.push(SidebarRow::Agent { terminal: terminal.id.clone(), depth, in_card });
+        if let Some(kids) = children.get(terminal.id.as_str()) {
+            for child in kids {
+                push_rec(rows, child, depth + 1, children, seen, in_card);
+            }
+        }
+    }
+    let mut seen = Vec::new();
+    for terminal in roots {
+        push_rec(rows, terminal, 0, &children, &mut seen, in_card);
+    }
+    for terminal in terminals {
+        if !seen.iter().any(|id| id == terminal.id.as_str()) {
+            push_rec(rows, terminal, 0, &children, &mut seen, in_card);
+        }
+    }
+}
+
+fn terminal_icon(terminal: Option<&Terminal>, status: Option<&AgentStatus>) -> (&'static [u8], f32, f32, Hsla) {
+    let mut key = String::new();
+    if let Some(terminal) = terminal {
+        key.push_str(&terminal.program);
+        key.push(' ');
+        key.push_str(&terminal.title);
+        key.push(' ');
+    }
+    if let Some(app) = status.and_then(|status| status.app.as_deref()) {
+        key.push_str(app);
+    }
+    let key = key.to_lowercase();
+    if key.contains("claude") {
+        (icons::STAR, 14.0, 14.0, color(observed::CLAUDE_ACCENT))
+    } else if key.contains("codex") || key.contains("opencode") {
+        (icons::DIAMOND, 14.0, 14.0, color(declared::TEXT_PRIMARY))
+    } else if key.contains("review") {
+        (icons::DOC, 13.0, 15.0, color(declared::TEXT_PRIMARY))
+    } else if status.is_some() {
+        (icons::ROBOT, 16.0, 15.0, color(declared::TEXT_PRIMARY))
+    } else {
+        (icons::TERMINAL, 15.0, 15.0, color(observed::SIDEBAR_ICON))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -188,7 +274,7 @@ pub struct Shell {
     project_info: HashMap<String, ProjectInfo>,
     info_generation: u64,
     sidebar_rows: Vec<SidebarRow>,
-    sidebar_scroll: UniformListScrollHandle,
+    sidebar_list: ListState,
     notice: Option<SharedString>,
     creating: bool,
     palette: Option<PaletteState>,
@@ -239,7 +325,7 @@ impl Shell {
             project_info: HashMap::new(),
             info_generation: 0,
             sidebar_rows: Vec::new(),
-            sidebar_scroll: UniformListScrollHandle::new(),
+            sidebar_list: ListState::new(0, ListAlignment::Top, px(400.0)),
             notice: None,
             creating: false,
             palette: None,
@@ -882,8 +968,46 @@ impl Shell {
         .detach();
     }
 
+    fn terminal_space_id(&self, terminal: &Terminal, live: &[Terminal]) -> Option<String> {
+        if let Some((space, _)) = self.workspace.tab_for_terminal(terminal.id.as_str()) {
+            return Some(space.id.clone());
+        }
+        if let Some(parent) = &terminal.parent {
+            let mut current = parent.clone();
+            for _ in 0..32 {
+                let Some(parent_terminal) = live.iter().find(|candidate| candidate.id == current) else { break };
+                if let Some((space, _)) = self.workspace.tab_for_terminal(parent_terminal.id.as_str()) {
+                    return Some(space.id.clone());
+                }
+                let Some(next) = parent_terminal.parent.clone() else { break };
+                current = next;
+            }
+        }
+        let project_id = self.workspace.project_for_terminal(terminal, live)?;
+        self.workspace
+            .spaces
+            .iter()
+            .find(|space| space.project_id.as_deref() == Some(project_id.as_str()))
+            .map(|space| space.id.clone())
+    }
+
+    fn status_for_terminals(&self, terminals: &[TerminalId]) -> Option<AgentStatus> {
+        let mut best: Option<(u8, AgentStatus)> = None;
+        for id in terminals {
+            let Some(status) = self.store.position(id).and_then(|row| self.store.get(row)).and_then(|terminal| terminal.status.clone()) else {
+                continue;
+            };
+            let priority = status_priority(&status.state);
+            if best.as_ref().is_none_or(|(current, _)| priority > *current) {
+                best = Some((priority, status));
+            }
+        }
+        best.map(|(_, status)| status)
+    }
+
     fn rebuild_sidebar(&mut self) {
         let live = self.live_terminals();
+        let active_space_id = self.workspace.active_space_id();
         let mut rows = Vec::new();
         let mut machine_keys: Vec<(Option<String>, String, String)> = vec![(None, "Local".to_owned(), "this computer".to_owned())];
         for machine in &self.machines {
@@ -898,68 +1022,82 @@ impl Shell {
         }
         for (machine, name, detail) in machine_keys {
             let projects: Vec<&sasori_domain::Project> = self.workspace.projects.iter().filter(|project| project.machine == machine).collect();
-            let inactive = projects.is_empty() && machine.is_some();
-            if inactive {
+            if machine.is_some() {
+                if projects.is_empty() {
+                    continue;
+                }
+                rows.push(SidebarRow::Machine {
+                    key: format!("machine-{}", machine.as_deref().unwrap_or("local")),
+                    name,
+                    detail,
+                    projects: projects.len(),
+                });
+            } else if projects.is_empty() && !self.workspace.projects.is_empty() {
                 continue;
             }
-            rows.push(SidebarRow::Machine {
-                key: format!("machine-{}", machine.as_deref().unwrap_or("local")),
-                name,
-                detail,
-                projects: projects.len(),
-            });
-            if projects.is_empty() {
-                rows.push(SidebarRow::Empty { text: "No projects yet. Use + to add a folder." });
-            }
             for project in projects {
-                let active = self
-                    .workspace
-                    .spaces
-                    .iter()
-                    .find(|space| space.project_id.as_deref() == Some(project.id.as_str()))
-                    .is_some_and(|space| self.workspace.active_space_id().as_deref() == Some(space.id.as_str()));
+                if !rows.is_empty() && !matches!(rows.last(), Some(SidebarRow::Machine { .. })) && !matches!(rows.last(), Some(SidebarRow::Gap { .. })) {
+                    rows.push(SidebarRow::Gap { height: 8 });
+                }
                 let project_terminals: Vec<&Terminal> = live
                     .iter()
                     .filter(|terminal| self.workspace.project_for_terminal(terminal, &live).as_deref() == Some(project.id.as_str()))
                     .collect();
+                let active = self.workspace.spaces.iter().any(|space| {
+                    space.project_id.as_deref() == Some(project.id.as_str()) && active_space_id.as_deref() == Some(space.id.as_str())
+                });
                 rows.push(SidebarRow::Project { project_id: project.id.clone(), active, agent_count: project_terminals.len() });
                 if project.collapsed {
                     continue;
                 }
-                let ids: Vec<&str> = project_terminals.iter().map(|terminal| terminal.id.as_str()).collect();
-                let mut children: HashMap<&str, Vec<&Terminal>> = HashMap::new();
-                let mut roots = Vec::new();
-                for terminal in &project_terminals {
-                    let parent = terminal.parent.as_ref().map(|parent| parent.as_str()).filter(|parent| ids.contains(parent) && *parent != terminal.id.as_str());
-                    if let Some(parent) = parent {
-                        children.entry(parent).or_default().push(terminal);
-                    } else {
-                        roots.push(*terminal);
-                    }
-                }
-                fn push_agents(rows: &mut Vec<SidebarRow>, terminal: &Terminal, depth: usize, children: &HashMap<&str, Vec<&Terminal>>, seen: &mut Vec<String>) {
-                    if !seen.iter().any(|id| id == terminal.id.as_str()) {
-                        seen.push(terminal.id.as_str().to_owned());
-                        let kids = children.get(terminal.id.as_str()).cloned().unwrap_or_default();
-                        let has_children = !kids.is_empty();
-                        rows.push(SidebarRow::Agent { terminal: terminal.id.clone(), depth, has_children });
-                        for child in kids {
-                            push_agents(rows, child, depth + 1, children, seen);
+                if active {
+                    let active_space = active_space_id
+                        .as_deref()
+                        .and_then(|id| self.workspace.space(id))
+                        .filter(|space| space.project_id.as_deref() == Some(project.id.as_str()))
+                        .or_else(|| self.workspace.spaces.iter().find(|space| space.project_id.as_deref() == Some(project.id.as_str())));
+                    let Some(active_space) = active_space else { continue };
+                    let card_terminals: Vec<&Terminal> = project_terminals
+                        .iter()
+                        .copied()
+                        .filter(|terminal| self.terminal_space_id(terminal, &live).as_deref() == Some(active_space.id.as_str()))
+                        .collect();
+                    let card_ids: Vec<TerminalId> = card_terminals.iter().map(|terminal| terminal.id.clone()).collect();
+                    rows.push(SidebarRow::CardTop {
+                        space_id: active_space.id.clone(),
+                        project_id: project.id.clone(),
+                        terminals: card_ids,
+                    });
+                    push_agent_rows(&mut rows, &card_terminals, true);
+                    rows.push(SidebarRow::CardBottom);
+                    let others: Vec<&sasori_domain::Space> = self
+                        .workspace
+                        .spaces
+                        .iter()
+                        .filter(|space| space.project_id.as_deref() == Some(project.id.as_str()) && space.id != active_space.id)
+                        .collect();
+                    if !others.is_empty() {
+                        rows.push(SidebarRow::Gap { height: 7 });
+                        for space in others {
+                            let terminals: Vec<TerminalId> = project_terminals
+                                .iter()
+                                .copied()
+                                .filter(|terminal| self.terminal_space_id(terminal, &live).as_deref() == Some(space.id.as_str()))
+                                .map(|terminal| terminal.id.clone())
+                                .collect();
+                            rows.push(SidebarRow::Worktree { space_id: space.id.clone(), project_id: project.id.clone(), terminals });
                         }
                     }
-                }
-                let mut seen = Vec::new();
-                for terminal in roots {
-                    push_agents(&mut rows, terminal, 0, &children, &mut seen);
-                }
-                for terminal in &project_terminals {
-                    if !seen.iter().any(|id| id == terminal.id.as_str()) {
-                        push_agents(&mut rows, terminal, 0, &children, &mut seen);
-                    }
+                } else {
+                    push_agent_rows(&mut rows, &project_terminals, false);
                 }
             }
         }
+        if rows.is_empty() {
+            rows.push(SidebarRow::Empty { text: "No projects yet. Use + to add a folder." });
+        }
         self.sidebar_rows = rows;
+        self.sidebar_list.reset(self.sidebar_rows.len());
     }
 
     fn palette_commands(&self) -> Vec<Command> {
@@ -1298,6 +1436,101 @@ impl Shell {
     }
 
     fn sidebar(&mut self, cx: &mut Context<Self>) -> Div {
+        let search = div()
+            .id("palette-open")
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(8.0))
+            .h(px(30.0))
+            .mx(px(10.0))
+            .mt(px(10.0))
+            .px(px(10.0))
+            .rounded(px(declared::RADIUS_CONTROL))
+            .bg(color(observed::SURFACE_HOVER))
+            .cursor_pointer()
+            .hover(|style| style.bg(color(observed::SIDEBAR_CARD)))
+            .on_click(cx.listener(|this, _, window, cx| this.open_palette(window, cx)))
+            .child(icons::icon(icons::SEARCH, 14.0, 14.0, color(observed::SIDEBAR_ICON)))
+            .child(div().flex_1().min_w_0().truncate().text_size(px(12.5)).text_color(color(observed::SIDEBAR_ICON)).child("Search or run"))
+            .child(div().flex_none().text_size(px(10.5)).text_color(color(observed::SIDEBAR_MUTED)).child("Ctrl P"));
+
+        let add_enabled = self.connection.can_act();
+        let projects_header = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_between()
+            .h(px(30.0))
+            .mt(px(8.0))
+            .pl(px(15.0))
+            .pr(px(12.0))
+            .child(div().text_size(px(11.0)).font_weight(FontWeight::SEMIBOLD).text_color(color(observed::TEXT_SECONDARY)).child("PROJECTS"))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(div().flex().items_center().justify_center().size(px(20.0)).child(icons::icon(icons::LIST, 10.0, 8.0, color(observed::SIDEBAR_ICON))))
+                    .child(
+                        div()
+                            .id("add-project")
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(20.0))
+                            .rounded(px(4.0))
+                            .when(add_enabled, |button| {
+                                button
+                                    .cursor_pointer()
+                                    .hover(|style| style.bg(color(observed::SIDEBAR_CARD)))
+                                    .on_click(cx.listener(|this, _, window, cx| this.open_project_prompt(window, cx)))
+                            })
+                            .child(icons::icon(icons::PLUS, 10.0, 10.0, color(if add_enabled { observed::SIDEBAR_ICON } else { observed::STATUS_IDLE }))),
+                    ),
+            );
+
+        let list = list(self.sidebar_list.clone(), cx.processor(|this, index: usize, _, cx| this.sidebar_row_element(index, cx)))
+            .flex_1()
+            .min_h_0();
+
+        let footer = div()
+            .flex()
+            .flex_none()
+            .flex_col()
+            .h(px(67.0))
+            .border_t_1()
+            .border_color(color(observed::BORDER))
+            .pt(px(8.0))
+            .px(px(14.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .h(px(22.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_1()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(icons::icon(icons::GEAR, 14.0, 14.0, color(observed::SIDEBAR_FOOTER_TEXT)))
+                            .child(div().text_size(px(12.0)).text_color(color(observed::SIDEBAR_FOOTER_TEXT)).child("Settings")),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_1()
+                            .justify_center()
+                            .items_center()
+                            .gap(px(6.0))
+                            .text_size(px(12.0))
+                            .text_color(color(observed::SIDEBAR_FOOTER_TEXT))
+                            .child("Help")
+                            .child(div().text_color(color(observed::SIDEBAR_ICON)).child("?")),
+                    ),
+            );
+
         div()
             .flex()
             .flex_col()
@@ -1307,188 +1540,423 @@ impl Shell {
             .bg(color(observed::SURFACE_SHELL))
             .border_r_1()
             .border_color(color(observed::BORDER))
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .justify_between()
-                    .h(px(theme::HEADER_HEIGHT))
-                    .px_3()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Sasori"))
-                    .child(button("add-project", "+", self.connection.can_act(), cx.listener(|this, _, window, cx| this.open_project_prompt(window, cx)))),
-            )
-            .child(
-                div()
-                    .id("palette-open")
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .justify_between()
-                    .h(px(30.0))
-                    .mx_2()
-                    .mb_2()
-                    .px_2()
-                    .rounded(px(declared::RADIUS_CONTROL))
-                    .border_1()
-                    .border_color(color(observed::BORDER))
-                    .cursor_pointer()
-                    .hover(|style| style.bg(color(observed::SURFACE_HOVER)))
-                    .on_click(cx.listener(|this, _, window, cx| this.open_palette(window, cx)))
-                    .child(div().text_color(color(observed::TEXT_MUTED)).child("Search or run"))
-                    .child(div().text_size(px(theme::UI_SMALL)).text_color(color(observed::TEXT_MUTED)).child("Ctrl P")),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .justify_between()
-                    .px_3()
-                    .py_1()
-                    .text_size(px(theme::UI_SMALL))
-                    .text_color(color(observed::TEXT_MUTED))
-                    .child("PROJECTS"),
-            )
-            .child(
-                uniform_list("sidebar-rows", self.sidebar_rows.len(), cx.processor(|this, range: Range<usize>, _, cx| this.sidebar_row_elements(range, cx)))
-                    .track_scroll(&self.sidebar_scroll)
-                    .flex_1()
-                    .min_h_0(),
-            )
+            .child(search)
+            .child(projects_header)
+            .child(list)
+            .child(footer)
     }
 
-    fn sidebar_row_elements(&mut self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        range
-            .filter_map(|row_index| self.sidebar_rows.get(row_index).cloned().map(|row| (row_index, row)))
-            .map(|(row_index, row)| match row {
-                SidebarRow::Machine { key, name, detail, projects } => div()
-                    .id(SharedString::from(format!("machine-{row_index}-{key}")))
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap_2()
-                    .h(px(SIDEBAR_ROW_HEIGHT))
-                    .px_3()
-                    .text_size(px(theme::UI_SMALL))
-                    .text_color(color(observed::TEXT_MUTED))
-                    .child(div().flex_none().child("●"))
-                    .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(name))
-                    .child(div().flex_none().truncate().max_w(px(86.0)).child(detail))
-                    .child(div().flex_none().child(projects.to_string()))
-                    .into_any_element(),
-                SidebarRow::Empty { text } => div()
-                    .id(SharedString::from(format!("empty-row-{row_index}")))
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .h(px(SIDEBAR_ROW_HEIGHT))
-                    .px_4()
-                    .text_size(px(theme::UI_SMALL))
-                    .text_color(color(observed::TEXT_MUTED))
-                    .child(text)
-                    .into_any_element(),
-                SidebarRow::Project { project_id, active, agent_count } => {
-                    let Some(project) = self.workspace.project(&project_id).cloned() else { return div().into_any_element(); };
-                    let branch = self.project_info.get(&project_id).and_then(|info| info.branch.clone());
-                    let worktree = self.project_info.get(&project_id).is_some_and(|info| info.worktree);
-                    let detail = match (branch, worktree) {
-                        (Some(branch), true) => format!("worktree · {branch}"),
-                        (Some(branch), false) => format!("folder · {branch}"),
-                        (None, _) => project.path.clone(),
-                    };
-                    let chevron = if project.collapsed { "▸" } else { "▾" };
+    fn sidebar_row_element(&mut self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+        let Some(row) = self.sidebar_rows.get(index).cloned() else { return div().into_any_element() };
+        match row {
+            SidebarRow::Machine { key, name, detail, projects } => div()
+                .id(SharedString::from(format!("machine-{index}-{key}")))
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(8.0))
+                .h(px(SIDEBAR_MACHINE_HEIGHT))
+                .pl(px(15.0))
+                .pr(px(14.0))
+                .text_size(px(10.5))
+                .text_color(color(observed::TEXT_MUTED))
+                .child(div().flex_none().size(px(6.0)).rounded_full().bg(color(observed::SIDEBAR_MUTED)))
+                .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(name.to_uppercase()))
+                .child(div().flex_none().truncate().max_w(px(78.0)).child(detail))
+                .child(div().flex_none().child(projects.to_string()))
+                .into_any_element(),
+            SidebarRow::Empty { text } => div()
+                .id(SharedString::from(format!("empty-row-{index}")))
+                .flex()
+                .flex_none()
+                .items_center()
+                .h(px(32.0))
+                .px(px(15.0))
+                .text_size(px(11.0))
+                .text_color(color(observed::SIDEBAR_MUTED))
+                .child(text)
+                .into_any_element(),
+            SidebarRow::Gap { height } => div().h(px(height as f32)).into_any_element(),
+            SidebarRow::Project { project_id, active, agent_count } => {
+                let Some(project) = self.workspace.project(&project_id).cloned() else { return div().into_any_element() };
+                let select_space = self
+                    .workspace
+                    .spaces
+                    .iter()
+                    .find(|space| space.project_id.as_deref() == Some(project_id.as_str()))
+                    .map(|space| space.id.clone());
+                let on_select = cx.listener(move |this, _, window, cx| {
+                    if let Some(space_id) = select_space.as_deref() {
+                        this.select_space(space_id, window, cx);
+                    }
+                });
+                let count = div().flex_none().text_size(px(11.0)).text_color(color(observed::TEXT_SECONDARY)).child(agent_count.to_string());
+                let is_worktree = self.project_info.get(&project_id).is_some_and(|info| info.worktree);
+                if active {
                     let toggle_project = project_id.clone();
-                    let select_project = project_id.clone();
+                    let chevron = if project.collapsed { icons::CARET_RIGHT } else { icons::CARET_DOWN };
                     div()
                         .id(SharedString::from(format!("project-{project_id}")))
                         .flex()
                         .flex_none()
                         .items_center()
-                        .gap_2()
-                        .h(px(SIDEBAR_ROW_HEIGHT))
-                        .mx_2()
-                        .px_2()
-                        .rounded(px(declared::RADIUS_CONTROL))
+                        .gap(px(7.0))
+                        .h(px(SIDEBAR_PROJECT_HEIGHT))
+                        .pl(px(10.0))
+                        .pr(px(14.0))
                         .cursor_pointer()
-                        .when(active, |row| row.bg(color(observed::SURFACE_SELECTED)))
-                        .when(!active, |row| row.hover(|style| style.bg(color(observed::SURFACE_HOVER))))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            if let Some(space_id) = this.workspace.spaces.iter().find(|space| space.project_id.as_deref() == Some(select_project.as_str())).map(|space| space.id.clone()) {
-                                this.select_space(&space_id, window, cx);
-                            }
-                        }))
+                        .hover(|style| style.bg(color(observed::SURFACE_HOVER)))
+                        .on_click(on_select)
                         .child(
                             div()
                                 .id(SharedString::from(format!("project-toggle-{project_id}")))
+                                .flex()
                                 .flex_none()
+                                .items_center()
+                                .justify_center()
+                                .size(px(16.0))
+                                .rounded(px(4.0))
                                 .cursor_pointer()
-                                .child(chevron)
+                                .hover(|style| style.bg(color(observed::SURFACE_SELECTED)))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     cx.stop_propagation();
                                     this.toggle_project(&toggle_project, window, cx);
-                                })),
+                                }))
+                                .child(icons::icon(chevron, 8.0, 5.0, color(observed::SIDEBAR_ICON))),
                         )
+                        .child(icons::icon(icons::DIAMOND, 16.0, 16.0, color(declared::TEXT_PRIMARY)))
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .child(div().truncate().child(project.name.clone()))
-                                .child(div().truncate().text_size(px(theme::UI_SMALL)).text_color(color(observed::TEXT_MUTED)).child(detail))
+                                .truncate()
+                                .text_size(px(13.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(color(declared::TEXT_PRIMARY))
+                                .child(project.name),
                         )
-                        .child(
-                            div()
-                                .flex_none()
-                                .rounded_full()
-                                .px_1()
-                                .text_size(px(theme::UI_SMALL))
-                                .text_color(color(observed::TEXT_SECONDARY))
-                                .child(agent_count.to_string()),
-                        )
+                        .child(count)
                         .into_any_element()
-                }
-                SidebarRow::Agent { terminal, depth, has_children } => {
-                    let address = terminal.as_str().to_owned();
-                    let data = self.store.position(&terminal).and_then(|row| self.store.get(row)).cloned();
-                    let selected = self.active_terminal().as_deref() == Some(address.as_str());
-                    let label = data.as_ref().map(|t| t.label().to_owned()).unwrap_or_else(|| address.clone());
-                    let detail = data
-                        .as_ref()
-                        .and_then(|t| t.status.as_ref())
-                        .map(|status| status.state.label().to_owned())
-                        .or_else(|| data.as_ref().map(|t| t.folder().to_owned()))
-                        .unwrap_or_default();
-                    let attention = data.as_ref().and_then(|t| crate::views::widgets::attention(t.status.as_ref()));
-                    let dot_source = data.as_ref().and_then(|t| t.status.clone());
+                } else {
                     div()
-                        .id(SharedString::from(format!("agent-{address}")))
+                        .id(SharedString::from(format!("project-{project_id}")))
                         .flex()
                         .flex_none()
                         .items_center()
-                        .gap_2()
-                        .h(px(SIDEBAR_ROW_HEIGHT))
-                        .pl(px(12.0 + depth as f32 * 12.0))
-                        .pr_2()
-                        .mx_2()
-                        .rounded(px(declared::RADIUS_CONTROL))
+                        .gap(px(8.0))
+                        .h(px(SIDEBAR_INACTIVE_PROJECT_HEIGHT))
+                        .pl(px(14.0))
+                        .pr(px(14.0))
                         .cursor_pointer()
-                        .when(selected, |row| row.bg(color(observed::SURFACE_HOVER)))
-                        .hover(|style| style.bg(color(observed::SURFACE_SELECTED)))
-                        .on_click(cx.listener(move |this, _, window, cx| this.open_terminal(TerminalId::new(address.clone()), window, cx)))
-                        .child(status_dot(dot_source.as_ref()))
+                        .hover(|style| style.bg(color(observed::SURFACE_HOVER)))
+                        .on_click(on_select)
+                        .child(icons::icon(
+                            if is_worktree { icons::DIAMOND } else { icons::FOLDER },
+                            if is_worktree { 16.0 } else { 16.0 },
+                            if is_worktree { 16.0 } else { 13.0 },
+                            color(if is_worktree { declared::TEXT_PRIMARY } else { observed::FOLDER_ACCENT }),
+                        ))
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .child(div().truncate().child(label))
-                                .child(div().truncate().text_size(px(theme::UI_SMALL)).text_color(color(observed::TEXT_MUTED)).child(detail))
+                                .truncate()
+                                .text_size(px(13.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(color(declared::TEXT_PRIMARY))
+                                .child(project.name),
                         )
-                        .when(has_children, |row| row.child(div().flex_none().text_size(px(theme::UI_SMALL)).text_color(color(observed::TEXT_MUTED)).child("▾")))
-                        .when_some(attention, |row, (word, tone)| row.child(div().flex_none().text_size(px(theme::UI_SMALL)).text_color(tone).child(word)))
+                        .child(count)
                         .into_any_element()
                 }
+            }
+            SidebarRow::CardTop { space_id, project_id, terminals } => self.sidebar_card_top(&space_id, &project_id, &terminals),
+            SidebarRow::CardBottom => div()
+                .h(px(SIDEBAR_CARD_BOTTOM_HEIGHT))
+                .px(px(8.0))
+                .child(
+                    div()
+                        .size_full()
+                        .bg(color(observed::SIDEBAR_CARD))
+                        .border_l_1()
+                        .border_r_1()
+                        .border_b_1()
+                        .border_color(color(observed::SIDEBAR_CARD_BORDER))
+                        .rounded_bl(px(8.0))
+                        .rounded_br(px(8.0)),
+                )
+                .into_any_element(),
+            SidebarRow::Worktree { space_id, project_id, terminals } => self.sidebar_worktree(&space_id, &project_id, &terminals, cx),
+            SidebarRow::Agent { terminal, depth, in_card } => {
+                if in_card {
+                    self.sidebar_card_agent(&terminal, depth, cx)
+                } else {
+                    self.sidebar_plain_agent(&terminal, depth, cx)
+                }
+            }
+        }
+    }
+
+    fn sidebar_card_top(&self, space_id: &str, project_id: &str, terminals: &[TerminalId]) -> AnyElement {
+        let space = self.workspace.space(space_id);
+        let title = space
+            .map(|space| space.name.clone())
+            .filter(|name| !name.trim().is_empty())
+            .or_else(|| self.workspace.project(project_id).map(|project| project.name.clone()))
+            .unwrap_or_else(|| "space".to_owned());
+        let branch = self
+            .project_info
+            .get(project_id)
+            .and_then(|info| info.branch.clone())
+            .filter(|branch| !branch.trim().is_empty())
+            .or_else(|| space.map(|space| space.folder.clone()))
+            .unwrap_or_default();
+        let status = self.status_for_terminals(terminals);
+        let count = terminals.len();
+        let agents = if count == 1 { "1 agent".to_owned() } else { format!("{count} agents") };
+        div()
+            .h(px(SIDEBAR_CARD_TOP_HEIGHT))
+            .px(px(8.0))
+            .child(
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .bg(color(observed::SIDEBAR_CARD))
+                    .border_t_1()
+                    .border_l_1()
+                    .border_r_1()
+                    .border_color(color(observed::SIDEBAR_CARD_BORDER))
+                    .rounded_tl(px(8.0))
+                    .rounded_tr(px(8.0))
+                    .pt(px(6.0))
+                    .pb(px(1.0))
+                    .child(
+                        div()
+                            .h(px(18.0))
+                            .flex()
+                            .items_center()
+                            .gap(px(7.0))
+                            .pl(px(9.0))
+                            .pr(px(9.0))
+                            .child(status_dot(status.as_ref()))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(13.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(color(declared::TEXT_PRIMARY))
+                                    .child(title),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .h(px(16.0))
+                                    .px(px(7.0))
+                                    .flex()
+                                    .items_center()
+                                    .rounded(px(4.0))
+                                    .border_1()
+                                    .border_color(color(observed::SIDEBAR_BADGE_BORDER))
+                                    .text_size(px(10.0))
+                                    .text_color(color(observed::SIDEBAR_MUTED))
+                                    .child("primary"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .h(px(16.0))
+                            .flex()
+                            .items_center()
+                            .pl(px(23.0))
+                            .pr(px(9.0))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(11.0))
+                                    .text_color(color(observed::SIDEBAR_MUTED))
+                                    .child(branch),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .h(px(22.0))
+                            .flex()
+                            .items_center()
+                            .pl(px(23.0))
+                            .pr(px(10.0))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(11.0))
+                                    .text_color(color(observed::TEXT_SECONDARY))
+                                    .child(agents),
+                            )
+                            .child(icons::icon(icons::CARET_DOWN, 8.0, 5.0, color(observed::SIDEBAR_MUTED))),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn sidebar_card_agent(&mut self, terminal: &TerminalId, depth: usize, cx: &mut Context<Self>) -> AnyElement {
+        let address = terminal.as_str().to_owned();
+        let data = self.store.position(terminal).and_then(|row| self.store.get(row)).cloned();
+        let selected = self.active_terminal().as_deref() == Some(address.as_str());
+        let label = data.as_ref().map(|terminal| terminal.label().to_owned()).unwrap_or_else(|| address.clone());
+        let status = data.as_ref().and_then(|terminal| terminal.status.clone());
+        let attention = attention(status.as_ref());
+        let (icon_data, icon_w, icon_h, icon_color) = terminal_icon(data.as_ref(), status.as_ref());
+        let left = 9.0 + depth as f32 * 14.0;
+        div()
+            .h(px(SIDEBAR_CARD_AGENT_HEIGHT))
+            .px(px(8.0))
+            .child(
+                div()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .bg(color(observed::SIDEBAR_CARD))
+                    .border_l_1()
+                    .border_r_1()
+                    .border_color(color(observed::SIDEBAR_CARD_BORDER))
+                    .px(px(5.0))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("agent-{address}")))
+                            .h(px(25.0))
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .rounded(px(declared::RADIUS_CONTROL))
+                            .pl(px(left))
+                            .pr(px(9.0))
+                            .cursor_pointer()
+                            .when(selected, |row| row.bg(color(observed::SURFACE_SELECTED)))
+                            .when(!selected, |row| row.hover(|style| style.bg(color(observed::SIDEBAR_HOVER))))
+                            .on_click(cx.listener(move |this, _, window, cx| this.open_terminal(TerminalId::new(address.clone()), window, cx)))
+                            .child(status_dot(status.as_ref()))
+                            .child(icons::icon(icon_data, icon_w, icon_h, icon_color))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(12.5))
+                                    .text_color(color(declared::TEXT_PRIMARY))
+                                    .child(label),
+                            )
+                            .when_some(attention, |row, (word, tone)| {
+                                row.child(div().flex_none().text_size(px(11.0)).text_color(tone).child(word))
+                            }),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn sidebar_plain_agent(&mut self, terminal: &TerminalId, depth: usize, cx: &mut Context<Self>) -> AnyElement {
+        let address = terminal.as_str().to_owned();
+        let data = self.store.position(terminal).and_then(|row| self.store.get(row)).cloned();
+        let label = data.as_ref().map(|terminal| terminal.label().to_owned()).unwrap_or_else(|| address.clone());
+        let status = data.as_ref().and_then(|terminal| terminal.status.clone());
+        let subtitle = data
+            .as_ref()
+            .map(|terminal| {
+                let folder = terminal.folder();
+                if folder.is_empty() {
+                    terminal.status.as_ref().map(|status| status.state.label().to_owned()).unwrap_or_default()
+                } else {
+                    folder.to_owned()
+                }
             })
-            .collect()
+            .unwrap_or_default();
+        div()
+            .id(SharedString::from(format!("agent-{address}")))
+            .h(px(SIDEBAR_WORKTREE_HEIGHT))
+            .w_full()
+            .flex()
+            .items_start()
+            .gap(px(12.0))
+            .pl(px(14.0 + depth as f32 * 12.0))
+            .pr(px(12.0))
+            .cursor_pointer()
+            .hover(|style| style.bg(color(observed::SIDEBAR_HOVER)))
+            .on_click(cx.listener(move |this, _, window, cx| this.open_terminal(TerminalId::new(address.clone()), window, cx)))
+            .child(div().flex_none().h(px(16.0)).mt(px(5.0)).flex().items_center().child(status_dot(status.as_ref())))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .pt(px(5.0))
+                    .child(
+                        div()
+                            .h(px(16.0))
+                            .truncate()
+                            .text_size(px(12.5))
+                            .text_color(color(observed::SIDEBAR_WORKTREE_TEXT))
+                            .child(label),
+                    )
+                    .child(div().h(px(15.0)).truncate().text_size(px(10.5)).text_color(color(observed::SIDEBAR_MUTED)).child(subtitle)),
+            )
+            .into_any_element()
+    }
+
+    fn sidebar_worktree(&mut self, space_id: &str, project_id: &str, terminals: &[TerminalId], cx: &mut Context<Self>) -> AnyElement {
+        let space = self.workspace.space(space_id).cloned();
+        let title = space
+            .as_ref()
+            .map(|space| space.name.clone())
+            .filter(|name| !name.trim().is_empty())
+            .or_else(|| self.workspace.project(project_id).map(|project| project.name.clone()))
+            .unwrap_or_else(|| "worktree".to_owned());
+        let branch = self
+            .project_info
+            .get(project_id)
+            .and_then(|info| info.branch.clone())
+            .filter(|branch| !branch.trim().is_empty())
+            .or_else(|| space.as_ref().map(|space| space.folder.clone()))
+            .unwrap_or_default();
+        let status = self.status_for_terminals(terminals);
+        let click_space = space_id.to_owned();
+        div()
+            .id(SharedString::from(format!("worktree-{space_id}")))
+            .h(px(SIDEBAR_WORKTREE_HEIGHT))
+            .w_full()
+            .flex()
+            .items_start()
+            .gap(px(12.0))
+            .pl(px(14.0))
+            .pr(px(12.0))
+            .cursor_pointer()
+            .hover(|style| style.bg(color(observed::SIDEBAR_HOVER)))
+            .on_click(cx.listener(move |this, _, window, cx| this.select_space(&click_space, window, cx)))
+            .child(div().flex_none().h(px(16.0)).mt(px(5.0)).flex().items_center().child(status_dot(status.as_ref())))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .pt(px(5.0))
+                    .child(
+                        div()
+                            .h(px(16.0))
+                            .truncate()
+                            .text_size(px(12.5))
+                            .text_color(color(observed::SIDEBAR_WORKTREE_TEXT))
+                            .child(title),
+                    )
+                    .child(div().h(px(15.0)).truncate().text_size(px(10.5)).text_color(color(observed::SIDEBAR_MUTED)).child(branch)),
+            )
+            .into_any_element()
     }
 
     fn tab_label(&self, tab: &Tab) -> String {
@@ -2299,9 +2767,20 @@ mod tests {
             assert!(shell.workspace.tab_for_terminal("t1").is_some());
             assert!(shell.workspace.tab_for_terminal("t2").is_none(), "a subagent does not get its own tab");
             assert!(shell.workspace.tab_for_terminal("t3").is_some());
-            assert!(shell.sidebar_rows.iter().any(|row| matches!(row, SidebarRow::Agent { terminal, depth: 1, .. } if terminal.as_str() == "t2")));
-            assert!(shell.sidebar_rows.iter().any(|row| matches!(row, SidebarRow::Machine { .. })));
+            assert!(shell.sidebar_rows.iter().any(|row| matches!(row, SidebarRow::Agent { terminal, depth: 1, in_card: true, .. } if terminal.as_str() == "t2")));
+            assert!(!shell.sidebar_rows.iter().any(|row| matches!(row, SidebarRow::Machine { .. })), "local projects need no machine header");
+            assert!(shell.sidebar_rows.iter().any(|row| matches!(row, SidebarRow::CardTop { .. })));
             assert!(shell.sidebar_rows.iter().any(|row| matches!(row, SidebarRow::Project { agent_count: 2, .. })));
+        });
+    }
+
+    #[gpui::test]
+    fn remote_projects_keep_a_machine_header(cx: &mut TestAppContext) {
+        let (shell, cx) = loaded_shell(cx);
+        apply(&shell, cx, SessionEvent::Reset(vec![terminal("vps/t1", "remote", "/srv/app", None)]));
+        shell.read_with(cx, |shell, _| {
+            assert!(shell.sidebar_rows.iter().any(|row| matches!(row, SidebarRow::Machine { name, .. } if name == "vps")));
+            assert!(shell.sidebar_rows.iter().any(|row| matches!(row, SidebarRow::Project { .. })));
         });
     }
 
