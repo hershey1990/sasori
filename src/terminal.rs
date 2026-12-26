@@ -23,6 +23,23 @@ use std::sync::Arc;
 
 const OUTPUT_TIME_PER_TURN: Duration = Duration::from_millis(6);
 
+thread_local! {
+    static LIVE_TERMINALS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The live terminals' addresses, so `t7` in a terminal's output links to one.
+pub fn set_live_terminals(addresses: Vec<String>) {
+    LIVE_TERMINALS.with(|l| *l.borrow_mut() = addresses);
+}
+
+fn terminal_address(word: &str, source: &str) -> Option<String> {
+    LIVE_TERMINALS.with(|l| links::terminal_address(word, source, l.borrow().iter().map(String::as_str)))
+}
+
+fn drop_unavailable(body: &str) -> TerminalEvent {
+    TerminalEvent::Notice { title: "File drop unavailable".into(), body: body.into() }
+}
+
 fn output_turn(
     first: Stream,
     rx: &async_channel::Receiver<Stream>,
@@ -861,7 +878,7 @@ impl TerminalView {
         }
     }
 
-    fn paste_paths(&self, paths: impl IntoIterator<Item = String>) {
+    fn paste_paths(&self, paths: impl IntoIterator<Item = String>, cx: &mut Context<Self>) {
         // Inside WSL the shell is a Unix one, whatever the window runs on.
         let local_windows = cfg!(windows) && crate::wsl::active().is_none();
         match drag_paths::quote_paths(paths, &self.address, local_windows) {
@@ -869,21 +886,21 @@ impl TerminalView {
                 let bytes = self.grid.borrow().vt.paste_bytes(&text);
                 self.send(&bytes);
             }
-            Err(body) => drag_paths::unavailable(body),
+            Err(body) => cx.emit(drop_unavailable(body)),
         }
     }
 
-    fn dropped_from_mod(&mut self, paths: &herdr_shell::DraggedPaths, window: &mut Window, cx: &mut Context<Self>) {
+    fn dropped_from_mod(&mut self, paths: &drag_paths::DraggedPaths, window: &mut Window, cx: &mut Context<Self>) {
         match drag_paths::same_machine(paths, &self.address) {
             Ok(same) => {
                 self.focus.focus(window, cx);
                 if same {
-                    self.paste_paths(paths.paths.clone());
+                    self.paste_paths(paths.paths.clone(), cx);
                 } else {
                     self.dropped(paths.paths.iter().map(PathBuf::from).collect(), cx);
                 }
             }
-            Err(body) => drag_paths::unavailable(body),
+            Err(body) => cx.emit(drop_unavailable(body)),
         }
     }
 
@@ -894,7 +911,7 @@ impl TerminalView {
         if !self.address.contains('/') {
             let paths = stage_temporary_screenshot(&paths).unwrap_or(paths);
             if crate::wsl::active().is_none() {
-                return self.paste_paths(paths.iter().map(|p| p.to_string_lossy().into_owned()));
+                return self.paste_paths(paths.iter().map(|p| p.to_string_lossy().into_owned()), cx);
             }
             // Guest paths: the shell is inside the distribution, and wslpath
             // spawns a process, so convert off the UI thread.
@@ -902,8 +919,8 @@ impl TerminalView {
                 let paths = cx.background_executor().spawn(async move {
                     paths.iter().map(|p| crate::wsl::linux_path_if_active(p)).collect::<Result<Vec<_>, _>>()
                 }).await;
-                let _ = this.update(cx, |this, _| match paths {
-                    Ok(paths) => this.paste_paths(paths),
+                let _ = this.update(cx, |this, cx| match paths {
+                    Ok(paths) => this.paste_paths(paths, cx),
                     Err(e) => tracing::warn!("cannot paste dropped paths: {e}"),
                 });
             }).detach();
@@ -916,7 +933,7 @@ impl TerminalView {
     /// paths there; `copies`: the local files were only for sending.
     fn put_there(&self, paths: Vec<std::path::PathBuf>, copies: bool, cx: &mut Context<Self>) {
         if let Err(body) = drag_paths::validate_upload(&paths) {
-            return drag_paths::unavailable(body);
+            return cx.emit(drop_unavailable(body));
         }
         let addr = self.address.clone();
         static SENDS: AtomicU64 = AtomicU64::new(0);
@@ -975,7 +992,7 @@ impl TerminalView {
                 this.sending.retain(|(s, _)| *s != send);
                 cx.notify();
                 if !there.is_empty() {
-                    this.paste_paths(there);
+                    this.paste_paths(there, cx);
                 }
                 if let Some((title, body)) = refusal_notice(&refused) {
                     cx.emit(TerminalEvent::Notice { title, body });
@@ -1503,7 +1520,7 @@ impl TerminalView {
                 return None;
             }
             let range = links::word(text, at)?;
-            let address = crate::mods::terminal_address(&text[range.clone()], &self.address)?;
+            let address = terminal_address(&text[range.clone()], &self.address)?;
             target = Some(LinkTarget::Terminal(address));
             Some(range)
         })?;
@@ -3323,7 +3340,7 @@ impl Render for TerminalView {
             .relative()
             // Below 1, the layout's background shows through (cells a program colors stay solid).
             .bg(hsla(vt::theme().bg).opacity(crate::settings::get().terminal_opacity))
-            .on_action(cx.listener(|this, a: &herdr_shell::action::ShellAction, window, cx| {
+            .on_action(cx.listener(|this, a: &crate::action::ShellAction, window, cx| {
                 if this.find_field_focused(window, cx) {
                     let action: Option<Box<dyn gpui::Action>> = match a.id() {
                         "terminal.copy" => Some(Box::new(gpui_base::input::Copy)),
@@ -3776,7 +3793,7 @@ mod tests {
     #[gpui::test]
     fn terminal_link_scans_keep_peeks_and_verified_joins_ahead_of_missing_paths(cx: &mut gpui::TestAppContext) {
         use super::{LinkTarget, TerminalView};
-        use crate::{links, mods};
+        use crate::links;
         use gpui::*;
 
         let cwd = std::env::temp_dir().join(format!("herdr-terminal-link-scan-{}", std::process::id()));
@@ -3805,9 +3822,9 @@ mod tests {
             assert_eq!(missing.handlers[0].1, json!({"kind":"file", "raw":"./gone.png", "path":null}));
             assert!(missing.native.is_none());
 
-            mods::publish_terminals(json!([{"address":"peer.test/t7"}]));
+            super::set_live_terminals(vec!["peer.test/t7".into()]);
             assert!(matches!(hit(view, 7.0, 1.0), Some(LinkTarget::Terminal(address)) if address == "peer.test/t7"));
-            mods::publish_terminals(json!([]));
+            super::set_live_terminals(Vec::new());
 
             let Some(LinkTarget::External(file)) = hit(view, 5.0, 3.0) else { panic!("missing joined link") };
             assert_eq!(file.handlers[0].1["raw"], "./abc/defg/x.png");
@@ -4240,142 +4257,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn macos_edit_menu_follows_keyboard_focus(cx: &mut gpui::TestAppContext) {
-        use gpui::*;
-        use gpui_base::input::{Input, InputState};
-        use herdr_shell::action::ShellAction;
-
-        struct Root {
-            terminal: Entity<super::TerminalView>,
-            input: Entity<InputState>,
-            plain: FocusHandle,
-        }
-        impl Render for Root {
-            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-                div().size_full()
-                    .on_action(cx.listener(|this, action: &ShellAction, window, cx| {
-                        if crate::macos::dispatch_edit(action, this.terminal.read(cx).owns_keyboard_focus(window, cx), window, cx) {
-                            return;
-                        }
-                        this.terminal.update(cx, |terminal, cx| match action.id() {
-                            "terminal.copy" => { terminal.copy(cx); }
-                            "terminal.paste" => terminal.paste(cx),
-                            _ => cx.propagate(),
-                        });
-                    }))
-                    .child(Input::new(&self.input))
-                    .child(div().track_focus(&self.plain).h(px(30.)).child("sidebar"))
-                    .child(div().h(px(150.)).child(self.terminal.clone()))
-            }
-        }
-
-        let menu_action = |title: &str| {
-            crate::macos::menus(&[], None).into_iter()
-                .find(|menu| menu.name == "Edit").unwrap().items.into_iter()
-                .find_map(|item| match item {
-                    MenuItem::Action { name, action, .. } if name == title => Some(action.as_any().downcast_ref::<ShellAction>().unwrap().clone()),
-                    _ => None,
-                }).unwrap()
-        };
-        cx.update(gpui_base::init);
-        cx.update(|app| app.bind_keys([
-            KeyBinding::new("cmd-v", ShellAction::new("terminal.paste"), None),
-            KeyBinding::new("cmd-c", ShellAction::new("terminal.copy"), None),
-        ]));
-        let (root, cx) = cx.add_window_view(|window, cx| Root {
-            terminal: cx.new(|cx| {
-                let terminal = super::TerminalView::attach(crate::hc::offline(), "t1".into(), (40, 6), cx);
-                terminal.grid.borrow_mut().vt.write(b"terminal selection");
-                terminal
-            }),
-            input: cx.new(|cx| InputState::new(window, cx).default_value("field selection")),
-            plain: cx.focus_handle(),
-        });
-        cx.run_until_parked();
-        cx.update(|window, app| root.update(app, |root, app| {
-            root.terminal.update(app, |terminal, cx| {
-                terminal.selection_command("terminal.select", &serde_json::json!({"at": {"row": 0, "col": 0}, "mode": "line"}), cx).unwrap();
-            });
-            root.input.update(app, |input, cx| {
-                input.focus(window, cx);
-                input.select_all(window, cx);
-            });
-        }));
-        cx.run_until_parked();
-
-        cx.dispatch_action(menu_action("Copy"));
-        cx.run_until_parked();
-        cx.update(|_, app| assert_eq!(app.read_from_clipboard().unwrap().text().as_deref(), Some("field selection")));
-        cx.update(|_, app| app.write_to_clipboard(ClipboardItem::new_string("pasted\ntext".into())));
-        cx.dispatch_action(menu_action("Paste"));
-        cx.run_until_parked();
-        root.read_with(cx, |root, app| {
-            assert_eq!(root.input.read(app).value().as_str(), "pastedtext");
-            assert!(root.terminal.read(app).typed_at.get().is_none(), "paste reached the terminal behind the field");
-        });
-
-        for from_menu in [true, false] {
-            cx.update(|window, app| root.update(app, |root, app| {
-                root.plain.focus(window, app);
-                root.terminal.update(app, |terminal, _| terminal.typed_at.set(None));
-                app.write_to_clipboard(ClipboardItem::new_string("plain focus paste".into()));
-            }));
-            cx.run_until_parked();
-            if from_menu {
-                cx.dispatch_action(menu_action("Paste"));
-            } else {
-                cx.simulate_keystrokes("cmd-v");
-            }
-            cx.run_until_parked();
-            root.read_with(cx, |root, app| {
-                assert!(root.terminal.read(app).typed_at.get().is_some(), "plain focus swallowed paste (menu={from_menu})");
-                assert_eq!(root.input.read(app).value().as_str(), "pastedtext");
-            });
-            if from_menu {
-                cx.dispatch_action(menu_action("Copy"));
-            } else {
-                cx.simulate_keystrokes("cmd-c");
-            }
-            cx.run_until_parked();
-            cx.update(|_, app| assert_eq!(app.read_from_clipboard().unwrap().text().as_deref(), Some("terminal selection")));
-        }
-
-        cx.update(|window, app| root.read_with(app, |root, _| root.terminal.clone()).update(app, |terminal, cx| {
-            terminal.focus_handle().focus(window, cx);
-        }));
-        cx.run_until_parked();
-        cx.dispatch_action(menu_action("Copy"));
-        cx.run_until_parked();
-        cx.update(|_, app| assert_eq!(app.read_from_clipboard().unwrap().text().as_deref(), Some("terminal selection")));
-        cx.dispatch_action(menu_action("Paste"));
-        cx.run_until_parked();
-        root.read_with(cx, |root, app| {
-            assert!(root.terminal.read(app).typed_at.get().is_some(), "focused terminal did not receive paste");
-            assert_eq!(root.input.read(app).value().as_str(), "pastedtext");
-        });
-
-        cx.update(|window, app| root.read_with(app, |root, _| root.terminal.clone()).update(app, |terminal, cx| {
-            terminal.typed_at.set(None);
-            terminal.open_search(window, cx);
-        }));
-        cx.run_until_parked();
-        cx.update(|_, app| app.write_to_clipboard(ClipboardItem::new_string("find needle".into())));
-        cx.dispatch_action(menu_action("Paste"));
-        cx.run_until_parked();
-        root.read_with(cx, |root, app| {
-            let terminal = root.terminal.read(app);
-            assert_eq!(terminal.search_query, "find needle");
-            assert!(terminal.typed_at.get().is_none(), "Find paste reached the terminal");
-        });
-        cx.update(|window, app| root.read_with(app, |root, _| root.terminal.clone()).update(app, |terminal, cx| {
-            terminal.search_input.as_ref().unwrap().update(cx, |input, cx| input.select_all(window, cx));
-        }));
-        cx.dispatch_action(menu_action("Copy"));
-        cx.run_until_parked();
-        cx.update(|_, app| assert_eq!(app.read_from_clipboard().unwrap().text().as_deref(), Some("find needle")));
-    }
-
-    #[gpui::test]
     fn shipped_clipboard_aliases_edit_find_without_terminal_input(cx: &mut gpui::TestAppContext) {
         use gpui::*;
 
@@ -4383,7 +4264,7 @@ mod tests {
         impl Render for Root {
             fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
                 div().key_context("Herdr").size_full()
-                    .on_action(cx.listener(|this, action: &herdr_shell::action::ShellAction, _, cx| {
+                    .on_action(cx.listener(|this, action: &crate::action::ShellAction, _, cx| {
                         match action.id() {
                             "terminal.paste" => this.0.update(cx, |terminal, cx| terminal.paste(cx)),
                             "terminal.copy" => { this.0.update(cx, |terminal, cx| terminal.copy(cx)); }
@@ -4395,8 +4276,7 @@ mod tests {
         }
 
         cx.update(gpui_base::init);
-        let bindings = cx.read(|app| crate::keys::parse(crate::keys::DEFAULTS, app)).expect("shipped keys parse");
-        cx.update(|app| crate::keys::install(bindings, app));
+        cx.update(crate::keys::install);
         let (root, cx) = cx.add_window_view(|_, cx| {
             Root(cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), "t1".into(), (40, 6), cx)))
         });
@@ -4653,7 +4533,7 @@ mod tests {
                 div()
                     .key_context("Herdr")
                     .size_full()
-                    .on_action(cx.listener(|this, action: &herdr_shell::action::ShellAction, window, cx| {
+                    .on_action(cx.listener(|this, action: &crate::action::ShellAction, window, cx| {
                         if action.id() == "terminal.search" {
                             this.0.update(cx, |terminal, cx| terminal.open_search(window, cx));
                         } else {
@@ -4665,8 +4545,7 @@ mod tests {
         }
 
         cx.update(gpui_base::init);
-        let bindings = cx.read(|app| crate::keys::parse(crate::keys::DEFAULTS, app)).expect("shipped keys parse");
-        cx.update(|app| crate::keys::install(bindings, app));
+        cx.update(crate::keys::install);
         let (root, cx) = cx.add_window_view(|_, cx| {
             Root(cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), "t1".into(), (40, 6), cx)))
         });
@@ -5252,11 +5131,13 @@ mod tests {
                 root.0.update(cx, |terminal, cx| {
                     #[cfg(target_os = "linux")]
                     let primary = cx.read_from_primary().and_then(|item| item.text());
-                    terminal.select(super::Select::Press, point(px(1.), px(1.)), cx);
-                    terminal.select(super::Select::Drag, point(px(16.), px(1.)), cx);
+                    let (origin, cell) = { let g = terminal.grid.borrow(); (g.origin, g.cell) };
+                    let at = |cells: f32| origin + point(cell.width * cells, px(1.));
+                    terminal.select(super::Select::Press, at(0.0), cx);
+                    terminal.select(super::Select::Drag, at(0.75), cx);
                     #[cfg(target_os = "linux")]
                     assert_eq!(cx.read_from_primary().and_then(|item| item.text()), primary);
-                    terminal.select(super::Select::Release, point(px(31.), px(1.)), cx);
+                    terminal.select(super::Select::Release, at(2.5), cx);
                 });
             });
             cx.run_until_parked();

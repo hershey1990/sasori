@@ -26,3 +26,5 @@ if (-not $sdkBin) { throw "rc.exe for $sdkArch not found. Install the Windows SD
 
 # clang on PATH: ring needs it to assemble its aarch64 Windows code.
 $env:Path = "$env:LIBCLANG_PATH;$($sdkBin.DirectoryName);$env:Path"
+
+if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) { $env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path" }
