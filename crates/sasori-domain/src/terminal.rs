@@ -83,10 +83,13 @@ pub struct Terminal {
 impl Terminal {
     /// The name the person gave it, else the program's title, else the program.
     pub fn label(&self) -> &str {
+        // cmd titles itself with its own full path, which says less than "cmd".
+        let title = Some(self.title.as_str()).filter(|t| !is_program_path(t));
         self.name
             .as_deref()
             .into_iter()
-            .chain([self.title.as_str(), self.program.as_str()])
+            .chain(title)
+            .chain([self.program.as_str()])
             .map(str::trim)
             .find(|s| !s.is_empty())
             .unwrap_or_else(|| self.id.as_str())
@@ -98,6 +101,11 @@ impl Terminal {
         let trimmed = self.cwd.trim_end_matches(['/', '\\']);
         trimmed.rsplit(['/', '\\']).next().unwrap_or(trimmed)
     }
+}
+
+fn is_program_path(title: &str) -> bool {
+    let title = title.trim();
+    title.contains(['/', '\\']) && title.to_ascii_lowercase().ends_with(".exe")
 }
 
 #[cfg(test)]
@@ -116,6 +124,8 @@ mod tests {
         assert_eq!(t.label(), "pwsh");
         t.title = "vim".into();
         assert_eq!(t.label(), "vim");
+        t.title = r"C:\Windows\system32\cmd.EXE".into();
+        assert_eq!(t.label(), "pwsh");
         t.name = Some("api".into());
         assert_eq!(t.label(), "api");
     }
