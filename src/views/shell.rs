@@ -151,9 +151,24 @@ fn push_agent_rows(rows: &mut Vec<SidebarRow>, terminals: &[&Terminal], in_card:
     }
 }
 
-fn terminal_icon(terminal: Option<&Terminal>, status: Option<&AgentStatus>) -> (&'static [u8], f32, f32, Hsla) {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AgentIconKind {
+    Claude,
+    OpenCode,
+    Pi,
+    Codex,
+    Doc,
+    Generic,
+    Terminal,
+}
+
+fn agent_icon_kind(terminal: Option<&Terminal>, status: Option<&AgentStatus>) -> AgentIconKind {
     let mut key = String::new();
     if let Some(terminal) = terminal {
+        if let Some(name) = terminal.name.as_deref() {
+            key.push_str(name);
+            key.push(' ');
+        }
         key.push_str(&terminal.program);
         key.push(' ');
         key.push_str(&terminal.title);
@@ -161,18 +176,37 @@ fn terminal_icon(terminal: Option<&Terminal>, status: Option<&AgentStatus>) -> (
     }
     if let Some(app) = status.and_then(|status| status.app.as_deref()) {
         key.push_str(app);
+        key.push(' ');
     }
     let key = key.to_lowercase();
+    let tokens: Vec<&str> = key.split(|c: char| !c.is_ascii_alphanumeric()).filter(|token| !token.is_empty()).collect();
+    let has = |needle: &str| tokens.iter().any(|token| *token == needle);
     if key.contains("claude") {
-        (icons::STAR, 14.0, 14.0, color(observed::CLAUDE_ACCENT))
-    } else if key.contains("codex") || key.contains("opencode") {
-        (icons::DIAMOND, 14.0, 14.0, color(declared::TEXT_PRIMARY))
+        AgentIconKind::Claude
+    } else if key.contains("opencode") || key.contains("open-code") || key.contains("open code") {
+        AgentIconKind::OpenCode
+    } else if has("pi") || has("omp") || key.contains("oh-my-pi") || key.contains("oh my pi") || key.contains("ohmy") {
+        AgentIconKind::Pi
+    } else if key.contains("codex") {
+        AgentIconKind::Codex
     } else if key.contains("review") {
-        (icons::DOC, 13.0, 15.0, color(declared::TEXT_PRIMARY))
+        AgentIconKind::Doc
     } else if status.is_some() {
-        (icons::ROBOT, 16.0, 15.0, color(declared::TEXT_PRIMARY))
+        AgentIconKind::Generic
     } else {
-        (icons::TERMINAL, 15.0, 15.0, color(observed::SIDEBAR_ICON))
+        AgentIconKind::Terminal
+    }
+}
+
+fn terminal_icon(terminal: Option<&Terminal>, status: Option<&AgentStatus>) -> (&'static [u8], f32, f32, Hsla) {
+    match agent_icon_kind(terminal, status) {
+        AgentIconKind::Claude => (icons::STAR, 14.0, 14.0, color(observed::CLAUDE_ACCENT)),
+        AgentIconKind::OpenCode => (icons::OPENCODE, 13.0, 15.0, color(declared::TEXT_PRIMARY)),
+        AgentIconKind::Pi => (icons::PI, 15.0, 15.0, color(declared::TEXT_PRIMARY)),
+        AgentIconKind::Codex => (icons::DIAMOND, 14.0, 14.0, color(declared::TEXT_PRIMARY)),
+        AgentIconKind::Doc => (icons::DOC, 13.0, 15.0, color(declared::TEXT_PRIMARY)),
+        AgentIconKind::Generic => (icons::ROBOT, 16.0, 15.0, color(declared::TEXT_PRIMARY)),
+        AgentIconKind::Terminal => (icons::TERMINAL, 15.0, 15.0, color(observed::SIDEBAR_ICON)),
     }
 }
 
@@ -1876,25 +1910,39 @@ impl Shell {
                 }
             })
             .unwrap_or_default();
+        let kind = agent_icon_kind(data.as_ref(), status.as_ref());
+        let (icon_data, icon_w, icon_h, icon_color) = terminal_icon(data.as_ref(), status.as_ref());
+        let mut leading = div()
+            .flex_none()
+            .h(px(16.0))
+            .mt(px(5.0))
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .child(status_dot(status.as_ref()));
+        if kind != AgentIconKind::Terminal {
+            leading = leading.child(icons::icon(icon_data, icon_w, icon_h, icon_color));
+        }
+        let text_left = if kind == AgentIconKind::Terminal { 12.0 } else { 8.0 };
         div()
             .id(SharedString::from(format!("agent-{address}")))
             .h(px(SIDEBAR_WORKTREE_HEIGHT))
             .w_full()
             .flex()
             .items_start()
-            .gap(px(12.0))
             .pl(px(14.0 + depth as f32 * 12.0))
             .pr(px(12.0))
             .cursor_pointer()
             .hover(|style| style.bg(color(observed::SIDEBAR_HOVER)))
             .on_click(cx.listener(move |this, _, window, cx| this.open_terminal(TerminalId::new(address.clone()), window, cx)))
-            .child(div().flex_none().h(px(16.0)).mt(px(5.0)).flex().items_center().child(status_dot(status.as_ref())))
+            .child(leading)
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .flex()
                     .flex_col()
+                    .pl(px(text_left))
                     .pt(px(5.0))
                     .child(
                         div()
@@ -2679,7 +2727,7 @@ fn parse_machines(value: &Value) -> Vec<MachineInfo> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Command, Prompt, Shell, SidebarRow, WORKSPACE_DOC, tab_overflow_window};
+    use super::{AgentIconKind, Command, Prompt, Shell, SidebarRow, WORKSPACE_DOC, agent_icon_kind, tab_overflow_window};
     use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px};
     use sasori_domain::{AgentState, AgentStatus, ConnectionState, SplitAxis, Terminal, TerminalId, Workspace};
     use sasori_protocol::SessionEvent;
@@ -2923,6 +2971,25 @@ mod tests {
                 assert!(!shell.views.get(&address).unwrap().view.read(cx).lost);
             });
         });
+    }
+
+    #[test]
+    fn agent_icons_recognize_opencode_oh_my_pi_and_named_agents() {
+        let mut t = terminal("t1", "pwsh", r"C:\repo", None);
+        assert_eq!(agent_icon_kind(Some(&t), None), AgentIconKind::Terminal);
+        t.name = Some("opencode".into());
+        assert_eq!(agent_icon_kind(Some(&t), None), AgentIconKind::OpenCode);
+        t.name = Some("oh-my-pi".into());
+        assert_eq!(agent_icon_kind(Some(&t), None), AgentIconKind::Pi);
+        t.name = None;
+        t.program = "omp".into();
+        assert_eq!(agent_icon_kind(Some(&t), None), AgentIconKind::Pi);
+        t.program = "pwsh".into();
+        let status = |app: &str| AgentStatus { state: AgentState::Idle, app: Some(app.into()), message: None };
+        assert_eq!(agent_icon_kind(Some(&t), Some(&status("opencode"))), AgentIconKind::OpenCode);
+        assert_eq!(agent_icon_kind(Some(&t), Some(&status("pi"))), AgentIconKind::Pi);
+        assert_eq!(agent_icon_kind(Some(&t), Some(&status("claude"))), AgentIconKind::Claude);
+        assert_eq!(agent_icon_kind(Some(&t), Some(&status("codex"))), AgentIconKind::Codex);
     }
 
     #[test]
