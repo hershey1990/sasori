@@ -26,6 +26,9 @@ Revisar al sincronizar con upstream:
 | `src/core_bin.rs` | Solo descubrimiento y estado del core |
 | `src/bench.rs` | Sin métricas de mods |
 | `build.rs`, `Cargo.toml` | Identidad `sasori` |
+| `scripts/install-windows.ps1` | Instalador propio en `%LOCALAPPDATA%\Programs\Sasori` y menú Inicio |
+| `scripts/notices.ts`, `scripts/notices.hbs`, `tests/notices.rs`, `licenses/inventory.json` | Generación adaptada a Sasori, salida de cargo-about por archivo en Windows e inventario sin mods ni QuickJS |
+| `justfile` | Recetas aisladas, `install`, `notices` y captura de esquema sin corromper UTF-8 |
 
 ## Sin cambios
 

@@ -2,7 +2,7 @@
 
 Front-end nativo de escritorio (Rust + GPUI) para [herdr-core](https://github.com/herdrdev/herdr-core). Plataforma principal: Windows 11 ARM64.
 
-**Estado:** en desarrollo (Corte 1). Lista, adjunta y crea terminales del core; todavía no tiene instalador.
+**Estado:** Corte 1 (esqueleto y contrato) terminado. Lista, adjunta y crea terminales del core; incluye instalador para Windows.
 
 ## Origen y licencia
 
@@ -18,6 +18,9 @@ just build
 just dev      # core y home aislados en .dev\
 just test
 just compat   # pruebas contra un herdr-core privado
+just install  # compila release e instala en %LOCALAPPDATA%\Programs\Sasori
+just deny
+just schema-check
 ```
 
 Los builds de desarrollo nunca usan tu core ni tu configuración reales.

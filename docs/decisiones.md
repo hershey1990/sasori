@@ -16,6 +16,13 @@ Decisiones de ingeniería para los huecos del diseño (`design/GAPS.md`). No mod
 - Al abrir Sasori, `hc connect` arranca el core si está detenido. Después, un core detenido no se vuelve a arrancar sin una acción explícita.
 - Sin conexión no se crea ni se adjunta nada.
 
+## Dos clientes en el mismo terminal (G01)
+
+Sasori y la app oficial pueden adjuntarse al mismo terminal del core.
+
+- Con herdr-core `main`, que negocia `size_control`, el primer visor conserva el mando del tamaño del PTY. Sasori se une en modo pasivo, dibuja la rejilla del visor activo y muestra `Another client is controlling this pane` con `Click to fit`; solo cambia el PTY cuando la persona pulsa `Click to fit`. Comprobado con la app oficial v0.1.21 y `herdr-core` `main` compilado: el PTY sigue en 114×37 al abrir Sasori, cuyo panel mide 162×53.
+- Con herdr-core `0.1.23`, que no tiene `size_control`, cada `terminal.attach` reclama el tamaño. Al abrir Sasori sobre un terminal que ya está abierto en la app oficial, el PTY pasa al tamaño del panel de Sasori (114×37 → 162×53) y la app oficial conserva su rejilla anterior. Es comportamiento de ese core; Sasori no envía un tamaño extra al adjuntarse.
+
 ## Versión mínima del core
 
 `0.1.12` (upstream admite `0.1.11`). En 0.1.11, `hc server status` arranca un core detenido, y Sasori lo usa para saber si está corriendo sin arrancarlo. Verificado con la suite `just compat` en 0.1.12 y 0.1.23.
