@@ -34,6 +34,7 @@ pub(crate) fn terminal(record: &Value) -> Option<Terminal> {
         cwd: t.foreground.map(|f| f.cwd).filter(|cwd| !cwd.is_empty()).unwrap_or(t.cwd),
         status: t.status.map(|s| AgentStatus { state: AgentState::from_word(&s.state), app: s.app, message: s.msg }),
         parent: t.parent.filter(|p| !p.is_empty()).map(TerminalId::new),
+        activity_ms: t.status_ms.filter(|&ms| ms > 0).or(Some(t.created_ms).filter(|&ms| ms > 0)),
     })
 }
 
@@ -88,6 +89,15 @@ mod tests {
         let mut r = record();
         r.as_object_mut().unwrap().remove("address");
         assert!(terminal(&r).is_none());
+    }
+
+    #[test]
+    fn activity_uses_status_time_else_creation() {
+        let mut r = record();
+        assert_eq!(terminal(&r).unwrap().activity_ms, Some(1));
+        r["status"] = json!({"state": "working", "status_ms": 250});
+        r["status_ms"] = json!(250);
+        assert_eq!(terminal(&r).unwrap().activity_ms, Some(250));
     }
 
     #[test]

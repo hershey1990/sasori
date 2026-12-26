@@ -18,13 +18,17 @@ fn status_color(state: &AgentState) -> u32 {
     }
 }
 
-/// A filled dot for a reporting program, a ring for one that never reported.
-pub fn status_dot(status: Option<&AgentStatus>) -> Div {
-    let dot = div().flex_none().size(px(7.0)).rounded_full();
+pub fn status_dot_sized(status: Option<&AgentStatus>, size: f32) -> Div {
+    let dot = div().flex_none().size(px(size)).rounded_full();
     match status {
         Some(status) => dot.bg(color(status_color(&status.state))),
-        None => dot.border_1().border_color(color(observed::STATUS_IDLE)),
+        None => dot.border_1().border_color(color(observed::SIDEBAR_RING)),
     }
+}
+
+/// A filled dot for a reporting program, a ring for one that never reported.
+pub fn status_dot(status: Option<&AgentStatus>) -> Div {
+    status_dot_sized(status, 7.0)
 }
 
 /// The word shown beside a terminal that needs the person.

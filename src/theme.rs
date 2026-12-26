@@ -32,12 +32,29 @@ pub mod observed {
     // Sidebar values observed in design/screens/01-workspace-files@2x.png.
     pub const SIDEBAR_CARD: u32 = 0x2A2C30;
     pub const SIDEBAR_CARD_BORDER: u32 = 0x393B40;
+    pub const SIDEBAR_CARD_TITLE: u32 = 0xF1F2F4;
+    pub const SIDEBAR_ICON: u32 = 0xAEB6C2;
+    pub const SIDEBAR_CARD_BADGE_BG: u32 = 0x34363A;
+    pub const SIDEBAR_CARD_BADGE_BORDER: u32 = 0x4A4D52;
+    pub const SIDEBAR_CARD_BADGE_TEXT: u32 = 0xB4B8BF;
     pub const SIDEBAR_HOVER: u32 = 0x32343A;
     pub const SIDEBAR_MUTED: u32 = 0x969CA5;
     pub const SIDEBAR_WORKTREE_TEXT: u32 = 0xD5D8DC;
-    pub const SIDEBAR_ICON: u32 = 0xAEB6C2;
+    pub const SIDEBAR_WORKTREE_BRANCH: u32 = 0x8B9099;
+    pub const SIDEBAR_PROJECT_ACTIVE: u32 = 0xE3E5E8;
+    pub const SIDEBAR_PROJECT_INACTIVE: u32 = 0xE2E4E7;
+    pub const SIDEBAR_COUNT: u32 = 0x969BA4;
+    pub const SIDEBAR_SUMMARY: u32 = 0xA2A6AD;
+    pub const SIDEBAR_AGENT_TEXT: u32 = 0xE3E5E8;
+    pub const SIDEBAR_AGENT_DONE_TEXT: u32 = 0xD9DDE1;
+    pub const SIDEBAR_AGENT_SELECTED_TEXT: u32 = 0xECEEF0;
+    pub const SIDEBAR_AGENT_ACTIVITY: u32 = 0xA9ADB5;
+    pub const SIDEBAR_ATTENTION: u32 = 0xE5B980;
+    pub const SIDEBAR_SEARCH_TEXT: u32 = 0xAEB4BE;
+    pub const SIDEBAR_SEARCH_SHORTCUT: u32 = 0x858A93;
+    pub const SIDEBAR_RING: u32 = 0x858A91;
+    pub const SIDEBAR_CODEX_ICON: u32 = 0xD5E4DD;
     pub const SIDEBAR_FOOTER_TEXT: u32 = 0xA6AAB2;
-    pub const SIDEBAR_BADGE_BORDER: u32 = 0x4A4D53;
     pub const FOLDER_ACCENT: u32 = 0xD6A94D;
     pub const CLAUDE_ACCENT: u32 = 0xD97757;
 }

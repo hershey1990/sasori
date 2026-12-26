@@ -4,7 +4,7 @@
 //! UI thread through background tasks.
 
 use super::icons;
-use super::widgets::{attention, button, color, status_dot};
+use super::widgets::{attention, button, color, status_dot, status_dot_sized};
 use crate::action::ShellAction;
 use crate::services::GitInfo;
 use crate::terminal::{TerminalEvent, TerminalView};
@@ -21,11 +21,11 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 const SIZE_HINT: (u16, u16) = (120, 40);
-const SIDEBAR_PROJECT_HEIGHT: f32 = 29.0;
+const SIDEBAR_PROJECT_HEIGHT: f32 = 33.0;
 const SIDEBAR_INACTIVE_PROJECT_HEIGHT: f32 = 36.0;
 const SIDEBAR_CARD_TOP_HEIGHT: f32 = 65.0;
-const SIDEBAR_CARD_AGENT_HEIGHT: f32 = 27.0;
-const SIDEBAR_CARD_BOTTOM_HEIGHT: f32 = 8.0;
+const SIDEBAR_CARD_AGENT_HEIGHT: f32 = 26.0;
+const SIDEBAR_CARD_BOTTOM_HEIGHT: f32 = 11.0;
 const SIDEBAR_WORKTREE_HEIGHT: f32 = 44.0;
 const SIDEBAR_MACHINE_HEIGHT: f32 = 30.0;
 const TAB_BAR_HEIGHT: f32 = 38.0;
@@ -198,16 +198,65 @@ fn agent_icon_kind(terminal: Option<&Terminal>, status: Option<&AgentStatus>) ->
     }
 }
 
-fn terminal_icon(terminal: Option<&Terminal>, status: Option<&AgentStatus>) -> (&'static [u8], f32, f32, Hsla) {
-    match agent_icon_kind(terminal, status) {
-        AgentIconKind::Claude => (icons::STAR, 14.0, 14.0, color(observed::CLAUDE_ACCENT)),
-        AgentIconKind::OpenCode => (icons::OPENCODE, 13.0, 15.0, color(declared::TEXT_PRIMARY)),
-        AgentIconKind::Pi => (icons::PI, 15.0, 15.0, color(declared::TEXT_PRIMARY)),
-        AgentIconKind::Codex => (icons::DIAMOND, 14.0, 14.0, color(declared::TEXT_PRIMARY)),
-        AgentIconKind::Doc => (icons::DOC, 13.0, 15.0, color(declared::TEXT_PRIMARY)),
-        AgentIconKind::Generic => (icons::ROBOT, 16.0, 15.0, color(declared::TEXT_PRIMARY)),
-        AgentIconKind::Terminal => (icons::TERMINAL, 15.0, 15.0, color(observed::SIDEBAR_ICON)),
+fn agent_icon_element(kind: AgentIconKind) -> AnyElement {
+    match kind {
+        AgentIconKind::Claude => icons::icon(icons::STAR, 14.0, 14.0, color(observed::CLAUDE_ACCENT)).into_any_element(),
+        AgentIconKind::OpenCode => img(icons::opencode_image()).w(px(11.0)).h(px(14.0)).into_any_element(),
+        AgentIconKind::Pi => icons::icon(icons::PI, 15.0, 15.0, color(declared::TEXT_PRIMARY)).into_any_element(),
+        AgentIconKind::Codex => icons::icon(icons::DIAMOND, 14.0, 16.0, color(observed::SIDEBAR_CODEX_ICON)).into_any_element(),
+        AgentIconKind::Doc => icons::icon(icons::DOC, 13.0, 15.0, color(declared::TEXT_PRIMARY)).into_any_element(),
+        AgentIconKind::Generic => icons::icon(icons::ROBOT, 16.0, 15.0, color(declared::TEXT_PRIMARY)).into_any_element(),
+        AgentIconKind::Terminal => icons::icon(icons::TERMINAL, 15.0, 15.0, color(observed::SIDEBAR_ICON)).into_any_element(),
     }
+}
+
+fn relative_activity(activity_ms: Option<u64>, now_ms: u64) -> Option<String> {
+    let activity_ms = activity_ms.filter(|&ms| ms > 0)?;
+    let elapsed = now_ms.saturating_sub(activity_ms) / 1000;
+    if elapsed < 60 {
+        Some("now".to_owned())
+    } else if elapsed < 3600 {
+        Some(format!("{}m", elapsed / 60))
+    } else if elapsed < 86_400 {
+        Some(format!("{}h", elapsed / 3600))
+    } else {
+        Some(format!("{}d", elapsed / 86_400))
+    }
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn path_basename(path: &str) -> &str {
+    let trimmed = path.trim_end_matches(['/', '\\']);
+    trimmed.rsplit(['/', '\\']).next().unwrap_or(trimmed)
+}
+
+fn space_title(space: Option<&sasori_domain::Space>, project: Option<&sasori_domain::Project>, info: Option<&ProjectInfo>) -> String {
+    if info.is_some_and(|info| info.worktree)
+        && let Some(project) = project
+    {
+        let name = path_basename(&project.path);
+        if !name.is_empty() {
+            return name.to_owned();
+        }
+    }
+    if let Some(branch) = info.and_then(|info| info.branch.as_deref()).map(str::trim).filter(|branch| !branch.is_empty()) {
+        let tail = branch.rsplit(['/', '\\']).next().unwrap_or(branch);
+        if !tail.is_empty() && !matches!(branch, "main" | "master" | "develop" | "trunk") {
+            return tail.to_owned();
+        }
+    }
+    space
+        .map(|space| space.name.trim())
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .or_else(|| project.map(|project| project.name.clone()))
+        .unwrap_or_else(|| "space".to_owned())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -754,6 +803,7 @@ impl Shell {
                                         cwd: String::new(),
                                         status: None,
                                         parent: None,
+                                        activity_ms: None,
                                     },
                                     true,
                                 );
@@ -1475,19 +1525,33 @@ impl Shell {
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(8.0))
+            .gap(px(6.0))
             .h(px(30.0))
             .mx(px(10.0))
             .mt(px(10.0))
-            .px(px(10.0))
-            .rounded(px(declared::RADIUS_CONTROL))
+            .px(px(11.0))
+            .rounded(px(5.0))
             .bg(color(observed::SURFACE_HOVER))
             .cursor_pointer()
             .hover(|style| style.bg(color(observed::SIDEBAR_CARD)))
             .on_click(cx.listener(|this, _, window, cx| this.open_palette(window, cx)))
-            .child(icons::icon(icons::SEARCH, 14.0, 14.0, color(observed::SIDEBAR_ICON)))
-            .child(div().flex_1().min_w_0().truncate().text_size(px(12.5)).text_color(color(observed::SIDEBAR_ICON)).child("Search or run"))
-            .child(div().flex_none().text_size(px(10.5)).text_color(color(observed::SIDEBAR_MUTED)).child("Ctrl P"));
+            .child(icons::icon(icons::SEARCH, 12.0, 12.0, color(observed::SIDEBAR_SEARCH_TEXT)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(11.0))
+                    .text_color(color(observed::SIDEBAR_SEARCH_TEXT))
+                    .child("Search or run"),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(px(10.0))
+                    .text_color(color(observed::SIDEBAR_SEARCH_SHORTCUT))
+                    .child("Ctrl ⇧ P"),
+            );
 
         let add_enabled = self.connection.can_act();
         let projects_header = div()
@@ -1495,24 +1559,33 @@ impl Shell {
             .flex_none()
             .items_center()
             .justify_between()
-            .h(px(30.0))
-            .mt(px(8.0))
-            .pl(px(15.0))
-            .pr(px(12.0))
-            .child(div().text_size(px(11.0)).font_weight(FontWeight::SEMIBOLD).text_color(color(observed::TEXT_SECONDARY)).child("PROJECTS"))
+            .h(px(20.0))
+            .mt(px(14.0))
+            .pl(px(14.0))
+            .pr(px(11.0))
+            .child(div().text_size(px(10.0)).font_weight(FontWeight::SEMIBOLD).text_color(color(observed::TEXT_SECONDARY)).child("PROJECTS"))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(8.0))
-                    .child(div().flex().items_center().justify_center().size(px(20.0)).child(icons::icon(icons::LIST, 10.0, 8.0, color(observed::SIDEBAR_ICON))))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .w(px(22.0))
+                            .h(px(20.0))
+                            .child(icons::icon(icons::LIST, 9.0, 7.0, color(observed::SIDEBAR_ICON))),
+                    )
                     .child(
                         div()
                             .id("add-project")
                             .flex()
                             .items_center()
                             .justify_center()
-                            .size(px(20.0))
+                            .w(px(22.0))
+                            .h(px(20.0))
                             .rounded(px(4.0))
                             .when(add_enabled, |button| {
                                 button
@@ -1520,7 +1593,7 @@ impl Shell {
                                     .hover(|style| style.bg(color(observed::SIDEBAR_CARD)))
                                     .on_click(cx.listener(|this, _, window, cx| this.open_project_prompt(window, cx)))
                             })
-                            .child(icons::icon(icons::PLUS, 10.0, 10.0, color(if add_enabled { observed::SIDEBAR_ICON } else { observed::STATUS_IDLE }))),
+                            .child(icons::icon(icons::PLUS, 9.0, 9.0, color(if add_enabled { observed::SIDEBAR_ICON } else { observed::STATUS_IDLE }))),
                     ),
             );
 
@@ -1541,15 +1614,15 @@ impl Shell {
                 div()
                     .flex()
                     .items_center()
-                    .h(px(22.0))
+                    .h(px(18.0))
                     .child(
                         div()
                             .flex()
                             .flex_1()
                             .items_center()
                             .gap(px(6.0))
-                            .child(icons::icon(icons::GEAR, 14.0, 14.0, color(observed::SIDEBAR_FOOTER_TEXT)))
-                            .child(div().text_size(px(12.0)).text_color(color(observed::SIDEBAR_FOOTER_TEXT)).child("Settings")),
+                            .child(icons::icon(icons::GEAR, 13.0, 13.0, color(observed::SIDEBAR_FOOTER_TEXT)))
+                            .child(div().text_size(px(11.0)).text_color(color(observed::SIDEBAR_FOOTER_TEXT)).child("Settings")),
                     )
                     .child(
                         div()
@@ -1558,7 +1631,7 @@ impl Shell {
                             .justify_center()
                             .items_center()
                             .gap(px(6.0))
-                            .text_size(px(12.0))
+                            .text_size(px(11.0))
                             .text_color(color(observed::SIDEBAR_FOOTER_TEXT))
                             .child("Help")
                             .child(div().text_color(color(observed::SIDEBAR_ICON)).child("?")),
@@ -1585,6 +1658,7 @@ impl Shell {
         match row {
             SidebarRow::Machine { key, name, detail, projects } => div()
                 .id(SharedString::from(format!("machine-{index}-{key}")))
+                .w_full()
                 .flex()
                 .flex_none()
                 .items_center()
@@ -1601,6 +1675,7 @@ impl Shell {
                 .into_any_element(),
             SidebarRow::Empty { text } => div()
                 .id(SharedString::from(format!("empty-row-{index}")))
+                .w_full()
                 .flex()
                 .flex_none()
                 .items_center()
@@ -1624,20 +1699,21 @@ impl Shell {
                         this.select_space(space_id, window, cx);
                     }
                 });
-                let count = div().flex_none().text_size(px(11.0)).text_color(color(observed::TEXT_SECONDARY)).child(agent_count.to_string());
+                let count = div().flex_none().text_size(px(10.0)).text_color(color(observed::SIDEBAR_COUNT)).child(agent_count.to_string());
                 let is_worktree = self.project_info.get(&project_id).is_some_and(|info| info.worktree);
                 if active {
                     let toggle_project = project_id.clone();
                     let chevron = if project.collapsed { icons::CARET_RIGHT } else { icons::CARET_DOWN };
                     div()
                         .id(SharedString::from(format!("project-{project_id}")))
+                        .w_full()
                         .flex()
                         .flex_none()
                         .items_center()
                         .gap(px(7.0))
                         .h(px(SIDEBAR_PROJECT_HEIGHT))
                         .pl(px(10.0))
-                        .pr(px(14.0))
+                        .pr(px(15.0))
                         .cursor_pointer()
                         .hover(|style| style.bg(color(observed::SURFACE_HOVER)))
                         .on_click(on_select)
@@ -1658,15 +1734,15 @@ impl Shell {
                                 }))
                                 .child(icons::icon(chevron, 8.0, 5.0, color(observed::SIDEBAR_ICON))),
                         )
-                        .child(icons::icon(icons::DIAMOND, 16.0, 16.0, color(declared::TEXT_PRIMARY)))
+                        .child(icons::icon(icons::DIAMOND, 15.0, 15.0, color(observed::SIDEBAR_PROJECT_ACTIVE)))
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .text_size(px(13.0))
+                                .text_size(px(11.0))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(color(declared::TEXT_PRIMARY))
+                                .text_color(color(observed::SIDEBAR_PROJECT_ACTIVE))
                                 .child(project.name),
                         )
                         .child(count)
@@ -1674,30 +1750,31 @@ impl Shell {
                 } else {
                     div()
                         .id(SharedString::from(format!("project-{project_id}")))
+                        .w_full()
                         .flex()
                         .flex_none()
                         .items_center()
-                        .gap(px(8.0))
+                        .gap(px(7.0))
                         .h(px(SIDEBAR_INACTIVE_PROJECT_HEIGHT))
-                        .pl(px(14.0))
-                        .pr(px(14.0))
+                        .pl(px(16.0))
+                        .pr(px(15.0))
                         .cursor_pointer()
                         .hover(|style| style.bg(color(observed::SURFACE_HOVER)))
                         .on_click(on_select)
                         .child(icons::icon(
                             if is_worktree { icons::DIAMOND } else { icons::FOLDER },
-                            if is_worktree { 16.0 } else { 16.0 },
-                            if is_worktree { 16.0 } else { 13.0 },
-                            color(if is_worktree { declared::TEXT_PRIMARY } else { observed::FOLDER_ACCENT }),
+                            if is_worktree { 14.0 } else { 14.0 },
+                            if is_worktree { 14.0 } else { 11.0 },
+                            color(if is_worktree { observed::SIDEBAR_PROJECT_ACTIVE } else { observed::FOLDER_ACCENT }),
                         ))
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .text_size(px(13.0))
+                                .text_size(px(11.0))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(color(declared::TEXT_PRIMARY))
+                                .text_color(color(observed::SIDEBAR_PROJECT_INACTIVE))
                                 .child(project.name),
                         )
                         .child(count)
@@ -1706,6 +1783,7 @@ impl Shell {
             }
             SidebarRow::CardTop { space_id, project_id, terminals } => self.sidebar_card_top(&space_id, &project_id, &terminals),
             SidebarRow::CardBottom => div()
+                .w_full()
                 .h(px(SIDEBAR_CARD_BOTTOM_HEIGHT))
                 .px(px(8.0))
                 .child(
@@ -1716,8 +1794,8 @@ impl Shell {
                         .border_r_1()
                         .border_b_1()
                         .border_color(color(observed::SIDEBAR_CARD_BORDER))
-                        .rounded_bl(px(8.0))
-                        .rounded_br(px(8.0)),
+                        .rounded_bl(px(10.0))
+                        .rounded_br(px(10.0)),
                 )
                 .into_any_element(),
             SidebarRow::Worktree { space_id, project_id, terminals } => self.sidebar_worktree(&space_id, &project_id, &terminals, cx),
@@ -1733,14 +1811,10 @@ impl Shell {
 
     fn sidebar_card_top(&self, space_id: &str, project_id: &str, terminals: &[TerminalId]) -> AnyElement {
         let space = self.workspace.space(space_id);
-        let title = space
-            .map(|space| space.name.clone())
-            .filter(|name| !name.trim().is_empty())
-            .or_else(|| self.workspace.project(project_id).map(|project| project.name.clone()))
-            .unwrap_or_else(|| "space".to_owned());
-        let branch = self
-            .project_info
-            .get(project_id)
+        let project = self.workspace.project(project_id);
+        let info = self.project_info.get(project_id);
+        let title = space_title(space, project, info);
+        let branch = info
             .and_then(|info| info.branch.clone())
             .filter(|branch| !branch.trim().is_empty())
             .or_else(|| space.map(|space| space.folder.clone()))
@@ -1749,6 +1823,7 @@ impl Shell {
         let count = terminals.len();
         let agents = if count == 1 { "1 agent".to_owned() } else { format!("{count} agents") };
         div()
+            .w_full()
             .h(px(SIDEBAR_CARD_TOP_HEIGHT))
             .px(px(8.0))
             .child(
@@ -1761,16 +1836,15 @@ impl Shell {
                     .border_l_1()
                     .border_r_1()
                     .border_color(color(observed::SIDEBAR_CARD_BORDER))
-                    .rounded_tl(px(8.0))
-                    .rounded_tr(px(8.0))
+                    .rounded_tl(px(10.0))
+                    .rounded_tr(px(10.0))
                     .pt(px(6.0))
-                    .pb(px(1.0))
                     .child(
                         div()
-                            .h(px(18.0))
+                            .h(px(16.0))
                             .flex()
                             .items_center()
-                            .gap(px(7.0))
+                            .gap(px(6.0))
                             .pl(px(9.0))
                             .pr(px(9.0))
                             .child(status_dot(status.as_ref()))
@@ -1779,60 +1853,62 @@ impl Shell {
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
-                                    .text_size(px(13.0))
+                                    .text_size(px(11.0))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(color(declared::TEXT_PRIMARY))
+                                    .text_color(color(observed::SIDEBAR_CARD_TITLE))
                                     .child(title),
                             )
                             .child(
                                 div()
                                     .flex_none()
+                                    .w(px(48.0))
                                     .h(px(16.0))
-                                    .px(px(7.0))
                                     .flex()
                                     .items_center()
+                                    .justify_center()
                                     .rounded(px(4.0))
+                                    .bg(color(observed::SIDEBAR_CARD_BADGE_BG))
                                     .border_1()
-                                    .border_color(color(observed::SIDEBAR_BADGE_BORDER))
-                                    .text_size(px(10.0))
-                                    .text_color(color(observed::SIDEBAR_MUTED))
+                                    .border_color(color(observed::SIDEBAR_CARD_BADGE_BORDER))
+                                    .text_size(px(9.0))
+                                    .text_color(color(observed::SIDEBAR_CARD_BADGE_TEXT))
                                     .child("primary"),
                             ),
                     )
                     .child(
                         div()
-                            .h(px(16.0))
+                            .h(px(18.0))
                             .flex()
                             .items_center()
-                            .pl(px(23.0))
+                            .pl(px(22.0))
                             .pr(px(9.0))
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
-                                    .text_size(px(11.0))
+                                    .text_size(px(10.0))
                                     .text_color(color(observed::SIDEBAR_MUTED))
                                     .child(branch),
                             ),
                     )
                     .child(
                         div()
-                            .h(px(22.0))
+                            .h(px(24.0))
                             .flex()
                             .items_center()
-                            .pl(px(23.0))
+                            .pl(px(22.0))
                             .pr(px(10.0))
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
-                                    .text_size(px(11.0))
-                                    .text_color(color(observed::TEXT_SECONDARY))
+                                    .text_size(px(10.0))
+                                    .text_color(color(observed::SIDEBAR_SUMMARY))
                                     .child(agents),
                             )
-                            .child(icons::icon(icons::CARET_DOWN, 8.0, 5.0, color(observed::SIDEBAR_MUTED))),
+                            .child(icons::icon(icons::CARET_DOWN, 9.0, 5.0, color(observed::SIDEBAR_SUMMARY))),
                     ),
             )
             .into_any_element()
@@ -1844,17 +1920,36 @@ impl Shell {
         let selected = self.active_terminal().as_deref() == Some(address.as_str());
         let label = data.as_ref().map(|terminal| terminal.label().to_owned()).unwrap_or_else(|| address.clone());
         let status = data.as_ref().and_then(|terminal| terminal.status.clone());
-        let attention = attention(status.as_ref());
-        let (icon_data, icon_w, icon_h, icon_color) = terminal_icon(data.as_ref(), status.as_ref());
+        let kind = agent_icon_kind(data.as_ref(), status.as_ref());
+        let right = if let Some((word, _)) = attention(status.as_ref()) {
+            let tone = if matches!(status.as_ref().map(|status| &status.state), Some(AgentState::Failed)) {
+                color(declared::STATUS_ERROR)
+            } else {
+                color(observed::SIDEBAR_ATTENTION)
+            };
+            Some((word.to_owned(), tone, 9.0))
+        } else {
+            relative_activity(data.as_ref().and_then(|terminal| terminal.activity_ms), now_ms())
+                .map(|text| (text, color(observed::SIDEBAR_AGENT_ACTIVITY), 10.0))
+        };
+        let label_color = if selected {
+            color(observed::SIDEBAR_AGENT_SELECTED_TEXT)
+        } else {
+            match status.as_ref().map(|status| &status.state) {
+                Some(AgentState::Working | AgentState::Blocked | AgentState::Failed) => color(observed::SIDEBAR_AGENT_TEXT),
+                _ => color(observed::SIDEBAR_AGENT_DONE_TEXT),
+            }
+        };
         let left = 9.0 + depth as f32 * 14.0;
         div()
+            .w_full()
             .h(px(SIDEBAR_CARD_AGENT_HEIGHT))
             .px(px(8.0))
             .child(
                 div()
                     .size_full()
                     .flex()
-                    .items_center()
+                    .items_start()
                     .bg(color(observed::SIDEBAR_CARD))
                     .border_l_1()
                     .border_r_1()
@@ -1867,8 +1962,7 @@ impl Shell {
                             .w_full()
                             .flex()
                             .items_center()
-                            .gap(px(8.0))
-                            .rounded(px(declared::RADIUS_CONTROL))
+                            .rounded(px(4.0))
                             .pl(px(left))
                             .pr(px(9.0))
                             .cursor_pointer()
@@ -1876,18 +1970,28 @@ impl Shell {
                             .when(!selected, |row| row.hover(|style| style.bg(color(observed::SIDEBAR_HOVER))))
                             .on_click(cx.listener(move |this, _, window, cx| this.open_terminal(TerminalId::new(address.clone()), window, cx)))
                             .child(status_dot(status.as_ref()))
-                            .child(icons::icon(icon_data, icon_w, icon_h, icon_color))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .w(px(17.0))
+                                    .ml(px(7.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(agent_icon_element(kind)),
+                            )
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
+                                    .ml(px(6.0))
                                     .truncate()
-                                    .text_size(px(12.5))
-                                    .text_color(color(declared::TEXT_PRIMARY))
+                                    .text_size(px(11.0))
+                                    .text_color(label_color)
                                     .child(label),
                             )
-                            .when_some(attention, |row, (word, tone)| {
-                                row.child(div().flex_none().text_size(px(11.0)).text_color(tone).child(word))
+                            .when_some(right, |row, (text, tone, size)| {
+                                row.child(div().flex_none().ml(px(6.0)).text_size(px(size)).text_color(tone).child(text))
                             }),
                     ),
             )
@@ -1911,27 +2015,27 @@ impl Shell {
             })
             .unwrap_or_default();
         let kind = agent_icon_kind(data.as_ref(), status.as_ref());
-        let (icon_data, icon_w, icon_h, icon_color) = terminal_icon(data.as_ref(), status.as_ref());
+        let has_icon = kind != AgentIconKind::Terminal;
         let mut leading = div()
             .flex_none()
-            .h(px(16.0))
+            .h(px(15.0))
             .mt(px(5.0))
             .flex()
             .items_center()
-            .gap(px(8.0))
-            .child(status_dot(status.as_ref()));
-        if kind != AgentIconKind::Terminal {
-            leading = leading.child(icons::icon(icon_data, icon_w, icon_h, icon_color));
+            .gap(px(7.0))
+            .child(status_dot_sized(status.as_ref(), 8.0));
+        if has_icon {
+            leading = leading
+                .child(div().flex_none().w(px(17.0)).flex().items_center().justify_center().child(agent_icon_element(kind)));
         }
-        let text_left = if kind == AgentIconKind::Terminal { 12.0 } else { 8.0 };
         div()
             .id(SharedString::from(format!("agent-{address}")))
             .h(px(SIDEBAR_WORKTREE_HEIGHT))
             .w_full()
             .flex()
             .items_start()
-            .pl(px(14.0 + depth as f32 * 12.0))
-            .pr(px(12.0))
+            .pl(px(18.0 + depth as f32 * 12.0))
+            .pr(px(10.0))
             .cursor_pointer()
             .hover(|style| style.bg(color(observed::SIDEBAR_HOVER)))
             .on_click(cx.listener(move |this, _, window, cx| this.open_terminal(TerminalId::new(address.clone()), window, cx)))
@@ -1942,35 +2046,38 @@ impl Shell {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .pl(px(text_left))
+                    .pl(px(if has_icon { 6.0 } else { 7.0 }))
                     .pt(px(5.0))
                     .child(
                         div()
-                            .h(px(16.0))
+                            .h(px(15.0))
                             .truncate()
-                            .text_size(px(12.5))
+                            .text_size(px(11.0))
                             .text_color(color(observed::SIDEBAR_WORKTREE_TEXT))
                             .child(label),
                     )
-                    .child(div().h(px(15.0)).truncate().text_size(px(10.5)).text_color(color(observed::SIDEBAR_MUTED)).child(subtitle)),
+                    .child(
+                        div()
+                            .mt(px(3.0))
+                            .h(px(13.0))
+                            .truncate()
+                            .text_size(px(10.0))
+                            .text_color(color(observed::SIDEBAR_WORKTREE_BRANCH))
+                            .child(subtitle),
+                    ),
             )
             .into_any_element()
     }
 
     fn sidebar_worktree(&mut self, space_id: &str, project_id: &str, terminals: &[TerminalId], cx: &mut Context<Self>) -> AnyElement {
-        let space = self.workspace.space(space_id).cloned();
-        let title = space
-            .as_ref()
-            .map(|space| space.name.clone())
-            .filter(|name| !name.trim().is_empty())
-            .or_else(|| self.workspace.project(project_id).map(|project| project.name.clone()))
-            .unwrap_or_else(|| "worktree".to_owned());
-        let branch = self
-            .project_info
-            .get(project_id)
+        let space = self.workspace.space(space_id);
+        let project = self.workspace.project(project_id);
+        let info = self.project_info.get(project_id);
+        let title = space_title(space, project, info);
+        let branch = info
             .and_then(|info| info.branch.clone())
             .filter(|branch| !branch.trim().is_empty())
-            .or_else(|| space.as_ref().map(|space| space.folder.clone()))
+            .or_else(|| space.map(|space| space.folder.clone()))
             .unwrap_or_default();
         let status = self.status_for_terminals(terminals);
         let click_space = space_id.to_owned();
@@ -1980,42 +2087,53 @@ impl Shell {
             .w_full()
             .flex()
             .items_start()
-            .gap(px(12.0))
-            .pl(px(14.0))
-            .pr(px(12.0))
+            .pl(px(18.0))
+            .pr(px(10.0))
             .cursor_pointer()
             .hover(|style| style.bg(color(observed::SIDEBAR_HOVER)))
             .on_click(cx.listener(move |this, _, window, cx| this.select_space(&click_space, window, cx)))
-            .child(div().flex_none().h(px(16.0)).mt(px(5.0)).flex().items_center().child(status_dot(status.as_ref())))
+            .child(div().flex_none().h(px(15.0)).mt(px(5.0)).flex().items_center().child(status_dot_sized(status.as_ref(), 8.0)))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .flex()
                     .flex_col()
+                    .pl(px(7.0))
                     .pt(px(5.0))
                     .child(
                         div()
-                            .h(px(16.0))
+                            .h(px(15.0))
                             .truncate()
-                            .text_size(px(12.5))
+                            .text_size(px(11.0))
                             .text_color(color(observed::SIDEBAR_WORKTREE_TEXT))
                             .child(title),
                     )
-                    .child(div().h(px(15.0)).truncate().text_size(px(10.5)).text_color(color(observed::SIDEBAR_MUTED)).child(branch)),
+                    .child(
+                        div()
+                            .mt(px(3.0))
+                            .h(px(13.0))
+                            .truncate()
+                            .text_size(px(10.0))
+                            .text_color(color(observed::SIDEBAR_WORKTREE_BRANCH))
+                            .child(branch),
+                    ),
             )
             .into_any_element()
     }
 
     fn tab_label(&self, tab: &Tab) -> String {
-        if !tab.name.trim().is_empty() {
-            return tab.name.clone();
-        }
         if let Some(terminal) = tab.focused_terminal()
             && let Some(row) = self.store.position(&TerminalId::new(terminal.clone()))
             && let Some(terminal) = self.store.get(row)
         {
-            return terminal.label().to_owned();
+            let label = terminal.label();
+            if !label.trim().is_empty() {
+                return label.to_owned();
+            }
+        }
+        if !tab.name.trim().is_empty() {
+            return tab.name.clone();
         }
         tab.focused_terminal().unwrap_or_else(|| tab.pane_ids().first().cloned().unwrap_or_default())
     }
@@ -2727,7 +2845,10 @@ fn parse_machines(value: &Value) -> Vec<MachineInfo> {
 
 #[cfg(test)]
 mod tests {
-    use super::{AgentIconKind, Command, Prompt, Shell, SidebarRow, WORKSPACE_DOC, agent_icon_kind, tab_overflow_window};
+    use super::{
+        AgentIconKind, Command, ProjectInfo, Prompt, Shell, SidebarRow, WORKSPACE_DOC, agent_icon_kind, relative_activity,
+        space_title, tab_overflow_window,
+    };
     use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px};
     use sasori_domain::{AgentState, AgentStatus, ConnectionState, SplitAxis, Terminal, TerminalId, Workspace};
     use sasori_protocol::SessionEvent;
@@ -2741,12 +2862,17 @@ mod tests {
             cwd: cwd.into(),
             status: None,
             parent: parent.map(TerminalId::new),
+            activity_ms: None,
         }
     }
 
     fn statused(mut terminal: Terminal, state: AgentState) -> Terminal {
         terminal.status = Some(AgentStatus { state, app: Some("codex".into()), message: None });
         terminal
+    }
+
+    fn project_info(branch: &str, worktree: bool) -> ProjectInfo {
+        ProjectInfo { branch: Some(branch.into()), worktree }
     }
 
     fn apply(shell: &Entity<Shell>, cx: &mut VisualTestContext, event: SessionEvent) {
@@ -2970,6 +3096,51 @@ mod tests {
                 shell.apply(SessionEvent::Upsert(terminal("t1", "one", r"C:\repo", None)), window, cx);
                 assert!(!shell.views.get(&address).unwrap().view.read(cx).lost);
             });
+        });
+    }
+
+    #[test]
+    fn sidebar_relative_activity_and_worktree_titles_follow_the_design() {
+        let now = 1_000_000_000;
+        assert_eq!(relative_activity(None, now), None);
+        assert_eq!(relative_activity(Some(now - 120_000), now).as_deref(), Some("2m"));
+        assert_eq!(relative_activity(Some(now - 3 * 3_600_000), now).as_deref(), Some("3h"));
+        assert_eq!(relative_activity(Some(now - 2 * 86_400_000), now).as_deref(), Some("2d"));
+
+        let mut space = sasori_domain::Space {
+            id: "sp1".into(),
+            project_id: Some("p1".into()),
+            name: "repo".into(),
+            folder: r"C:\src\repo".into(),
+            machine: None,
+            tabs: Vec::new(),
+            active_tab: None,
+        };
+        let project = sasori_domain::Project {
+            id: "p1".into(),
+            name: "repo".into(),
+            path: r"C:\src\repo".into(),
+            machine: None,
+            collapsed: false,
+        };
+        assert_eq!(space_title(Some(&space), Some(&project), Some(&project_info("feat/pane-focus", false))), "pane-focus");
+        assert_eq!(space_title(Some(&space), Some(&project), Some(&project_info("develop", false))), "repo");
+        space.name = "linked".into();
+        assert_eq!(space_title(Some(&space), Some(&project), Some(&project_info("main", true))), "repo");
+    }
+
+    #[gpui::test]
+    fn tab_label_follows_the_live_session_name(cx: &mut TestAppContext) {
+        let (shell, cx) = loaded_shell(cx);
+        apply(&shell, cx, SessionEvent::Reset(vec![terminal("t1", "pwsh", r"C:\repo", None)]));
+        shell.read_with(cx, |shell, _| {
+            let tab = shell.workspace.active_tab().unwrap().1;
+            assert_eq!(shell.tab_label(tab), "pwsh");
+        });
+        apply(&shell, cx, SessionEvent::Upsert(terminal("t1", "OpenCode", r"C:\repo", None)));
+        shell.read_with(cx, |shell, _| {
+            let tab = shell.workspace.active_tab().unwrap().1;
+            assert_eq!(shell.tab_label(tab), "OpenCode");
         });
     }
 
