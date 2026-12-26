@@ -617,17 +617,20 @@ impl TerminalView {
             }
             // Gone for good (removed, finished, unknown) versus a connection problem.
             Err(e) if crate::hc::error_kind(&e) == Some("unavailable") || format!("{e:#}").contains("lost the core") || format!("{e:#}").contains("no reply") => {
+                tracing::warn!("terminal {} could not attach: {e:#}", self.address);
                 self.lost = true;
                 None
             }
             // It ended between being listed and being attached: its pane goes,
             // like one whose program exits while shown.
             Err(e) if crate::hc::error_kind(&e) == Some("finished") => {
+                tracing::warn!("terminal {} finished before attach: {e:#}", self.address);
                 self.ended = Some("finished".into());
                 cx.emit(TerminalEvent::Ended);
                 None
             }
             Err(e) => {
+                tracing::warn!("terminal {} attach failed: {e:#}", self.address);
                 // A failed lookup or reconnect is not evidence the program exited.
                 self.ended = Some(format!("{e:#}"));
                 None

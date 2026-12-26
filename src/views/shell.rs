@@ -91,6 +91,9 @@ impl Shell {
             }
             SessionEvent::Upsert(terminal) => {
                 let id = terminal.id.clone();
+                // A terminal restarted by the core may list the same fields as
+                // before; its lost pane still has to attach to the new shell.
+                self.retry_attach_if_needed(&id, cx);
                 match self.store.upsert(terminal) {
                     Some(Change::Inserted(_)) => {
                         self.publish_live();
@@ -139,6 +142,11 @@ impl Shell {
         }
         cx.notify();
         if let Some(attached) = self.attached.as_ref().filter(|a| a.id == id) {
+            if self.connection.can_act()
+                && let Some(core) = self.core.clone()
+            {
+                attached.view.update(cx, |view, cx| view.reattach_if_needed(core, cx));
+            }
             attached.view.read(cx).focus_handle().clone().focus(window, cx);
             return;
         }
@@ -225,6 +233,17 @@ impl Shell {
     fn retry(&mut self) {
         if let Some(session) = &self.session {
             session.retry_now();
+        }
+    }
+
+    /// Retries a lost or ended attached terminal once the core has it again.
+    fn retry_attach_if_needed(&mut self, id: &TerminalId, cx: &mut Context<Self>) {
+        if !self.connection.can_act() {
+            return;
+        }
+        let Some(core) = self.core.clone() else { return };
+        if let Some(attached) = self.attached.as_ref().filter(|a| &a.id == id) {
+            attached.view.update(cx, |view, cx| view.reattach_if_needed(core, cx));
         }
     }
 
@@ -469,5 +488,174 @@ impl Render for Shell {
             .child(div().flex().flex_1().min_h_0().child(self.sidebar(cx)).child(self.main_area(cx)))
             .child(self.status_bar(cx))
             .child(crate::bench::frame_end())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Shell;
+    use gpui::{Entity, TestAppContext, VisualTestContext};
+    use sasori_domain::{ConnectionState, Terminal, TerminalId};
+    use sasori_protocol::SessionEvent;
+
+    fn terminal(id: &str, title: &str) -> Terminal {
+        Terminal {
+            id: TerminalId::new(id),
+            name: None,
+            title: title.into(),
+            program: "pwsh".into(),
+            cwd: r"C:\src\sasori".into(),
+            status: None,
+        }
+    }
+
+    fn apply(shell: &Entity<Shell>, cx: &mut VisualTestContext, event: SessionEvent) {
+        cx.update(|window, app| {
+            shell.update(app, |shell, cx| shell.apply(event, window, cx));
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn connection_states_gate_creating_and_keep_selection(cx: &mut TestAppContext) {
+        cx.update(gpui_base::init);
+        let (_tx, events) = async_channel::unbounded();
+        let (shell, cx) = cx.add_window_view(|window, cx| Shell::new(None, events, window, cx));
+        let core = crate::hc::offline();
+
+        for state in [
+            ConnectionState::Connecting,
+            ConnectionState::NoCore,
+            ConnectionState::Stopped,
+            ConnectionState::UpdateRequired { message: "update the core".into() },
+            ConnectionState::Reconnecting { reason: "lost".into(), attempt: 2, retry_secs: 4 },
+        ] {
+            apply(&shell, cx, SessionEvent::State(state.clone()));
+            shell.read_with(cx, |shell, _| {
+                assert_eq!(shell.connection, state);
+                assert!(!shell.can_create(), "{state:?} must not allow creating a terminal");
+            });
+        }
+
+        apply(&shell, cx, SessionEvent::Connected(core.clone()));
+        apply(&shell, cx, SessionEvent::State(ConnectionState::Connected { core_version: "0.1.23".into() }));
+        shell.read_with(cx, |shell, _| {
+            assert_eq!(shell.connection, ConnectionState::Connected { core_version: "0.1.23".into() });
+            assert!(shell.core.is_some());
+            assert!(shell.can_create());
+        });
+
+        apply(&shell, cx, SessionEvent::Reset(vec![terminal("t1", "one"), terminal("t2", "two")]));
+        shell.read_with(cx, |shell, _| {
+            assert_eq!(shell.store.len(), 2);
+            assert_eq!(shell.selected.as_ref().map(TerminalId::as_str), Some("t1"));
+            assert_eq!(shell.attached.as_ref().map(|a| a.id.as_str()), Some("t1"));
+        });
+
+        apply(&shell, cx, SessionEvent::State(ConnectionState::Stopped));
+        shell.read_with(cx, |shell, _| {
+            assert_eq!(shell.connection, ConnectionState::Stopped);
+            assert!(!shell.can_create());
+            // The pane stays visible while the core is stopped.
+            assert_eq!(shell.selected.as_ref().map(TerminalId::as_str), Some("t1"));
+            assert_eq!(shell.attached.as_ref().map(|a| a.id.as_str()), Some("t1"));
+        });
+    }
+
+    #[gpui::test]
+    fn reset_and_upsert_keep_or_advance_the_selection(cx: &mut TestAppContext) {
+        cx.update(gpui_base::init);
+        let (_tx, events) = async_channel::unbounded();
+        let (shell, cx) = cx.add_window_view(|window, cx| Shell::new(None, events, window, cx));
+        let core = crate::hc::offline();
+        apply(&shell, cx, SessionEvent::Connected(core));
+        apply(&shell, cx, SessionEvent::State(ConnectionState::Connected { core_version: "0.1.23".into() }));
+
+        apply(&shell, cx, SessionEvent::Reset(vec![terminal("t1", "one"), terminal("t2", "two")]));
+        apply(&shell, cx, SessionEvent::Upsert(terminal("t2", "two updated")));
+        shell.read_with(cx, |shell, _| {
+            assert_eq!(shell.selected.as_ref().map(TerminalId::as_str), Some("t1"));
+            assert_eq!(shell.store.get(1).map(Terminal::label), Some("two updated"));
+        });
+
+        // A new terminal does not steal the selection.
+        apply(&shell, cx, SessionEvent::Upsert(terminal("t3", "three")));
+        shell.read_with(cx, |shell, _| {
+            assert_eq!(shell.store.len(), 3);
+            assert_eq!(shell.selected.as_ref().map(TerminalId::as_str), Some("t1"));
+        });
+
+        // When the selected terminal disappears, the first remaining one wins.
+        apply(&shell, cx, SessionEvent::Reset(vec![terminal("t2", "two"), terminal("t3", "three")]));
+        shell.read_with(cx, |shell, _| {
+            assert_eq!(shell.selected.as_ref().map(TerminalId::as_str), Some("t2"));
+            assert_eq!(shell.attached.as_ref().map(|a| a.id.as_str()), Some("t2"));
+        });
+
+        // An empty snapshot deselects and detaches.
+        apply(&shell, cx, SessionEvent::Reset(Vec::new()));
+        shell.read_with(cx, |shell, _| {
+            assert!(shell.store.is_empty());
+            assert!(shell.selected.is_none());
+            assert!(shell.attached.is_none());
+        });
+
+        // The first terminal inserted into an empty store is selected.
+        apply(&shell, cx, SessionEvent::Upsert(terminal("t4", "four")));
+        shell.read_with(cx, |shell, _| {
+            assert_eq!(shell.selected.as_ref().map(TerminalId::as_str), Some("t4"));
+            assert_eq!(shell.attached.as_ref().map(|a| a.id.as_str()), Some("t4"));
+        });
+
+        // Removing the selected terminal keeps its view showing the end.
+        apply(&shell, cx, SessionEvent::Removed(TerminalId::new("t4")));
+        shell.read_with(cx, |shell, _| {
+            assert!(!shell.store.contains(&TerminalId::new("t4")));
+            assert_eq!(shell.selected.as_ref().map(TerminalId::as_str), Some("t4"));
+            assert_eq!(shell.attached.as_ref().map(|a| a.id.as_str()), Some("t4"));
+        });
+    }
+
+    #[gpui::test]
+    fn an_upsert_retries_an_attached_terminal_the_core_lost(cx: &mut TestAppContext) {
+        cx.update(gpui_base::init);
+        let (_tx, events) = async_channel::unbounded();
+        let (shell, cx) = cx.add_window_view(|window, cx| Shell::new(None, events, window, cx));
+        let core = crate::hc::offline();
+        apply(&shell, cx, SessionEvent::Connected(core));
+        apply(&shell, cx, SessionEvent::State(ConnectionState::Connected { core_version: "0.1.23".into() }));
+        apply(&shell, cx, SessionEvent::Reset(vec![terminal("t1", "one")]));
+        shell.update(cx, |shell, cx| {
+            let attached = shell.attached.as_ref().expect("t1 attached");
+            attached.view.update(cx, |view, _| view.lost = true);
+        });
+        cx.update(|window, app| {
+            shell.update(app, |shell, cx| {
+                shell.apply(SessionEvent::Upsert(terminal("t1", "one")), window, cx);
+                assert!(
+                    !shell.attached.as_ref().expect("t1 still attached").view.read(cx).lost,
+                    "an upsert for a lost terminal must retry its attach"
+                );
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn a_snapshot_without_connection_selects_but_does_not_attach(cx: &mut TestAppContext) {
+        cx.update(gpui_base::init);
+        let (_tx, events) = async_channel::unbounded();
+        let (shell, cx) = cx.add_window_view(|window, cx| Shell::new(None, events, window, cx));
+        apply(&shell, cx, SessionEvent::State(ConnectionState::Stopped));
+        apply(&shell, cx, SessionEvent::Reset(vec![terminal("t1", "one"), terminal("t2", "two")]));
+        shell.read_with(cx, |shell, _| {
+            assert_eq!(shell.selected.as_ref().map(TerminalId::as_str), Some("t1"));
+            assert!(shell.attached.is_none());
+            assert!(!shell.can_create());
+        });
+        shell.update(cx, |shell, cx| {
+            assert!(shell.store.contains(&TerminalId::new("t1")));
+            assert!(shell.store.contains(&TerminalId::new("t2")));
+            cx.notify();
+        });
     }
 }

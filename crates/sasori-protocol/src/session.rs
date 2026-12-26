@@ -78,7 +78,8 @@ fn run(mut locate: Locate, events: async_channel::Sender<SessionEvent>, woken: m
     // Opening Sasori starts the core; later only the person does.
     let mut may_start = true;
     loop {
-        let (state, wait) = match connection(&mut locate, may_start, &events) {
+        let end = connection(&mut locate, may_start, &events);
+        let (state, wait) = match end {
             End::Closed => return,
             End::NoCore => (ConnectionState::NoCore, NO_CORE_RETRY),
             End::Stopped => (ConnectionState::Stopped, STOPPED_RETRY),
@@ -92,12 +93,14 @@ fn run(mut locate: Locate, events: async_channel::Sender<SessionEvent>, woken: m
                 (ConnectionState::Reconnecting { reason, attempt, retry_secs: secs }, Duration::from_secs(secs))
             }
         };
+        tracing::info!("core session: state {state:?} (may_start={may_start})");
         if !send_state(state) {
             return;
         }
         match woken.recv_timeout(wait) {
             Ok(()) => {
                 while woken.try_recv().is_ok() {}
+                tracing::info!("core session: retry requested by the person");
                 may_start = true;
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
