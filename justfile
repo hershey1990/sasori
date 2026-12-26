@@ -7,6 +7,10 @@ default:
 build:
     . .\scripts\env-windows.ps1; cargo build --locked
 
+# Build a release app and install it for the current Windows user.
+install:
+    . .\scripts\env-windows.ps1; powershell -NoProfile -ExecutionPolicy Bypass -File scripts\install-windows.ps1
+
 # Run the app on its own core and home under .dev/, never the real ones.
 dev *args:
     . .\scripts\dev-env.ps1; cargo run --locked -- {{args}}
@@ -25,16 +29,20 @@ test *args:
 
 # Integration tests against a private herdr-core. HC picks the binary.
 compat hc="":
-    . .\scripts\env-windows.ps1; powershell -NoProfile -ExecutionPolicy Bypass -File scripts\compat.ps1 -Hc "{{hc}}"
+    . .\scripts\env-windows.ps1; if ('{{hc}}' -eq '') { powershell -NoProfile -ExecutionPolicy Bypass -File scripts\compat.ps1 } else { powershell -NoProfile -ExecutionPolicy Bypass -File scripts\compat.ps1 -Hc '{{hc}}' }
 
 # Fail when the installed hc's schema differs from the integrated one.
 schema-check:
-    . .\scripts\env-windows.ps1; hc schema | Out-File -Encoding utf8 target\hc-schema.json; cargo run --locked -q -p schema-gen -- --check target\hc-schema.json
+    . .\scripts\env-windows.ps1; cmd /c "hc schema > target\hc-schema.json"; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; cargo run --locked -q -p schema-gen -- --check target\hc-schema.json
 
 # Regenerate the schema snapshot and types from the installed hc.
 schema-update:
-    . .\scripts\env-windows.ps1; New-Item -ItemType Directory -Force target | Out-Null; hc schema | Out-File -Encoding utf8 target\hc-schema.json; cargo run --locked -q -p schema-gen -- target\hc-schema.json
+    . .\scripts\env-windows.ps1; New-Item -ItemType Directory -Force target | Out-Null; cmd /c "hc schema > target\hc-schema.json"; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; cargo run --locked -q -p schema-gen -- target\hc-schema.json
 
 # Licenses, advisories and sources.
 deny:
     . .\scripts\env-windows.ps1; cargo deny check
+
+# Regenerate THIRD-PARTY-NOTICES. Needs cargo-about 0.9.3 and Bun.
+notices:
+    . .\scripts\env-windows.ps1; bun scripts/notices.ts
