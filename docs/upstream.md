@@ -1,0 +1,32 @@
+# Cambios respecto a upstream
+
+Base: `herdrdev/herdr-app` `v0.1.21` (`4e6c8b3`), Ghostty `291fd05`. Upstream está configurado como remote `upstream`.
+
+## Eliminado
+
+Mods y QuickJS (`crates/herdr-shell`, `vendor/quickjs-jit-runtime`, `defaults/`, `api/`), la ventana basada en mods, telemetría, autoactualizador, instalador/actualizador del core, sonidos, distribución y sus scripts.
+
+## Movido
+
+| Upstream | Sasori |
+|---|---|
+| `src/hc.rs` | `crates/sasori-protocol/src/client.rs` |
+| `distribution/core-version` | `crates/sasori-protocol/core-version` |
+
+## Modificado
+
+Revisar al sincronizar con upstream:
+
+| Archivo | Cambio |
+|---|---|
+| `crates/sasori-protocol/src/client.rs` | El comando de conexión es un parámetro; timeout de hello para todo core; los eventos informan qué terminal cambió; métodos requeridos reducidos; guardia contra llamadas en el hilo de UI |
+| `src/terminal.rs` | Acción propia, avisos como evento, lista de terminales vivos para enlaces |
+| `src/terminal/drag_paths.rs` | `DraggedPaths` propio |
+| `src/links.rs` | Sin dependencia de los layouts |
+| `src/core_bin.rs` | Solo descubrimiento y estado del core |
+| `src/bench.rs` | Sin métricas de mods |
+| `build.rs`, `Cargo.toml` | Identidad `sasori` |
+
+## Sin cambios
+
+`crates/ghostty-sys`, `vendor/gpui-*`, `vendor/zed-xim`, `vendor/xim-ctext`, `src/vt.rs`, `src/sprites.rs`, `src/win32_keys.rs`, `src/spawn.rs`, `src/wsl.rs`.
