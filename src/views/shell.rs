@@ -1893,7 +1893,6 @@ impl Shell {
                     }
                 });
                 let count = div().flex_none().text_size(px(10.0)).text_color(color(observed::SIDEBAR_COUNT)).child(agent_count.to_string());
-                let is_worktree = self.project_info.get(&project_id).is_some_and(|info| info.worktree);
                 if active {
                     let toggle_project = project_id.clone();
                     let chevron = if project.collapsed { icons::CHEVRON_RIGHT } else { icons::CHEVRON_DOWN };
@@ -1931,7 +1930,6 @@ impl Shell {
                                     icons::icon(chevron, 8.0, 5.0, color(observed::SIDEBAR_ICON)).into_any_element()
                                 }),
                         )
-                        .child(icons::icon(icons::DIAMOND, 15.0, 15.0, color(observed::SIDEBAR_PROJECT_ACTIVE)))
                         .child(
                             div()
                                 .flex_1()
@@ -1953,17 +1951,11 @@ impl Shell {
                         .items_center()
                         .gap(px(7.0))
                         .h(px(SIDEBAR_INACTIVE_PROJECT_HEIGHT))
-                        .pl(px(16.0))
+                        .pl(px(33.0))
                         .pr(px(15.0))
                         .cursor_pointer()
                         .hover(|style| style.bg(color(observed::SURFACE_HOVER)))
                         .on_click(on_select)
-                        .child(icons::icon(
-                            if is_worktree { icons::DIAMOND } else { icons::FOLDER },
-                            if is_worktree { 14.0 } else { 14.0 },
-                            if is_worktree { 14.0 } else { 11.0 },
-                            color(if is_worktree { observed::SIDEBAR_PROJECT_ACTIVE } else { observed::FOLDER_ACCENT }),
-                        ))
                         .child(
                             div()
                                 .flex_1()
@@ -2376,18 +2368,52 @@ impl Shell {
                 .flex_none()
                 .items_center()
                 .h(px(TAB_BAR_HEIGHT))
-                .bg(color(observed::SURFACE_SHELL))
+                .bg(color(observed::TAB_BAR_BG))
                 .border_b_1()
                 .border_color(color(observed::BORDER))
                 .child(div().flex_1().h_full().window_control_area(WindowControlArea::Drag))
                 .child(Self::window_controls());
         };
-        let tabs: Vec<(usize, String, bool, Option<sasori_domain::AgentStatus>)> = space
+        let tabs: Vec<(usize, String, AgentIconKind, bool, Option<sasori_domain::AgentStatus>)> = space
             .tabs
             .iter()
             .enumerate()
-            .map(|(index, tab)| (index, self.tab_label(tab), space.active_tab.as_deref() == Some(tab.id.as_str()), self.tab_attention(tab)))
+            .map(|(index, tab)| {
+                let data = tab
+                    .focused_terminal()
+                    .and_then(|address| self.store.position(&TerminalId::new(address)).and_then(|row| self.store.get(row)));
+                let status = data.and_then(|terminal| terminal.status.clone()).or_else(|| self.tab_attention(tab));
+                let kind = agent_icon_kind(data, status.as_ref());
+                let label = self.tab_label(tab);
+                let label = match status.as_ref().map(|status| &status.state) {
+                    Some(AgentState::Blocked) => format!("{label} · blocked"),
+                    Some(AgentState::Failed) => format!("{label} · error"),
+                    _ => label,
+                };
+                (index, label, kind, space.active_tab.as_deref() == Some(tab.id.as_str()), status)
+            })
             .collect();
+        let add_tab = |cx: &mut Context<Self>| {
+            let enabled = self.can_create();
+            div()
+                .id("new-tab")
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .w(px(28.0))
+                .h_full()
+                .rounded(px(4.0))
+                .text_size(px(17.0))
+                .text_color(color(if enabled { observed::PANE_CONTROL } else { observed::TEXT_MUTED }))
+                .when(enabled, |button| {
+                    button
+                        .cursor_pointer()
+                        .hover(|style| style.bg(color(observed::SURFACE_HOVER)))
+                        .on_click(cx.listener(|this, _, window, cx| this.new_terminal(window, cx)))
+                })
+                .child("+")
+        };
         if tabs.is_empty() {
             return div()
                 .flex()
@@ -2395,8 +2421,8 @@ impl Shell {
                 .items_center()
                 .gap_2()
                 .h(px(TAB_BAR_HEIGHT))
-                .px_2()
-                .bg(color(observed::SURFACE_SHELL))
+                .px(px(12.0))
+                .bg(color(observed::TAB_BAR_BG))
                 .border_b_1()
                 .border_color(color(observed::BORDER))
                 .child(
@@ -2406,16 +2432,17 @@ impl Shell {
                         .h_full()
                         .items_center()
                         .window_control_area(WindowControlArea::Drag)
-                        .text_color(color(observed::TEXT_MUTED))
+                        .text_size(px(11.0))
+                        .text_color(color(observed::TAB_TEXT))
                         .child("No tabs in this space"),
                 )
-                .child(button("new-tab", "+", self.can_create(), cx.listener(|this, _, window, cx| this.new_terminal(window, cx))))
+                .child(add_tab(cx))
                 .child(Self::window_controls());
         }
         let files_width = if self.workspace.files_visible && window.viewport_size().width.as_f32() >= NARROW_VIEWPORT { FILES_PANEL_WIDTH } else { 0.0 };
         let available = (window.viewport_size().width.as_f32() - theme::SIDEBAR_WIDTH - files_width - 138.0 - 32.0).max(160.0);
         let capacity = ((available / 148.0).floor() as usize).max(1);
-        let active_index = tabs.iter().find(|(_, _, active, _)| *active).map(|(index, _, _, _)| *index);
+        let active_index = tabs.iter().find(|(_, _, _, active, _)| *active).map(|(index, _, _, _, _)| *index);
         let (visible, overflow) = tab_overflow_window(tabs.len(), active_index, capacity);
         let visible_count = visible.len();
         let space_id = space.id.clone();
@@ -2424,11 +2451,11 @@ impl Shell {
             .flex_none()
             .items_stretch()
             .h(px(TAB_BAR_HEIGHT))
-            .bg(color(observed::SURFACE_SHELL))
+            .bg(color(observed::TAB_BAR_BG))
             .border_b_1()
             .border_color(color(observed::BORDER));
         for index in visible {
-            let Some((_, label, active, status)) = tabs.get(index).cloned() else { continue };
+            let Some((_, label, kind, active, _status)) = tabs.get(index).cloned() else { continue };
             let Some(tab) = space.tabs.get(index) else { continue };
             let tab_id = tab.id.clone();
             let space_for_select = space_id.clone();
@@ -2440,25 +2467,55 @@ impl Shell {
                     .flex()
                     .flex_none()
                     .items_center()
-                    .gap_2()
-                    .min_w(px(96.0))
-                    .max_w(px(196.0))
-                    .px_3()
+                    .gap(px(6.0))
+                    .min_w(px(118.0))
+                    .max_w(px(226.0))
+                    .h_full()
+                    .px(px(12.0))
                     .cursor_pointer()
-                    .bg(color(if active { observed::SURFACE_HEADER } else { observed::SURFACE_SHELL }))
+                    .bg(color(if active { observed::TAB_ACTIVE_BG } else { observed::TAB_BAR_BG }))
                     .border_b_2()
-                    .border_color(color(if active { declared::ACCENT_ACTION } else { observed::SURFACE_SHELL }))
-                    .hover(|style| style.bg(color(observed::SURFACE_HOVER)))
+                    .border_color(color(if active { observed::TAB_ACTIVE_INDICATOR } else { observed::TAB_BAR_BG }))
+                    .when(!active, |tab| tab.border_r_1().border_color(color(observed::BORDER)))
+                    .hover(|style| style.bg(color(if active { observed::TAB_ACTIVE_BG } else { observed::SURFACE_HOVER })))
                     .on_click(cx.listener(move |this, _, window, cx| this.select_tab(&space_for_select, &tab_id, window, cx)))
-                    .child(status_dot(status.as_ref()))
-                    .child(div().flex_1().min_w_0().truncate().child(label))
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(14.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(agent_icon_element(kind)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(11.0))
+                            .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
+                            .text_color(color(if active {
+                                observed::TAB_ACTIVE_TEXT
+                            } else if kind == AgentIconKind::Terminal {
+                                observed::TAB_TERMINAL_TEXT
+                            } else {
+                                observed::TAB_TEXT
+                            }))
+                            .child(label),
+                    )
                     .child(
                         div()
                             .id(SharedString::from(format!("tab-close-{tab_for_close}")))
                             .flex_none()
-                            .px_1()
-                            .rounded(px(4.0))
-                            .text_color(color(observed::TEXT_MUTED))
+                            .w(px(16.0))
+                            .h(px(16.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(3.0))
+                            .text_size(px(12.0))
+                            .text_color(color(if active { observed::TAB_ACTIVE_TEXT } else { observed::PANE_CONTROL }))
                             .hover(|style| style.bg(color(observed::SURFACE_SELECTED)).text_color(color(declared::TEXT_PRIMARY)))
                             .cursor_pointer()
                             .child("×")
@@ -2474,7 +2531,7 @@ impl Shell {
                     ),
             );
         }
-        bar = bar.child(button("new-tab", "+", self.can_create(), cx.listener(|this, _, window, cx| this.new_terminal(window, cx))));
+        bar = bar.child(add_tab(cx));
         if overflow {
             let hidden = tabs.len().saturating_sub(visible_count);
             bar = bar.child(button(
@@ -2539,17 +2596,38 @@ impl Shell {
     fn pane_view(&mut self, space_id: &str, tab_id: &str, pane_id: &str, terminal: &str, focused: bool, cx: &mut Context<Self>) -> AnyElement {
         let data = self.store.position(&TerminalId::new(terminal)).and_then(|row| self.store.get(row)).cloned();
         let label = data.as_ref().map(|t| t.label().to_owned()).unwrap_or_else(|| terminal.to_owned());
-        let cwd = data.as_ref().map(|t| t.cwd.clone()).unwrap_or_default();
         let status = data.as_ref().and_then(|t| t.status.clone());
+        let kind = agent_icon_kind(data.as_ref(), status.as_ref());
+        let program = data
+            .as_ref()
+            .map(|terminal| terminal.program.trim())
+            .filter(|program| !program.is_empty() && !program.eq_ignore_ascii_case(&label))
+            .map(|program| {
+                let stem = program.strip_suffix(".exe").or_else(|| program.strip_suffix(".EXE")).unwrap_or(program);
+                if stem.eq_ignore_ascii_case("pwsh") || stem.eq_ignore_ascii_case("powershell") {
+                    "PowerShell".to_owned()
+                } else {
+                    stem.to_owned()
+                }
+            })
+            .filter(|program| !program.eq_ignore_ascii_case(&label));
+        let title = match program {
+            Some(program) => format!("{label} · {program}"),
+            None => label.clone(),
+        };
+        let title_color = if focused && kind == AgentIconKind::Claude {
+            color(observed::PANE_CLAUDE_TITLE)
+        } else if focused {
+            color(observed::PANE_TITLE_ACTIVE)
+        } else {
+            color(observed::PANE_TITLE)
+        };
         let space_for_focus = space_id.to_owned();
         let tab_for_focus = tab_id.to_owned();
         let pane_for_focus = pane_id.to_owned();
         let space_r = space_id.to_owned();
         let tab_r = tab_id.to_owned();
         let pane_r = pane_id.to_owned();
-        let space_d = space_id.to_owned();
-        let tab_d = tab_id.to_owned();
-        let pane_d = pane_id.to_owned();
         let space_c = space_id.to_owned();
         let tab_c = tab_id.to_owned();
         let pane_c = pane_id.to_owned();
@@ -2566,6 +2644,19 @@ impl Shell {
                 .text_color(color(observed::TEXT_MUTED))
                 .child(if self.connection.can_act() { "Connecting terminal…" } else { "Terminal not attached" })
         };
+        let control = |id: String, icon: &'static [u8], size: f32| {
+            div()
+                .id(SharedString::from(id))
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .size(px(24.0))
+                .rounded(px(4.0))
+                .cursor_pointer()
+                .hover(|style| style.bg(color(observed::PANE_CONTROL_HOVER)))
+                .child(icons::icon(icon, size, size, color(observed::PANE_CONTROL)))
+        };
         div()
             .id(SharedString::from(format!("pane-{pane_id}")))
             .flex()
@@ -2576,82 +2667,59 @@ impl Shell {
             .h_full()
             .bg(color(observed::SURFACE_TERMINAL))
             .border_1()
-            .border_color(color(if focused { declared::ACCENT_ACTION } else { observed::BORDER }))
+            .border_color(color(observed::BORDER))
             .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| this.focus_pane(&space_for_focus, &tab_for_focus, &pane_for_focus, window, cx)))
             .child(
                 div()
                     .flex()
                     .flex_none()
                     .items_center()
-                    .gap_2()
+                    .gap(px(5.0))
                     .h(px(theme::HEADER_HEIGHT))
-                    .px_3()
-                    .bg(color(if focused { observed::SURFACE_HEADER } else { observed::SURFACE_SHELL }))
+                    .pl(px(14.0))
+                    .pr(px(10.0))
+                    .bg(color(observed::PANE_HEADING))
                     .border_b_1()
-                    .border_color(color(if focused { declared::ACCENT_ACTION } else { observed::BORDER }))
-                    .child(status_dot(status.as_ref()))
-                    .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).text_color(color(if focused { declared::TEXT_PRIMARY } else { observed::TEXT_SECONDARY })).child(label))
-                    .child(div().flex_1().min_w_0().truncate().text_color(color(observed::TEXT_MUTED)).child(cwd))
-                    .children(status.as_ref().map(|status| div().flex_none().text_color(color(observed::TEXT_SECONDARY)).child(status.state.label().to_owned())))
+                    .border_color(color(observed::BORDER))
                     .child(
                         div()
-                            .id(SharedString::from(format!("pane-split-right-{pane_id}")))
                             .flex_none()
-                            .px_1()
-                            .rounded(px(4.0))
-                            .cursor_pointer()
-                            .hover(|style| style.bg(color(observed::SURFACE_HOVER)))
-                            .child("R")
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.focus_pane(&space_r, &tab_r, &pane_r, window, cx);
-                                this.split_active(SplitAxis::Row, window, cx);
-                            })),
+                            .w(px(14.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(agent_icon_element(kind)),
                     )
                     .child(
                         div()
-                            .id(SharedString::from(format!("pane-split-down-{pane_id}")))
-                            .flex_none()
-                            .px_1()
-                            .rounded(px(4.0))
-                            .cursor_pointer()
-                            .hover(|style| style.bg(color(observed::SURFACE_HOVER)))
-                            .child("D")
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.focus_pane(&space_d, &tab_d, &pane_d, window, cx);
-                                this.split_active(SplitAxis::Column, window, cx);
-                            })),
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(11.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(title_color)
+                            .child(title),
                     )
                     .child(
-                        div()
-                            .id(SharedString::from(format!("pane-zoom-{pane_id}")))
-                            .flex_none()
-                            .px_1()
-                            .rounded(px(4.0))
-                            .cursor_pointer()
-                            .hover(|style| style.bg(color(observed::SURFACE_HOVER)))
-                            .child("Z")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.toggle_zoom(window, cx);
-                            })),
+                        control(format!("pane-split-right-{pane_id}"), icons::PANE_SPLIT, 12.0).on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.focus_pane(&space_r, &tab_r, &pane_r, window, cx);
+                            this.split_active(SplitAxis::Row, window, cx);
+                        })),
                     )
                     .child(
-                        div()
-                            .id(SharedString::from(format!("pane-close-{pane_id}")))
-                            .flex_none()
-                            .px_1()
-                            .rounded(px(4.0))
-                            .cursor_pointer()
-                            .hover(|style| style.bg(color(observed::SURFACE_HOVER)))
-                            .child("×")
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                if this.workspace.focus_pane(&space_c, &tab_c, &pane_c) {
-                                    this.request_close_pane(window, cx);
-                                }
-                            })),
+                        control(format!("pane-more-{pane_id}"), icons::PANE_MORE, 12.0).on_click(cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.open_palette(window, cx);
+                        })),
+                    )
+                    .child(
+                        control(format!("pane-close-{pane_id}"), icons::WIN_CLOSE, 10.0).on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            if this.workspace.focus_pane(&space_c, &tab_c, &pane_c) {
+                                this.request_close_pane(window, cx);
+                            }
+                        })),
                     ),
             )
             .child(body)

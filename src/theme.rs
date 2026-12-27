@@ -17,7 +17,6 @@ pub mod declared {
 /// Provisional: observed in the exports, not approved variables.
 pub mod observed {
     pub const SURFACE_SHELL: u32 = 0x18191C;
-    pub const SURFACE_HEADER: u32 = 0x191A1D;
     pub const SURFACE_STATUS: u32 = 0x202126;
     pub const SURFACE_TERMINAL: u32 = 0x0E0F11;
     pub const SURFACE_HOVER: u32 = 0x222328;
@@ -38,6 +37,19 @@ pub mod observed {
     pub const WINDOW_CLOSE_HOVER: u32 = 0xE81123;
     pub const TITLEBAR_TEXT: u32 = 0xE2E4E8;
     pub const TITLEBAR_MUTED: u32 = 0xAEB3BB;
+    // Workspace tab bar and pane borders observed in screen 01.
+    pub const TAB_BAR_BG: u32 = 0x1C1D21;
+    pub const TAB_ACTIVE_BG: u32 = 0x292B30;
+    pub const TAB_ACTIVE_TEXT: u32 = 0xF0E7E1;
+    pub const TAB_ACTIVE_INDICATOR: u32 = 0xDA916E;
+    pub const TAB_TEXT: u32 = 0xB8BCC3;
+    pub const TAB_TERMINAL_TEXT: u32 = 0xC5C9CE;
+    pub const PANE_HEADING: u32 = 0x191A1D;
+    pub const PANE_TITLE: u32 = 0xD7DADE;
+    pub const PANE_TITLE_ACTIVE: u32 = 0xF0E7E1;
+    pub const PANE_CLAUDE_TITLE: u32 = 0xE7B398;
+    pub const PANE_CONTROL: u32 = 0xAEB6C2;
+    pub const PANE_CONTROL_HOVER: u32 = 0x24262B;
     pub const SIDEBAR_CARD_BORDER: u32 = 0x393B40;
     pub const SIDEBAR_CARD_TITLE: u32 = 0xF1F2F4;
     pub const SIDEBAR_ICON: u32 = 0xAEB6C2;
@@ -62,7 +74,6 @@ pub mod observed {
     pub const SIDEBAR_RING: u32 = 0x858A91;
     pub const SIDEBAR_CODEX_ICON: u32 = 0xD5E4DD;
     pub const SIDEBAR_FOOTER_TEXT: u32 = 0xA6AAB2;
-    pub const FOLDER_ACCENT: u32 = 0xD6A94D;
     pub const CLAUDE_ACCENT: u32 = 0xD97757;
 }
 
