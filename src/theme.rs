@@ -83,7 +83,7 @@ pub const ROW_HEIGHT: f32 = 40.0;
 pub const SIDEBAR_WIDTH: f32 = 228.0;
 pub const HEADER_HEIGHT: f32 = 34.0;
 pub const STATUS_HEIGHT: f32 = 26.0;
-/// Segoe UI ships with Windows; other systems use their default UI font.
-pub const UI_FONT: &str = "Segoe UI";
-pub const UI_SIZE: f32 = 12.0;
-pub const UI_SMALL: f32 = 11.0;
+/// Bundled JetBrains Mono is the default UI and terminal face.
+pub const UI_FONT: &str = "JetBrains Mono";
+pub const UI_SIZE: f32 = 14.0;
+pub const UI_LINE_HEIGHT: f32 = 1.4;
