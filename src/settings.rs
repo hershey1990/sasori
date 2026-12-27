@@ -12,7 +12,6 @@ use std::sync::Mutex;
 /// Bundled (OFL), so the grid never falls back to a proportional font.
 pub const DEFAULT_FONT: &str = "JetBrains Mono";
 /// The design's terminal font (gap G14), used when the system has it.
-const DESIGN_FONT: &str = "Cascadia Code";
 /// Nerd Font icons for terminals, under any font (MIT, nerd-fonts).
 pub const SYMBOLS_FONT: &str = "Symbols Nerd Font";
 /// The symbols font itself: terminals read icons' glyphs from it directly.
@@ -58,13 +57,13 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Settings {
-            font_family: DESIGN_FONT.into(),
-            font_size: 13.0,
+            font_family: DEFAULT_FONT.into(),
+            font_size: 14.0,
             font_weight: 400,
             font_weight_bold: 700,
             font_ligatures: false,
             terminal_rtl: false,
-            terminal_line_height: 1.0,
+            terminal_line_height: 1.4,
             terminal_cell_width: 1.0,
             terminal_scroll_speed: 1.0,
             zoom: 1.0,

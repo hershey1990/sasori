@@ -790,6 +790,7 @@ mod tests {
             cwd: cwd.into(),
             status: None,
             parent: parent.map(TerminalId::new),
+            activity_ms: None,
         }
     }
 

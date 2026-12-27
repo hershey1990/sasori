@@ -17,7 +17,6 @@ pub mod declared {
 /// Provisional: observed in the exports, not approved variables.
 pub mod observed {
     pub const SURFACE_SHELL: u32 = 0x18191C;
-    pub const SURFACE_HEADER: u32 = 0x191A1D;
     pub const SURFACE_STATUS: u32 = 0x202126;
     pub const SURFACE_TERMINAL: u32 = 0x0E0F11;
     pub const SURFACE_HOVER: u32 = 0x222328;
@@ -29,6 +28,54 @@ pub mod observed {
     pub const STATUS_BLOCKED: u32 = 0xE79770;
     pub const STATUS_DONE: u32 = 0x55BC8E;
     pub const STATUS_IDLE: u32 = 0x62676E;
+    // Sidebar values observed in design/screens/01-workspace-files@2x.png.
+    pub const SIDEBAR_CARD: u32 = 0x2A2C30;
+    pub const TITLEBAR_BG: u32 = 0x17181B;
+    pub const TITLEBAR_CONTROLS: u32 = 0x151619;
+    pub const WINDOW_CONTROL_ICON: u32 = 0xD7D9DC;
+    pub const WINDOW_CONTROL_HOVER: u32 = 0x2A2C30;
+    pub const WINDOW_CLOSE_HOVER: u32 = 0xE81123;
+    pub const TITLEBAR_TEXT: u32 = 0xE2E4E8;
+    pub const TITLEBAR_MUTED: u32 = 0xAEB3BB;
+    // Workspace tab bar and pane borders observed in screen 01.
+    pub const TAB_BAR_BG: u32 = 0x1C1D21;
+    pub const TAB_ACTIVE_BG: u32 = 0x292B30;
+    pub const TAB_ACTIVE_TEXT: u32 = 0xF0E7E1;
+    pub const TAB_ACTIVE_INDICATOR: u32 = 0xDA916E;
+    pub const TAB_TEXT: u32 = 0xB8BCC3;
+    pub const TAB_TERMINAL_TEXT: u32 = 0xC5C9CE;
+    pub const PANE_HEADING: u32 = 0x191A1D;
+    pub const PANE_TITLE: u32 = 0xD7DADE;
+    pub const PANE_TITLE_ACTIVE: u32 = 0xF0E7E1;
+    pub const PANE_CLAUDE_TITLE: u32 = 0xE7B398;
+    pub const PANE_CONTROL: u32 = 0xAEB6C2;
+    pub const PANE_CONTROL_HOVER: u32 = 0x24262B;
+    pub const SIDEBAR_CARD_BORDER: u32 = 0x393B40;
+    pub const SIDEBAR_CARD_TITLE: u32 = 0xF1F2F4;
+    pub const SIDEBAR_ICON: u32 = 0xAEB6C2;
+    pub const SIDEBAR_CARD_BADGE_BG: u32 = 0x34363A;
+    pub const SIDEBAR_CARD_BADGE_BORDER: u32 = 0x4A4D52;
+    pub const SIDEBAR_CARD_BADGE_TEXT: u32 = 0xB4B8BF;
+    pub const SIDEBAR_HOVER: u32 = 0x32343A;
+    pub const SIDEBAR_MUTED: u32 = 0x969CA5;
+    pub const SIDEBAR_WORKTREE_TEXT: u32 = 0xD5D8DC;
+    pub const SIDEBAR_WORKTREE_BRANCH: u32 = 0x8B9099;
+    pub const SIDEBAR_PROJECT_ACTIVE: u32 = 0xE3E5E8;
+    pub const SIDEBAR_PROJECT_INACTIVE: u32 = 0xE2E4E7;
+    pub const SIDEBAR_COUNT: u32 = 0x969BA4;
+    pub const SIDEBAR_SUMMARY: u32 = 0xA2A6AD;
+    pub const SIDEBAR_AGENT_TEXT: u32 = 0xE3E5E8;
+    pub const SIDEBAR_AGENT_DONE_TEXT: u32 = 0xD9DDE1;
+    pub const SIDEBAR_AGENT_SELECTED_TEXT: u32 = 0xECEEF0;
+    pub const SIDEBAR_AGENT_ACTIVITY: u32 = 0xA9ADB5;
+    pub const SIDEBAR_ATTENTION: u32 = 0xE5B980;
+    pub const SIDEBAR_SEARCH_TEXT: u32 = 0xAEB4BE;
+    pub const SIDEBAR_SEARCH_SHORTCUT: u32 = 0x858A93;
+    pub const SIDEBAR_RING: u32 = 0x858A91;
+    pub const SIDEBAR_CODEX_ICON: u32 = 0xD5E4DD;
+    pub const SIDEBAR_FOOTER_TEXT: u32 = 0xA6AAB2;
+    pub const CLAUDE_ACCENT: u32 = 0xD97757;
+    pub const BRANCH_ICON: u32 = 0x8FB3D9;
 }
 
 /// The row height of lists in the sidebar, as in screen 01.
@@ -37,7 +84,7 @@ pub const ROW_HEIGHT: f32 = 40.0;
 pub const SIDEBAR_WIDTH: f32 = 228.0;
 pub const HEADER_HEIGHT: f32 = 34.0;
 pub const STATUS_HEIGHT: f32 = 26.0;
-/// Segoe UI ships with Windows; other systems use their default UI font.
-pub const UI_FONT: &str = "Segoe UI";
-pub const UI_SIZE: f32 = 12.0;
-pub const UI_SMALL: f32 = 11.0;
+/// Bundled JetBrains Mono is the default UI and terminal face.
+pub const UI_FONT: &str = "JetBrains Mono";
+pub const UI_SIZE: f32 = 14.0;
+pub const UI_LINE_HEIGHT: f32 = 1.4;

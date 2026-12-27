@@ -78,7 +78,7 @@ mod tests {
     use super::*;
 
     fn terminal(id: &str, title: &str) -> Terminal {
-        Terminal { id: TerminalId::new(id), name: None, title: title.into(), program: String::new(), cwd: String::new(), status: None, parent: None }
+        Terminal { id: TerminalId::new(id), name: None, title: title.into(), program: String::new(), cwd: String::new(), status: None, parent: None, activity_ms: None }
     }
 
     #[test]

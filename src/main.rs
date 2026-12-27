@@ -121,7 +121,13 @@ fn open_window(cx: &mut App) {
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1440.0), px(900.0)), cx))),
         window_min_size: Some(size(px(720.0), px(480.0))),
-        titlebar: Some(TitlebarOptions { title: Some("Sasori".into()), ..Default::default() }),
+        titlebar: Some(TitlebarOptions {
+            title: Some("Sasori".into()),
+            // The workspace draws the 34 px title row: sidebar selector on the
+            // left, tabs, drag filler and Windows controls on the right.
+            appears_transparent: true,
+            ..Default::default()
+        }),
         app_id: Some(APP_ID.into()),
         ..Default::default()
     };

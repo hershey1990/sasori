@@ -18,6 +18,7 @@ const TERMINAL: &[(&str, &str)] = &[
 const GLOBAL: &[(&str, &str)] = &[
     ("ctrl-shift-t", "terminal.new"),
     ("ctrl-p", "palette.open"),
+    ("ctrl-shift-p", "palette.open"),
     ("ctrl-shift-w", "pane.close"),
     ("ctrl-shift-e", "pane.split_right"),
     ("ctrl-shift-d", "pane.split_down"),

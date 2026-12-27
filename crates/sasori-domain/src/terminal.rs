@@ -80,6 +80,9 @@ pub struct Terminal {
     pub status: Option<AgentStatus>,
     /// The terminal that started this one, for sub-agent grouping.
     pub parent: Option<TerminalId>,
+    /// When the current status (or creation, if never reported) started, in
+    /// Unix milliseconds. Used for the sidebar's relative activity text.
+    pub activity_ms: Option<u64>,
 }
 
 impl Terminal {
@@ -115,7 +118,7 @@ mod tests {
     use super::*;
 
     fn terminal() -> Terminal {
-        Terminal { id: TerminalId::new("t1"), name: None, title: String::new(), program: "pwsh".into(), cwd: String::new(), status: None, parent: None }
+        Terminal { id: TerminalId::new("t1"), name: None, title: String::new(), program: "pwsh".into(), cwd: String::new(), status: None, parent: None, activity_ms: None }
     }
 
     #[test]
