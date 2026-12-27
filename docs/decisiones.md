@@ -59,7 +59,7 @@ Sasori y la app oficial pueden adjuntarse al mismo terminal del core.
 - Botones con hover y estado deshabilitado; las acciones que cambian el estado del core comprueban la conexión (`can_act`). Los campos de la paleta y del alta de proyecto tienen foco visible con borde de acento.
 - Atajos globales: `Ctrl+Shift+T` nuevo terminal/tab, `Ctrl+P` / `Ctrl+Shift+P` paleta de comandos, `Ctrl+Shift+E` split derecha, `Ctrl+Shift+D` split abajo, `Ctrl+Shift+Z` zoom, `Ctrl+Shift+W` cerrar pane, `Ctrl+Tab` / `Ctrl+Shift+Tab` siguiente/anterior tab, `Ctrl+Shift+B` alternar Files, `Ctrl+Alt+←/→` redimensionar pane. Se conservan los atajos de copiar/pegar/buscar del terminal.
 - Paleta `Ctrl+P`: filtra por etiqueta o atajo, navega con ↑/↓, ejecuta con Enter o clic y cierra con Escape o clic fuera. Incluye nuevo terminal, splits, cerrar pane/tab, zoom, foco siguiente/anterior, tabs, añadir proyecto, alternar Files y refrescar workspace.
-- Escape cierra la paleta, el alta de proyecto, el menú de tabs o una confirmación pendiente y devuelve el foco al terminal activo (o al foco raíz si no hay terminal).
+- Modales (paleta, alta de proyecto y confirmación de cierre): fondo `rgba(0, 0, 0, 0.5)` que oscurece sin ocultar la app; panel elevado `#202126` con borde y sombra; clic fuera o Escape cierran y devuelven el foco. El scrim no usa un color opaco (corrige el `0x88000000` mal interpretado como RGB).
 
 ## Persistencia del workspace `sasori`
 

@@ -4,7 +4,7 @@
 //! UI thread through background tasks.
 
 use super::icons;
-use super::widgets::{attention, button, color, status_dot, status_dot_sized};
+use super::widgets::{attention, button, color, scrim, status_dot, status_dot_sized};
 use crate::action::ShellAction;
 use crate::services::GitInfo;
 use crate::terminal::{TerminalEvent, TerminalView};
@@ -2876,7 +2876,7 @@ impl Shell {
                 .flex_col()
                 .items_center()
                 .pt(px(76.0))
-                .bg(color(0x88000000))
+                .bg(scrim())
                 .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.close_palette(window, cx)))
                 .child(
                     div()
@@ -2916,7 +2916,7 @@ impl Shell {
                         .flex_col()
                         .items_center()
                         .pt(px(96.0))
-                        .bg(color(0x88000000))
+                        .bg(scrim())
                         .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.close_prompt(window, cx)))
                         .child(
                             div()
@@ -2984,7 +2984,7 @@ impl Shell {
                         .flex_col()
                         .items_center()
                         .pt(px(120.0))
-                        .bg(color(0x88000000))
+                        .bg(scrim())
                         .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.close_prompt(window, cx)))
                         .child(
                             div()

@@ -8,6 +8,11 @@ pub fn color(value: u32) -> Hsla {
     rgb(value).into()
 }
 
+/// Dim the app behind a modal without hiding it. RGBA hex is RRGGBBAA.
+pub fn scrim() -> Hsla {
+    rgba(0x00000080).into()
+}
+
 fn status_color(state: &AgentState) -> u32 {
     match state {
         AgentState::Working => observed::STATUS_WORKING,
