@@ -19,6 +19,7 @@ pub const GEAR: &[u8] = include_bytes!("../../assets/icons/sidebar/gear.svg");
 pub const PANE_SPLIT: &[u8] = include_bytes!("../../assets/icons/sidebar/pane-split.svg");
 pub const PANE_MORE: &[u8] = include_bytes!("../../assets/icons/sidebar/pane-more.svg");
 pub const PANEL_LEFT: &[u8] = include_bytes!("../../assets/icons/sidebar/panel-left.svg");
+pub const BRANCH: &[u8] = include_bytes!("../../assets/icons/sidebar/branch.svg");
 pub const WIN_MINIMIZE: &[u8] = include_bytes!("../../assets/icons/sidebar/win-minimize.svg");
 pub const WIN_MAXIMIZE: &[u8] = include_bytes!("../../assets/icons/sidebar/win-maximize.svg");
 pub const WIN_CLOSE: &[u8] = include_bytes!("../../assets/icons/sidebar/win-close.svg");

@@ -2117,12 +2117,13 @@ impl Shell {
                             .gap(px(6.0))
                             .pl(px(8.0))
                             .pr(px(8.0))
-                            .child(self.project_badge(Some(project_id), &title, 18.0))
+                            .child(icons::icon(icons::BRANCH, 14.0, 14.0, color(observed::BRANCH_ICON)))
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
+                                    .text_size(px(12.0))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(color(observed::SIDEBAR_CARD_TITLE))
                                     .child(title),
@@ -2151,7 +2152,7 @@ impl Shell {
                                 .h(px(20.0))
                                 .flex()
                                 .items_center()
-                                .pl(px(32.0))
+                                .pl(px(28.0))
                                 .pr(px(9.0))
                                 .child(
                                     div()
@@ -2168,7 +2169,7 @@ impl Shell {
                             .h(px(24.0))
                             .flex()
                             .items_center()
-                            .pl(px(32.0))
+                            .pl(px(28.0))
                             .pr(px(10.0))
                             .child(
                                 div()
@@ -2359,7 +2360,15 @@ impl Shell {
             .cursor_pointer()
             .hover(|style| style.bg(color(observed::SIDEBAR_HOVER)))
             .on_click(cx.listener(move |this, _, window, cx| this.select_space(&click_space, window, cx)))
-            .child(div().flex_none().mt(px(3.0)).child(self.project_badge(Some(project_id), &title, 18.0)))
+            .child(
+                div()
+                    .flex_none()
+                    .mt(px(3.0))
+                    .h(px(20.0))
+                    .flex()
+                    .items_center()
+                    .child(icons::icon(icons::BRANCH, 14.0, 14.0, color(observed::BRANCH_ICON))),
+            )
             .child(
                 div()
                     .flex_1()

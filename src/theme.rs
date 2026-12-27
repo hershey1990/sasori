@@ -75,6 +75,7 @@ pub mod observed {
     pub const SIDEBAR_CODEX_ICON: u32 = 0xD5E4DD;
     pub const SIDEBAR_FOOTER_TEXT: u32 = 0xA6AAB2;
     pub const CLAUDE_ACCENT: u32 = 0xD97757;
+    pub const BRANCH_ICON: u32 = 0x8FB3D9;
 }
 
 /// The row height of lists in the sidebar, as in screen 01.
