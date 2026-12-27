@@ -237,7 +237,7 @@ fn space_title(space: Option<&sasori_domain::Space>, project: Option<&sasori_dom
     }
     if let Some(branch) = info.and_then(|info| info.branch.as_deref()).map(str::trim).filter(|branch| !branch.is_empty()) {
         let tail = branch.rsplit(['/', '\\']).next().unwrap_or(branch);
-        if !tail.is_empty() && !matches!(branch, "main" | "master" | "develop" | "trunk") {
+        if !tail.is_empty() {
             return tail.to_owned();
         }
     }
@@ -2090,9 +2090,11 @@ impl Shell {
             .unwrap_or_default();
         let count = terminals.len();
         let agents = if count == 1 { "1 agent".to_owned() } else { format!("{count} agents") };
+        let show_branch = !branch.trim().is_empty() && branch.trim() != title;
+        let card_height = if show_branch { SIDEBAR_CARD_TOP_HEIGHT } else { SIDEBAR_CARD_TOP_HEIGHT - 20.0 };
         div()
             .w_full()
-            .h(px(SIDEBAR_CARD_TOP_HEIGHT))
+            .h(px(card_height))
             .px(px(8.0))
             .child(
                 div()
@@ -2143,22 +2145,24 @@ impl Shell {
                                     .child("primary"),
                             ),
                     )
-                    .child(
-                        div()
-                            .h(px(20.0))
-                            .flex()
-                            .items_center()
-                            .pl(px(32.0))
-                            .pr(px(9.0))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_color(color(observed::SIDEBAR_MUTED))
-                                    .child(branch),
-                            ),
-                    )
+                    .when(show_branch, |card| {
+                        card.child(
+                            div()
+                                .h(px(20.0))
+                                .flex()
+                                .items_center()
+                                .pl(px(32.0))
+                                .pr(px(9.0))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_color(color(observed::SIDEBAR_MUTED))
+                                        .child(branch),
+                                ),
+                        )
+                    })
                     .child(
                         div()
                             .h(px(24.0))
@@ -2559,8 +2563,6 @@ impl Shell {
                     .h_full()
                     .px(px(12.0))
                     .cursor_pointer()
-                    .rounded_tl(px(8.0))
-                    .rounded_tr(px(8.0))
                     .bg(color(if active { observed::TAB_ACTIVE_BG } else { observed::TAB_BAR_BG }))
                     .border_b_2()
                     .border_color(color(if active { observed::TAB_ACTIVE_INDICATOR } else { observed::TAB_BAR_BG }))
@@ -3526,7 +3528,7 @@ mod tests {
             collapsed: false,
         };
         assert_eq!(space_title(Some(&space), Some(&project), Some(&project_info("feat/pane-focus", false))), "pane-focus");
-        assert_eq!(space_title(Some(&space), Some(&project), Some(&project_info("develop", false))), "repo");
+        assert_eq!(space_title(Some(&space), Some(&project), Some(&project_info("develop", false))), "develop");
         space.name = "linked".into();
         assert_eq!(space_title(Some(&space), Some(&project), Some(&project_info("main", true))), "repo");
     }
