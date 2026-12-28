@@ -119,12 +119,13 @@ pub mod observed {
     pub const FILES_ACTIVE_LINE: u32 = 0x1E2024;
     pub const FILES_SAVED: u32 = 0x55BC8E;
     pub const FILES_WARNING: u32 = 0xE5B980;
+    /// Highlight for sidebar and split drag handles while hovered or dragged.
+    pub const RESIZE_HANDLE: u32 = 0x4A4D52;
 }
 
 /// The row height of lists in the sidebar, as in screen 01.
 #[allow(dead_code)]
 pub const ROW_HEIGHT: f32 = 40.0;
-pub const SIDEBAR_WIDTH: f32 = 228.0;
 pub const HEADER_HEIGHT: f32 = 34.0;
 pub const STATUS_HEIGHT: f32 = 26.0;
 /// Bundled JetBrains Mono is the default UI and terminal face.

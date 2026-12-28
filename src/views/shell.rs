@@ -12,8 +12,8 @@ use crate::theme::{self, declared, observed};
 use gpui::{prelude::FluentBuilder as _, *};
 use gpui_base::input::{Editor, EditorState, Input, InputEditorStyle, InputEvent, InputState};
 use sasori_domain::{
-    AgentState, AgentStatus, Change, ConnectionState, PaneNode, SplitAxis, Tab, Terminal, TerminalId, TerminalStore, Workspace,
-    WORKSPACE_DOC,
+    AgentState, AgentStatus, Change, ConnectionState, DEFAULT_EDITOR_WIDTH, DEFAULT_FILES_WIDTH, DEFAULT_SEARCH_WIDTH,
+    DEFAULT_SIDEBAR_WIDTH, PaneNode, SplitAxis, Tab, Terminal, TerminalId, TerminalStore, Workspace, WORKSPACE_DOC,
 };
 use sasori_protocol::{Core, Session, SessionEvent};
 use serde_json::{Value, json};
@@ -31,13 +31,15 @@ const SIDEBAR_CARD_BOTTOM_HEIGHT: f32 = 11.0;
 const SIDEBAR_WORKTREE_HEIGHT: f32 = 48.0;
 const SIDEBAR_MACHINE_HEIGHT: f32 = 30.0;
 const TAB_BAR_HEIGHT: f32 = 34.0;
-const FILES_PANEL_WIDTH: f32 = 240.0;
-const SEARCH_PANEL_WIDTH: f32 = 320.0;
-const EDITOR_PANEL_WIDTH: f32 = 440.0;
 const FILES_HEADER_HEIGHT: f32 = 32.0;
 const FILES_ROW_HEIGHT: f32 = 22.0;
 const FILES_NAV_HEIGHT: f32 = 34.0;
 const NARROW_VIEWPORT: f32 = 1000.0;
+const SIDEBAR_MIN_WIDTH: f32 = 180.0;
+const SIDEBAR_MAX_WIDTH: f32 = 420.0;
+const INSPECTOR_MIN_WIDTH: f32 = 200.0;
+const INSPECTOR_MAX_WIDTH: f32 = 720.0;
+const CENTER_MIN_WIDTH: f32 = 320.0;
 
 struct Attached {
     view: Entity<TerminalView>,
@@ -486,6 +488,18 @@ struct PaneDrag {
     last: Point<Pixels>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SidebarEdge {
+    Left,
+    Right,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct SidebarDrag {
+    edge: SidebarEdge,
+    last: Point<Pixels>,
+}
+
 pub struct Shell {
     session: Option<Session>,
     connection: ConnectionState,
@@ -512,6 +526,7 @@ pub struct Shell {
     tab_menu_open: bool,
     selector_open: bool,
     sidebar_collapsed: bool,
+    sidebar_drag: Option<SidebarDrag>,
     pane_drag: Option<PaneDrag>,
     files: FilesState,
     focus: FocusHandle,
@@ -566,6 +581,7 @@ impl Shell {
             tab_menu_open: false,
             selector_open: false,
             sidebar_collapsed: false,
+            sidebar_drag: None,
             pane_drag: None,
             files: FilesState::new(),
             focus,
@@ -1536,8 +1552,28 @@ impl Shell {
         }
     }
 
-    fn root_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn root_mouse_move(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
         if event.pressed_button != Some(MouseButton::Left) {
+            return;
+        }
+        if let Some(SidebarDrag { edge, last }) = self.sidebar_drag {
+            let delta = f32::from(event.position.x - last.x);
+            if let Some(drag) = self.sidebar_drag.as_mut() {
+                drag.last = event.position;
+            }
+            let viewport = window.viewport_size().width.as_f32();
+            match edge {
+                SidebarEdge::Left => {
+                    let next = clamp_sidebar_width(self.sidebar_width(viewport) + delta, viewport);
+                    self.workspace.sidebar_width = next;
+                }
+                SidebarEdge::Right => {
+                    let sidebar = if self.sidebar_collapsed { 0.0 } else { self.sidebar_width(viewport) };
+                    let next = clamp_inspector_width(self.inspector_width(viewport) - delta, viewport, sidebar);
+                    self.set_inspector_width(next);
+                }
+            }
+            cx.notify();
             return;
         }
         let Some(drag) = self.pane_drag.as_mut() else { return };
@@ -1553,7 +1589,9 @@ impl Shell {
     }
 
     fn root_mouse_up(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if event.button == MouseButton::Left && self.pane_drag.take().is_some() {
+        let sidebar_drag = self.sidebar_drag.take().is_some();
+        let pane_drag = event.button == MouseButton::Left && self.pane_drag.take().is_some();
+        if sidebar_drag || pane_drag {
             self.persist_workspace(window, cx);
             cx.notify();
         }
@@ -1632,12 +1670,78 @@ impl Shell {
         )
     }
 
+    fn sidebar_width(&self, viewport: f32) -> f32 {
+        let stored = self.workspace.sidebar_width;
+        let stored = if stored.is_finite() && stored > 0.0 { stored } else { DEFAULT_SIDEBAR_WIDTH };
+        clamp_sidebar_width(stored, viewport)
+    }
+
+    fn inspector_width(&self, viewport: f32) -> f32 {
+        let (stored, default) = match self.files.mode {
+            InspectorMode::Search => (self.workspace.search_width, DEFAULT_SEARCH_WIDTH),
+            InspectorMode::Files if self.files.open_file.is_some() => (self.workspace.editor_width, DEFAULT_EDITOR_WIDTH),
+            InspectorMode::Files => (self.workspace.files_width, DEFAULT_FILES_WIDTH),
+        };
+        let stored = if stored.is_finite() && stored > 0.0 { stored } else { default };
+        let sidebar = if self.sidebar_collapsed { 0.0 } else { self.sidebar_width(viewport) };
+        clamp_inspector_width(stored, viewport, sidebar)
+    }
+
+    fn set_inspector_width(&mut self, width: f32) {
+        match self.files.mode {
+            InspectorMode::Search => self.workspace.search_width = width,
+            InspectorMode::Files if self.files.open_file.is_some() => self.workspace.editor_width = width,
+            InspectorMode::Files => self.workspace.files_width = width,
+        }
+    }
+
     fn files_panel_width(&self) -> f32 {
         match self.files.mode {
-            InspectorMode::Search => SEARCH_PANEL_WIDTH,
-            InspectorMode::Files if self.files.open_file.is_some() => EDITOR_PANEL_WIDTH,
-            InspectorMode::Files => FILES_PANEL_WIDTH,
+            InspectorMode::Search => {
+                let stored = self.workspace.search_width;
+                if stored.is_finite() && stored > 0.0 { stored } else { DEFAULT_SEARCH_WIDTH }
+            }
+            InspectorMode::Files if self.files.open_file.is_some() => {
+                let stored = self.workspace.editor_width;
+                if stored.is_finite() && stored > 0.0 { stored } else { DEFAULT_EDITOR_WIDTH }
+            }
+            InspectorMode::Files => {
+                let stored = self.workspace.files_width;
+                if stored.is_finite() && stored > 0.0 { stored } else { DEFAULT_FILES_WIDTH }
+            }
         }
+    }
+
+    fn resize_handle(&mut self, edge: SidebarEdge, cx: &mut Context<Self>) -> Stateful<Div> {
+        let active = self.sidebar_drag.is_some_and(|drag| drag.edge == edge);
+        let (id, selector) = match edge {
+            SidebarEdge::Left => ("sidebar-resize", "sidebar-resize"),
+            SidebarEdge::Right => ("inspector-resize", "inspector-resize"),
+        };
+        let mut handle = div()
+            .id(id)
+            .debug_selector(move || selector.to_owned())
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .w(px(7.0))
+            .cursor_col_resize()
+            .hover(|style| style.bg(color(observed::RESIZE_HANDLE)))
+            .when(active, |style| style.bg(color(observed::RESIZE_HANDLE)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.pane_drag = None;
+                    this.sidebar_drag = Some(SidebarDrag { edge, last: event.position });
+                    cx.notify();
+                }),
+            );
+        handle = match edge {
+            SidebarEdge::Left => handle.right(px(-3.0)),
+            SidebarEdge::Right => handle.left(px(-3.0)),
+        };
+        handle
     }
 
     fn files_root_for_active(&self) -> Option<String> {
@@ -2420,14 +2524,17 @@ impl Shell {
         if self.files.mode == InspectorMode::Search {
             self.ensure_search_inputs(window, cx);
         }
-        let width = self.files_panel_width();
+        let viewport = window.viewport_size().width.as_f32();
+        let width = self.inspector_width(viewport);
         let content: AnyElement = match self.files.mode {
             InspectorMode::Search => self.search_panel(window, cx).into_any_element(),
             InspectorMode::Files if self.files.open_file.is_some() => self.open_file_panel(window, cx).into_any_element(),
             InspectorMode::Files => self.files_tree_panel(cx).into_any_element(),
         };
+        let handle = self.resize_handle(SidebarEdge::Right, cx);
         Some(
             div()
+                .relative()
                 .flex()
                 .flex_col()
                 .flex_none()
@@ -2437,7 +2544,8 @@ impl Shell {
                 .border_l_1()
                 .border_color(color(observed::BORDER))
                 .child(div().flex().flex_col().flex_1().min_h_0().child(content))
-                .child(self.inspector_nav(cx)),
+                .child(self.inspector_nav(cx))
+                .child(handle),
         )
     }
 
@@ -3429,7 +3537,7 @@ impl Shell {
         Some(menu.into_any_element())
     }
 
-    fn sidebar(&mut self, cx: &mut Context<Self>) -> Div {
+    fn sidebar(&mut self, width: f32, cx: &mut Context<Self>) -> Div {
         let selector_label = self.selector_label();
         let titlebar = div()
             .id("workspace-selector")
@@ -3605,7 +3713,7 @@ impl Shell {
             .flex()
             .flex_col()
             .flex_none()
-            .w(px(theme::SIDEBAR_WIDTH))
+            .w(px(width))
             .h_full()
             .bg(color(observed::SURFACE_SHELL))
             .border_r_1()
@@ -4251,13 +4359,14 @@ impl Shell {
                 .child(add_tab(cx))
                 .child(Self::window_controls());
         }
-        let files_width = if self.workspace.files_visible && window.viewport_size().width.as_f32() >= NARROW_VIEWPORT {
-            self.files_panel_width()
+        let viewport = window.viewport_size().width.as_f32();
+        let files_width = if self.workspace.files_visible && viewport >= NARROW_VIEWPORT {
+            self.inspector_width(viewport)
         } else {
             0.0
         };
-        let sidebar_width = if self.sidebar_collapsed { 0.0 } else { theme::SIDEBAR_WIDTH };
-        let available = (window.viewport_size().width.as_f32() - sidebar_width - files_width - 138.0 - 32.0).max(160.0);
+        let sidebar_width = if self.sidebar_collapsed { 0.0 } else { self.sidebar_width(viewport) };
+        let available = (viewport - sidebar_width - files_width - 138.0 - 32.0).max(160.0);
         let capacity = ((available / 148.0).floor() as usize).max(1);
         let active_index = tabs.iter().find(|(_, _, _, active, _)| *active).map(|(index, _, _, _, _)| *index);
         let (visible, overflow) = tab_overflow_window(tabs.len(), active_index, capacity);
@@ -4377,7 +4486,7 @@ impl Shell {
             .id("tab-menu")
             .absolute()
             .top(px(TAB_BAR_HEIGHT + 2.0))
-            .right(px(FILES_PANEL_WIDTH + 8.0))
+            .right(px(self.files_panel_width() + 8.0))
             .w(px(230.0))
             .max_h(px(320.0))
             .overflow_y_scroll()
@@ -4573,10 +4682,52 @@ impl Shell {
                         };
                         let space_for_drag = space_id.to_owned();
                         let tab_for_drag = tab_id.to_owned();
-                        let mut divider = if is_row {
-                            div().id(("split-divider", index)).flex_none().w(px(3.0)).h_full().bg(color(observed::BORDER)).cursor_col_resize()
+                        // A 7 px hit area over a 3 px line, with 2 px overlapping each
+                        // neighbor so the visible layout keeps the 3 px divider.
+                        let group = SharedString::from(format!("split-divider-{space_id}-{tab_id}-{split_id}-{index}"));
+                        let line_group = group.clone();
+                        let line = if is_row {
+                            div()
+                                .flex_none()
+                                .w(px(3.0))
+                                .h_full()
+                                .mx_auto()
+                                .bg(color(observed::BORDER))
+                                .group_hover(line_group, |style| style.bg(color(observed::RESIZE_HANDLE)))
                         } else {
-                            div().id(("split-divider", index)).flex_none().h(px(3.0)).w_full().bg(color(observed::BORDER)).cursor_row_resize()
+                            div()
+                                .flex_none()
+                                .h(px(3.0))
+                                .w_full()
+                                .my_auto()
+                                .bg(color(observed::BORDER))
+                                .group_hover(line_group, |style| style.bg(color(observed::RESIZE_HANDLE)))
+                        };
+                        let mut divider = if is_row {
+                            div()
+                                .group(group)
+                                .id(("split-divider", index))
+                                .flex()
+                                .flex_none()
+                                .w(px(7.0))
+                                .h_full()
+                                .ml(px(-2.0))
+                                .mr(px(-2.0))
+                                .cursor_col_resize()
+                                .child(line)
+                        } else {
+                            div()
+                                .group(group)
+                                .id(("split-divider", index))
+                                .flex()
+                                .flex_col()
+                                .flex_none()
+                                .h(px(7.0))
+                                .w_full()
+                                .mt(px(-2.0))
+                                .mb(px(-2.0))
+                                .cursor_row_resize()
+                                .child(line)
                         };
                         divider = divider.debug_selector(|| "split-divider".to_owned());
                         divider = divider.on_mouse_down(
@@ -5189,7 +5340,9 @@ impl Render for Shell {
         let _timed = crate::bench::timed(&crate::bench::WINDOW_US);
         crate::bench::frame_start();
         crate::terminal::next_frame();
-        let sidebar = if self.sidebar_collapsed { None } else { Some(self.sidebar(cx)) };
+        let viewport = window.viewport_size().width.as_f32();
+        let sidebar = if self.sidebar_collapsed { None } else { Some(self.sidebar(self.sidebar_width(viewport), cx)) };
+        let sidebar_handle = if self.sidebar_collapsed { None } else { Some(self.resize_handle(SidebarEdge::Left, cx)) };
         let main = self.main_area(window, cx);
         let status = self.status_bar(cx);
         let palette = self.palette_overlay(cx);
@@ -5209,12 +5362,39 @@ impl Render for Shell {
             .text_size(px(theme::UI_SIZE))
             .line_height(relative(theme::UI_LINE_HEIGHT))
             .text_color(color(declared::TEXT_PRIMARY))
-            .child(div().flex().flex_1().min_h_0().children(sidebar).child(main))
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .when_some(sidebar, |row, sidebar| {
+                        row.child(
+                            div()
+                                .relative()
+                                .flex_none()
+                                .h_full()
+                                .w(px(self.sidebar_width(viewport)))
+                                .child(sidebar)
+                                .children(sidebar_handle),
+                        )
+                    })
+                    .child(main),
+            )
             .child(status)
             .children(palette)
             .children(prompt)
             .child(crate::bench::frame_end())
     }
+}
+
+fn clamp_sidebar_width(width: f32, viewport: f32) -> f32 {
+    let max = SIDEBAR_MAX_WIDTH.min((viewport - CENTER_MIN_WIDTH).max(SIDEBAR_MIN_WIDTH));
+    width.clamp(SIDEBAR_MIN_WIDTH, max)
+}
+
+fn clamp_inspector_width(width: f32, viewport: f32, sidebar: f32) -> f32 {
+    let max = INSPECTOR_MAX_WIDTH.min((viewport - sidebar - CENTER_MIN_WIDTH).max(INSPECTOR_MIN_WIDTH));
+    width.clamp(INSPECTOR_MIN_WIDTH, max)
 }
 
 fn tab_overflow_window(total: usize, active: Option<usize>, capacity: usize) -> (Vec<usize>, bool) {
@@ -5254,7 +5434,7 @@ fn parse_machines(value: &Value) -> Vec<MachineInfo> {
 mod tests {
     use super::{
         AgentIconKind, Command, InspectorMode, OpenFileView, ProjectInfo, Prompt, Shell, SidebarRow, SearchStatus, WORKSPACE_DOC,
-        agent_icon_kind, relative_activity, space_title, tab_overflow_window,
+        agent_icon_kind, clamp_inspector_width, clamp_sidebar_width, relative_activity, space_title, tab_overflow_window,
     };
     use crate::files::{GitChange, RepoStatus};
     use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px};
@@ -5379,6 +5559,43 @@ mod tests {
             let stored = shell.store.get(0).unwrap();
             assert_eq!(stored.status.as_ref().map(|status| &status.state), Some(&AgentState::Blocked));
         });
+    }
+
+    #[gpui::test]
+    fn sidebar_and_inspector_handles_resize_both_sidebars(cx: &mut TestAppContext) {
+        let (shell, cx, dir) = files_shell(cx, "resize");
+        let sidebar = cx.debug_bounds("sidebar-resize").expect("left sidebar resize handle");
+        let start = sidebar.center();
+        cx.simulate_mouse_move(start, None::<MouseButton>, Modifiers::default());
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+        shell.read_with(cx, |shell, _| assert!(shell.sidebar_drag.is_some(), "dragging starts on the sidebar edge"));
+        let end = point(start.x + px(60.0), start.y);
+        cx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::default());
+        cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+        shell.read_with(cx, |shell, _| {
+            assert!(shell.sidebar_drag.is_none(), "mouse up ends the sidebar drag");
+            assert!((shell.workspace.sidebar_width - 288.0).abs() < 1.0, "sidebar width is {}", shell.workspace.sidebar_width);
+        });
+        draw(cx);
+        let inspector = cx.debug_bounds("inspector-resize").expect("right inspector resize handle");
+        let start = inspector.center();
+        cx.simulate_mouse_move(start, None::<MouseButton>, Modifiers::default());
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+        shell.read_with(cx, |shell, _| assert!(shell.sidebar_drag.is_some(), "dragging starts on the inspector edge"));
+        let end = point(start.x - px(80.0), start.y);
+        cx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::default());
+        cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+        shell.read_with(cx, |shell, _| {
+            assert!(shell.sidebar_drag.is_none());
+            assert_eq!(shell.files_panel_width(), 320.0, "Files panel grew to 320 px");
+            assert_eq!(shell.inspector_width(1440.0), 320.0);
+        });
+        assert_eq!(clamp_sidebar_width(50.0, 1440.0), 180.0);
+        assert_eq!(clamp_sidebar_width(900.0, 1440.0), 420.0);
+        assert_eq!(clamp_inspector_width(50.0, 1440.0, 288.0), 200.0);
+        assert_eq!(clamp_inspector_width(900.0, 1440.0, 288.0), 720.0);
+        assert_eq!(clamp_inspector_width(900.0, 1000.0, 288.0), 392.0, "the center keeps at least 320 px");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[gpui::test]
