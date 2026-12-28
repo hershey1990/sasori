@@ -1,0 +1,777 @@
+//! Files panel background work: lazy directory listings with gitignore rules,
+//! repository status, content search and atomic, conflict-aware file saves.
+//! Nothing here runs on the UI thread.
+
+use globset::{GlobBuilder, GlobMatcher};
+use ignore::WalkBuilder;
+use ignore::gitignore::{Gitignore, GitignoreBuilder};
+use regex::RegexBuilder;
+use std::fs;
+use std::io::Write;
+use std::path::{Component, Path, PathBuf};
+use std::process::Stdio;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+/// Files larger than this are not opened for viewing or editing.
+pub const MAX_OPEN_BYTES: u64 = 2 * 1024 * 1024;
+/// Search skips files larger than this.
+pub const MAX_SEARCH_FILE_BYTES: u64 = 2 * 1024 * 1024;
+/// Search stops after this many matching lines.
+pub const MAX_SEARCH_MATCHES: usize = 1000;
+
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TreeEntry {
+    pub name: String,
+    /// Path relative to the workspace root, using forward slashes.
+    pub rel: String,
+    pub path: PathBuf,
+    pub is_dir: bool,
+    pub is_link: bool,
+}
+
+/// Normalizes a workspace-relative path to forward slashes. Returns `None` for
+/// absolute paths, parent traversal, Windows prefixes or drive-absolute input.
+pub fn clean_rel(input: &str) -> Option<String> {
+    let input = input.trim();
+    if input.is_empty() || input == "." {
+        return Some(String::new());
+    }
+    let path = Path::new(input);
+    if path.is_absolute() {
+        return None;
+    }
+    let mut parts = Vec::new();
+    for component in path.components() {
+        match component {
+            Component::Normal(value) => parts.push(value.to_string_lossy().replace('\\', "/")),
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return None,
+        }
+    }
+    Some(parts.join("/"))
+}
+
+/// Joins a cleaned relative path to `root`, refusing anything that escapes it.
+pub fn safe_join(root: &Path, rel: &str) -> Option<PathBuf> {
+    let rel = clean_rel(rel)?;
+    let mut out = root.to_path_buf();
+    for part in rel.split('/').filter(|part| !part.is_empty()) {
+        out.push(part);
+    }
+    Some(out)
+}
+
+fn slash_path(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
+}
+
+fn rel_from_path(root: &Path, path: &Path) -> Option<String> {
+    let rel = path.strip_prefix(root).ok()?;
+    Some(slash_path(rel))
+}
+
+fn friendly_io(action: &str, target: &str, error: &std::io::Error) -> String {
+    let target = if target.is_empty() { "." } else { target };
+    match error.kind() {
+        std::io::ErrorKind::NotFound => format!("{target} no longer exists."),
+        std::io::ErrorKind::PermissionDenied => format!("Permission denied while reading {target}."),
+        _ => format!("Couldn't {action} {target}: {error}"),
+    }
+}
+
+fn is_link_metadata(meta: &fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return true;
+        }
+    }
+    false
+}
+
+fn build_ignore(root: &Path, dir: &Path) -> Gitignore {
+    let mut builder = GitignoreBuilder::new(root);
+    let mut dirs = vec![root.to_path_buf()];
+    if let Ok(rel) = dir.strip_prefix(root) {
+        let mut current = root.to_path_buf();
+        for component in rel.components() {
+            current.push(component);
+            dirs.push(current.clone());
+        }
+    }
+    for ancestor in dirs {
+        let file = ancestor.join(".gitignore");
+        if file.is_file() {
+            let _ = builder.add(file);
+        }
+    }
+    let exclude = root.join(".git/info/exclude");
+    if exclude.is_file() {
+        let _ = builder.add(exclude);
+    }
+    builder.build().unwrap_or_else(|_| Gitignore::empty())
+}
+
+/// Lists one directory lazily, hiding `.git` and entries ignored by `.gitignore`.
+pub fn list_dir(root: &str, rel: &str) -> Result<Vec<TreeEntry>, String> {
+    let root_path = Path::new(root);
+    let Some(rel) = clean_rel(rel) else {
+        return Err("Invalid folder path.".to_owned());
+    };
+    let Some(dir) = safe_join(root_path, &rel) else {
+        return Err("Invalid folder path.".to_owned());
+    };
+    let ignore = build_ignore(root_path, &dir);
+    let read = fs::read_dir(&dir).map_err(|error| friendly_io("read", &rel, &error))?;
+    let mut entries = Vec::new();
+    for entry in read.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.eq_ignore_ascii_case(".git") {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else { continue };
+        let is_link = is_link_metadata(&meta);
+        let is_dir = meta.is_dir() || (is_link && fs::metadata(&path).is_ok_and(|target| target.is_dir()));
+        let child_rel = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
+        if ignore.matched_path_or_any_parents(&path, is_dir).is_ignore() {
+            continue;
+        }
+        entries.push(TreeEntry { name, rel: child_rel, path, is_dir, is_link });
+    }
+    entries.sort_by(|a, b| {
+        b.is_dir
+            .cmp(&a.is_dir)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    Ok(entries)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GitChange {
+    pub rel: String,
+    pub code: char,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RepoStatus {
+    pub changes: Vec<GitChange>,
+    pub count: usize,
+}
+
+/// Reads `git status --porcelain` for the workspace root off the UI thread.
+pub fn git_status(root: &str) -> Option<RepoStatus> {
+    let output = crate::spawn::command("git")
+        .args(["-C", root, "status", "--porcelain=v1", "-z", "--untracked-files=all"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    Some(parse_git_status(&output.stdout))
+}
+
+fn parse_git_status(bytes: &[u8]) -> RepoStatus {
+    let fields: Vec<&[u8]> = bytes.split(|&byte| byte == 0).filter(|field| !field.is_empty()).collect();
+    let mut changes = Vec::new();
+    let mut index = 0;
+    while index < fields.len() {
+        let field = fields[index];
+        index += 1;
+        if field.len() < 4 {
+            continue;
+        }
+        let x = field[0] as char;
+        let y = field[1] as char;
+        let rel = String::from_utf8_lossy(&field[3..]).replace('\\', "/");
+        if matches!(x, 'R' | 'C') {
+            // `-z` puts the original path in the following field.
+            index += 1;
+        }
+        let code = if matches!(x, '?' | '!') || matches!(y, '?' | '!') {
+            '?'
+        } else if x == 'A' || y == 'A' {
+            'A'
+        } else if x == 'D' || y == 'D' {
+            'D'
+        } else if x == 'R' || y == 'R' {
+            'R'
+        } else if x == 'C' || y == 'C' {
+            'C'
+        } else if x == 'U' || y == 'U' {
+            'U'
+        } else {
+            'M'
+        };
+        changes.push(GitChange { rel, code });
+    }
+    let count = changes.len();
+    RepoStatus { changes, count }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SearchOptions {
+    pub query: String,
+    pub case_sensitive: bool,
+    pub regex: bool,
+    /// Relative folder path or glob shown as the "Include" filter.
+    pub include: String,
+    /// Comma/newline separated exclude globs or folder names.
+    pub exclude: String,
+}
+
+impl Default for SearchOptions {
+    fn default() -> Self {
+        Self { query: String::new(), case_sensitive: false, regex: false, include: String::new(), exclude: String::new() }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SearchMatch {
+    pub line: usize,
+    pub column: usize,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SearchFileResult {
+    pub rel: String,
+    pub name: String,
+    pub matches: Vec<SearchMatch>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SearchOutcome {
+    pub files: Vec<SearchFileResult>,
+    pub total: usize,
+    pub truncated: bool,
+}
+
+fn glob_matcher(pattern: &str) -> Result<GlobMatcher, String> {
+    let mut builder = GlobBuilder::new(pattern);
+    builder.case_insensitive(cfg!(windows)).literal_separator(false);
+    let glob = builder.build().map_err(|error| format!("Invalid filter \"{pattern}\": {error}"))?;
+    Ok(glob.compile_matcher())
+}
+
+fn has_glob(pattern: &str) -> bool {
+    pattern.contains(['*', '?', '['])
+}
+
+fn scope_folder(root: &Path, include: &str) -> Result<(PathBuf, String), String> {
+    let trimmed = include.trim();
+    if trimmed.is_empty() || trimmed == "." || trimmed == "./" {
+        return Ok((root.to_path_buf(), String::new()));
+    }
+    if has_glob(trimmed) {
+        return Ok((root.to_path_buf(), String::new()));
+    }
+    let Some(rel) = clean_rel(trimmed) else {
+        return Err("Include must be a relative folder or glob inside the workspace.".to_owned());
+    };
+    let Some(path) = safe_join(root, &rel) else {
+        return Err("Include must be a relative folder or glob inside the workspace.".to_owned());
+    };
+    let meta = fs::metadata(&path).map_err(|error| friendly_io("read", &rel, &error))?;
+    if !meta.is_dir() {
+        return Err(format!("Include folder not found: {rel}"));
+    }
+    Ok((path, rel))
+}
+
+fn snippet(line: &str, column: usize) -> String {
+    const MAX_CHARS: usize = 240;
+    let trimmed = line.trim();
+    let chars: Vec<char> = trimmed.chars().collect();
+    if chars.len() <= MAX_CHARS {
+        return trimmed.to_owned();
+    }
+    let focus = column.saturating_sub(1).min(chars.len().saturating_sub(1));
+    let start = focus.saturating_sub(MAX_CHARS / 2).min(chars.len() - MAX_CHARS);
+    let end = (start + MAX_CHARS).min(chars.len());
+    let mut out = String::new();
+    if start > 0 {
+        out.push('…');
+    }
+    out.extend(&chars[start..end]);
+    if end < chars.len() {
+        out.push('…');
+    }
+    out
+}
+
+/// Searches text files under the workspace root, respecting gitignore, hidden
+/// files, binary detection and a 2 MB per-file limit. Never called on the UI thread.
+pub fn search_files(root: &str, options: &SearchOptions) -> Result<SearchOutcome, String> {
+    let query = options.query.trim();
+    if query.is_empty() {
+        return Ok(SearchOutcome::default());
+    }
+    let root_path = Path::new(root);
+    let include = options.include.trim();
+    let (walk_root, _scope_rel) = scope_folder(root_path, include)?;
+    let include_glob = if has_glob(include) { Some(glob_matcher(include)?) } else { None };
+    let folder_prefix = if !include.is_empty() && !has_glob(include) { clean_rel(include).unwrap_or_default() } else { String::new() };
+    let exclude_patterns: Vec<(String, Option<GlobMatcher>)> = options
+        .exclude
+        .split([',', '\n'])
+        .map(str::trim)
+        .filter(|pattern| !pattern.is_empty())
+        .map(|pattern| (pattern.to_owned(), glob_matcher(pattern).ok()))
+        .collect();
+    let pattern = if options.regex {
+        query.to_owned()
+    } else {
+        regex::escape(query)
+    };
+    let matcher = RegexBuilder::new(&pattern)
+        .case_insensitive(!options.case_sensitive)
+        .build()
+        .map_err(|error| format!("Invalid regular expression: {error}"))?;
+
+    let mut walker = WalkBuilder::new(&walk_root);
+    walker
+        .hidden(true)
+        .parents(true)
+        .git_ignore(true)
+        .git_global(true)
+        .git_exclude(true)
+        .ignore(true)
+        .follow_links(false)
+        .max_filesize(Some(MAX_SEARCH_FILE_BYTES))
+        .threads(1);
+
+    let mut files = Vec::new();
+    let mut total = 0usize;
+    let mut truncated = false;
+    'walk: for entry in walker.build().flatten() {
+        let Some(file_type) = entry.file_type() else { continue };
+        if !file_type.is_file() {
+            continue;
+        }
+        let path = entry.path();
+        let Some(rel) = rel_from_path(root_path, path) else { continue };
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if let Some(matcher) = &include_glob
+            && !matcher.is_match(&rel)
+            && !matcher.is_match(&name)
+        {
+            continue;
+        }
+        if !folder_prefix.is_empty() && rel != folder_prefix && !rel.starts_with(&format!("{folder_prefix}/")) {
+            continue;
+        }
+        if exclude_patterns.iter().any(|(raw, compiled)| {
+            let folder = raw.trim_end_matches('/');
+            rel == folder
+                || rel.starts_with(&format!("{folder}/"))
+                || compiled.as_ref().is_some_and(|matcher| matcher.is_match(&rel) || matcher.is_match(&name))
+        }) {
+            continue;
+        }
+        let Ok(bytes) = fs::read(path) else { continue };
+        if bytes.len() as u64 > MAX_SEARCH_FILE_BYTES {
+            continue;
+        }
+        if bytes.iter().take(8192).any(|&byte| byte == 0) {
+            continue;
+        }
+        let text = String::from_utf8_lossy(&bytes);
+        let mut matches = Vec::new();
+        for (index, line) in text.lines().enumerate() {
+            let line = line.strip_suffix('\r').unwrap_or(line);
+            let Some(found) = matcher.find(line) else { continue };
+            let column = line[..found.start()].chars().count() + 1;
+            matches.push(SearchMatch { line: index + 1, column, text: snippet(line, column) });
+            total += 1;
+            if total >= MAX_SEARCH_MATCHES {
+                truncated = true;
+                if !matches.is_empty() {
+                    files.push(SearchFileResult { rel: rel.clone(), name: name.clone(), matches });
+                }
+                break 'walk;
+            }
+        }
+        if !matches.is_empty() {
+            files.push(SearchFileResult { rel, name, matches });
+        }
+    }
+    files.sort_by(|a, b| a.rel.to_lowercase().cmp(&b.rel.to_lowercase()).then_with(|| a.rel.cmp(&b.rel)));
+    Ok(SearchOutcome { files, total, truncated })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LoadedFile {
+    pub rel: String,
+    pub path: PathBuf,
+    /// Text normalized to `\n` line endings and without a leading UTF-8 BOM.
+    pub text: String,
+    /// Exact bytes read from disk when the file was opened; used to reject
+    /// overwriting a file that changed externally.
+    pub disk_bytes: Vec<u8>,
+    pub crlf: bool,
+    pub bom: bool,
+}
+
+fn decode_text(bytes: Vec<u8>, rel: &str, path: PathBuf) -> Result<LoadedFile, String> {
+    if bytes.iter().take(8192).any(|&byte| byte == 0) {
+        return Err("Binary files can't be shown as text.".to_owned());
+    }
+    let bom = bytes.starts_with(&[0xEF, 0xBB, 0xBF]);
+    let content = if bom { &bytes[3..] } else { &bytes[..] };
+    let raw = String::from_utf8(content.to_vec()).map_err(|_| "This file isn't UTF-8 text.".to_owned())?;
+    let crlf = raw.contains("\r\n");
+    let text = raw.replace("\r\n", "\n").replace('\r', "\n");
+    Ok(LoadedFile { rel: rel.to_owned(), path, text, disk_bytes: bytes, crlf, bom })
+}
+
+/// Reads a text file for the inspector viewer/editor.
+pub fn read_file(root: &Path, rel: &str) -> Result<LoadedFile, String> {
+    let Some(rel) = clean_rel(rel) else {
+        return Err("Invalid file path.".to_owned());
+    };
+    if rel.is_empty() {
+        return Err("Invalid file path.".to_owned());
+    }
+    let Some(path) = safe_join(root, &rel) else {
+        return Err("Invalid file path.".to_owned());
+    };
+    let meta = fs::metadata(&path).map_err(|error| friendly_io("read", &rel, &error))?;
+    if !meta.is_file() {
+        return Err("Not a file.".to_owned());
+    }
+    if meta.len() > MAX_OPEN_BYTES {
+        return Err("File is too large to open in Sasori (limit 2 MB).".to_owned());
+    }
+    let bytes = fs::read(&path).map_err(|error| friendly_io("read", &rel, &error))?;
+    decode_text(bytes, &rel, path)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SaveError {
+    ExternalChange,
+    Deleted,
+    Io(String),
+}
+
+impl std::fmt::Display for SaveError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ExternalChange => write!(formatter, "File changed on disk since it was opened. Reload before saving."),
+            Self::Deleted => write!(formatter, "File was deleted on disk. Reload or close the editor."),
+            Self::Io(message) => write!(formatter, "{message}"),
+        }
+    }
+}
+
+pub fn encode_text(text: &str, crlf: bool, bom: bool) -> Vec<u8> {
+    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+    let body = if crlf { normalized.replace('\n', "\r\n") } else { normalized };
+    let mut bytes = Vec::with_capacity(body.len() + if bom { 3 } else { 0 });
+    if bom {
+        bytes.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
+    }
+    bytes.extend_from_slice(body.as_bytes());
+    bytes
+}
+
+/// Saves through a temporary file in the same folder and an atomic rename.
+/// It refuses to overwrite when the bytes on disk differ from `expected_disk`.
+pub fn save_file(path: &Path, expected_disk: &[u8], text: &str, crlf: bool, bom: bool) -> Result<Vec<u8>, SaveError> {
+    let current = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Err(SaveError::Deleted),
+        Err(error) => return Err(SaveError::Io(format!("Couldn't read the file before saving: {error}"))),
+    };
+    if current != expected_disk {
+        return Err(SaveError::ExternalChange);
+    }
+    let bytes = encode_text(text, crlf, bom);
+    let parent = path.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| "file".to_owned());
+    let mut temp = None;
+    for _ in 0..16 {
+        let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let candidate = parent.join(format!(".{name}.sasori-{}-{counter}.tmp", std::process::id()));
+        match fs::OpenOptions::new().write(true).create_new(true).open(&candidate) {
+            Ok(file) => {
+                temp = Some((candidate, file));
+                break;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(SaveError::Io(format!("Couldn't create a temporary file: {error}"))),
+        }
+    }
+    let Some((temp_path, mut file)) = temp else {
+        return Err(SaveError::Io("Couldn't create a temporary file for saving.".to_owned()));
+    };
+    let result = (|| -> Result<(), std::io::Error> {
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        drop(file);
+        if let Ok(meta) = fs::metadata(path) {
+            let _ = fs::set_permissions(&temp_path, meta.permissions());
+        }
+        fs::rename(&temp_path, path)
+    })();
+    if let Err(error) = result {
+        let _ = fs::remove_file(&temp_path);
+        return Err(SaveError::Io(format!("Couldn't save the file: {error}")));
+    }
+    Ok(bytes)
+}
+
+/// Hands a file to the system's default editor.
+pub fn open_externally(path: &Path) {
+    crate::links::open(&crate::links::Target::File(path.to_path_buf()));
+}
+
+enum WatchCommand {
+    Watch(PathBuf),
+    Unwatch(PathBuf),
+    Stop,
+}
+
+/// Keeps non-recursive watches on the expanded folders and the open file's
+/// folder. The OS watcher and its directory registration live on a dedicated
+/// thread, so no filesystem work touches the UI thread. Coalescing/debouncing
+/// happens in the shell.
+pub struct FsWatcher {
+    commands: std::sync::mpsc::Sender<WatchCommand>,
+    dirty: Arc<AtomicBool>,
+}
+
+impl FsWatcher {
+    pub fn new() -> Result<Self, String> {
+        let (commands, receiver) = std::sync::mpsc::channel::<WatchCommand>();
+        let dirty = Arc::new(AtomicBool::new(false));
+        let callback_dirty = dirty.clone();
+        std::thread::Builder::new()
+            .name("sasori-files-watch".to_owned())
+            .spawn(move || {
+                let Ok(mut watcher) = notify::recommended_watcher(move |result: Result<notify::Event, notify::Error>| {
+                    let Ok(event) = result else { return };
+                    if matches!(event.kind, notify::EventKind::Access(_)) {
+                        return;
+                    }
+                    // Only set a thread-safe flag; the foreground timer polls it,
+                    // so no local task is ever woken from this thread.
+                    callback_dirty.store(true, Ordering::Release);
+                }) else {
+                    return;
+                };
+                use notify::Watcher as _;
+                while let Ok(command) = receiver.recv() {
+                    match command {
+                        WatchCommand::Watch(path) => {
+                            let _ = watcher.watch(&path, notify::RecursiveMode::NonRecursive);
+                        }
+                        WatchCommand::Unwatch(path) => {
+                            let _ = watcher.unwatch(&path);
+                        }
+                        WatchCommand::Stop => break,
+                    }
+                }
+            })
+            .map_err(|error| error.to_string())?;
+        Ok(Self { commands, dirty })
+    }
+
+    pub fn watch_dir(&mut self, dir: &Path) {
+        let _ = self.commands.send(WatchCommand::Watch(dir.to_path_buf()));
+    }
+
+    pub fn unwatch_dir(&mut self, dir: &Path) {
+        let _ = self.commands.send(WatchCommand::Unwatch(dir.to_path_buf()));
+    }
+
+    /// Returns whether filesystem events arrived since the last call.
+    pub fn take_event(&self) -> bool {
+        self.dirty.swap(false, Ordering::AcqRel)
+    }
+}
+
+impl Drop for FsWatcher {
+    fn drop(&mut self) {
+        let _ = self.commands.send(WatchCommand::Stop);
+    }
+}
+
+/// Returns the tree marker for a relative path, if git reports a change.
+pub fn change_code(status: &RepoStatus, rel: &str) -> Option<char> {
+    status.changes.iter().find(|change| change.rel == rel).map(|change| change.code)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = crate::test_tmp().join(format!("sasori-files-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn safe_join_rejects_escape_attempts() {
+        assert_eq!(clean_rel("crates/sasori\\src").as_deref(), Some("crates/sasori/src"));
+        assert!(clean_rel("../secret").is_none());
+        assert!(clean_rel("/etc/passwd").is_none());
+        assert!(clean_rel("C:/Windows").is_none());
+        assert!(safe_join(Path::new("C:/repo"), "../outside").is_none());
+    }
+
+    #[test]
+    fn list_dir_hides_ignored_entries_and_sorts_folders_first() {
+        let dir = temp_dir("tree");
+        fs::write(dir.join(".gitignore"), "ignored.txt\nsecret/\n").unwrap();
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::create_dir_all(dir.join("secret")).unwrap();
+        fs::write(dir.join("README.md"), "hi").unwrap();
+        fs::write(dir.join("ignored.txt"), "no").unwrap();
+        fs::write(dir.join("secret/key.txt"), "no").unwrap();
+        fs::create_dir_all(dir.join(".git")).unwrap();
+        let entries = list_dir(dir.to_str().unwrap(), "").unwrap();
+        let names: Vec<&str> = entries.iter().map(|entry| entry.name.as_str()).collect();
+        assert_eq!(names, vec!["src", ".gitignore", "README.md"]);
+        assert!(entries[0].is_dir);
+        assert!(!entries[1].is_dir);
+        let nested = list_dir(dir.to_str().unwrap(), "src").unwrap();
+        assert!(nested.is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn search_respects_gitignore_filters_and_flags() {
+        let dir = temp_dir("search");
+        fs::write(dir.join(".gitignore"), "ignored.txt\n").unwrap();
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::write(dir.join("src/a.rs"), "fn focus_pane() {}\nlet x = FOCUS_PANE;\n").unwrap();
+        fs::write(dir.join("src/b.txt"), "focus_pane again\n").unwrap();
+        fs::write(dir.join("ignored.txt"), "focus_pane\n").unwrap();
+        let root = dir.to_str().unwrap();
+        let all = search_files(root, &SearchOptions { query: "focus_pane".into(), ..Default::default() }).unwrap();
+        assert_eq!(all.total, 3);
+        assert_eq!(all.files.len(), 2);
+        assert_eq!(all.files[0].rel, "src/a.rs");
+        assert_eq!(all.files[0].matches[0].line, 1);
+        assert_eq!(all.files[1].rel, "src/b.txt");
+
+        let cases = search_files(root, &SearchOptions { query: "focus_pane".into(), case_sensitive: true, ..Default::default() }).unwrap();
+        assert_eq!(cases.total, 2);
+
+        let regex = search_files(root, &SearchOptions { query: "FOCUS_\\w+".into(), regex: true, case_sensitive: true, ..Default::default() }).unwrap();
+        assert_eq!(regex.total, 1);
+        assert!(search_files(root, &SearchOptions { query: "(".into(), regex: true, ..Default::default() }).is_err());
+
+        let scoped = search_files(root, &SearchOptions { query: "focus_pane".into(), include: "src/b.txt".into(), ..Default::default() }).unwrap_err();
+        assert!(scoped.contains("Include folder not found"));
+        let scoped = search_files(root, &SearchOptions { query: "focus_pane".into(), include: "src".into(), ..Default::default() }).unwrap();
+        assert_eq!(scoped.total, 3);
+        let filtered = search_files(root, &SearchOptions { query: "focus_pane".into(), exclude: "*.txt".into(), ..Default::default() }).unwrap();
+        assert_eq!(filtered.total, 2);
+        let glob = search_files(root, &SearchOptions { query: "focus_pane".into(), include: "src/*.txt".into(), ..Default::default() }).unwrap();
+        assert_eq!(glob.total, 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_is_atomic_and_rejects_external_changes() {
+        let dir = temp_dir("save");
+        let file = dir.join("notes.txt");
+        fs::write(&file, "one\r\ntwo\r\n").unwrap();
+        let loaded = read_file(&dir, "notes.txt").unwrap();
+        assert!(loaded.crlf);
+        assert_eq!(loaded.text, "one\ntwo\n");
+
+        let saved = save_file(&file, &loaded.disk_bytes, "one\ntwo\nthree\n", true, false).unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"one\r\ntwo\r\nthree\r\n");
+        assert_eq!(saved, b"one\r\ntwo\r\nthree\r\n");
+
+        fs::write(&file, b"external edit").unwrap();
+        let error = save_file(&file, &saved, "mine", true, false).unwrap_err();
+        assert_eq!(error, SaveError::ExternalChange);
+        assert_eq!(fs::read(&file).unwrap(), b"external edit");
+        assert!(
+            fs::read_dir(&dir).unwrap().flatten().all(|entry| !entry.file_name().to_string_lossy().contains(".sasori-")),
+            "no temporary file is left behind"
+        );
+
+        fs::remove_file(&file).unwrap();
+        let error = save_file(&file, &saved, "mine", true, false).unwrap_err();
+        assert_eq!(error, SaveError::Deleted);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_file_normalizes_bom_and_rejects_binary_and_large_files() {
+        let dir = temp_dir("read");
+        fs::write(dir.join("bom.txt"), [0xEF, 0xBB, 0xBF, b'h', b'i']).unwrap();
+        let loaded = read_file(&dir, "bom.txt").unwrap();
+        assert!(loaded.bom);
+        assert_eq!(loaded.text, "hi");
+        assert_eq!(encode_text(&loaded.text, loaded.crlf, loaded.bom), b"\xEF\xBB\xBFhi");
+
+        fs::write(dir.join("binary.dat"), b"abc\0def").unwrap();
+        assert!(read_file(&dir, "binary.dat").unwrap_err().contains("Binary"));
+        assert!(read_file(&dir, "../outside").is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn list_dir_marks_linked_folders_without_following_them() {
+        let dir = temp_dir("links");
+        let target = dir.join("target");
+        fs::create_dir(&target).unwrap();
+        fs::write(target.join("inside.txt"), "x").unwrap();
+        let link = dir.join("linked");
+        #[cfg(unix)]
+        let created = std::os::unix::fs::symlink(&target, &link).is_ok();
+        #[cfg(windows)]
+        let created = crate::spawn::command("cmd")
+            .args(["/C", "mklink", "/J", link.to_str().unwrap(), target.to_str().unwrap()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success());
+        if !created {
+            let _ = fs::remove_dir_all(&dir);
+            return;
+        }
+        let entries = list_dir(dir.to_str().unwrap(), "").unwrap();
+        let linked = entries.iter().find(|entry| entry.name == "linked").expect("linked folder is listed");
+        assert!(linked.is_link);
+        assert!(linked.is_dir, "a folder link is still shown as a folder");
+        let target_entry = entries.iter().find(|entry| entry.name == "target").expect("real folder");
+        assert!(target_entry.is_dir && !target_entry.is_link);
+        assert_eq!(list_dir(dir.to_str().unwrap(), "linked").unwrap().len(), 1, "links are only followed explicitly");
+        #[cfg(windows)]
+        let _ = fs::remove_dir(&link);
+        #[cfg(unix)]
+        let _ = fs::remove_file(&link);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn git_status_parses_porcelain_entries() {
+        let status = parse_git_status(b" M src/a.rs\0?? notes.txt\0A  added.md\0R  new.rs\0old.rs\0");
+        assert_eq!(status.count, 4);
+        assert_eq!(change_code(&status, "src/a.rs"), Some('M'));
+        assert_eq!(change_code(&status, "notes.txt"), Some('?'));
+        assert_eq!(change_code(&status, "added.md"), Some('A'));
+        assert_eq!(change_code(&status, "new.rs"), Some('R'));
+    }
+}

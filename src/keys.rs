@@ -24,6 +24,8 @@ const GLOBAL: &[(&str, &str)] = &[
     ("ctrl-shift-d", "pane.split_down"),
     ("ctrl-shift-z", "pane.zoom"),
     ("ctrl-shift-b", "pane.files_toggle"),
+    ("ctrl-alt-f", "files.search"),
+    ("ctrl-s", "files.save"),
     ("ctrl-tab", "tab.next"),
     ("ctrl-shift-tab", "tab.prev"),
     ("ctrl-alt-left", "pane.resize_left"),

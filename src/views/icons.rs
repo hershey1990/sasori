@@ -23,6 +23,11 @@ pub const BRANCH: &[u8] = include_bytes!("../../assets/icons/sidebar/branch.svg"
 pub const WIN_MINIMIZE: &[u8] = include_bytes!("../../assets/icons/sidebar/win-minimize.svg");
 pub const WIN_MAXIMIZE: &[u8] = include_bytes!("../../assets/icons/sidebar/win-maximize.svg");
 pub const WIN_CLOSE: &[u8] = include_bytes!("../../assets/icons/sidebar/win-close.svg");
+pub const FOLDER: &[u8] = include_bytes!("../../assets/icons/files/folder.svg");
+pub const FILE: &[u8] = include_bytes!("../../assets/icons/files/file.svg");
+pub const RUST: &[u8] = include_bytes!("../../assets/icons/files/rust.svg");
+pub const EXTERNAL: &[u8] = include_bytes!("../../assets/icons/files/external.svg");
+pub const ARROW_LEFT: &[u8] = include_bytes!("../../assets/icons/files/arrow-left.svg");
 
 pub fn icon(data: &'static [u8], width: f32, height: f32, color: Hsla) -> Svg {
     svg().data(data).w(px(width)).h(px(height)).flex_none().text_color(color)

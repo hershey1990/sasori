@@ -5,6 +5,7 @@ mod action;
 mod app_home;
 mod bench;
 mod core_bin;
+mod files;
 mod keys;
 // Inherited from herdr-app. The parts only its mods used stay, so upstream
 // fixes still apply (docs/upstream.md).

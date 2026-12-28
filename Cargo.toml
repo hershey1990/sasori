@@ -36,6 +36,9 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 unicode-bidi = "0.3.18"
 fancy-regex = "0.19"
 regex = "1"
+ignore = "0.4"
+notify = "7"
+globset = "0.4"
 
 [dev-dependencies]
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features = ["test-support"] }
