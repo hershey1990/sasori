@@ -447,15 +447,299 @@ pub fn read_file(root: &Path, rel: &str) -> Result<LoadedFile, String> {
     let Some(path) = safe_join(root, &rel) else {
         return Err("Invalid file path.".to_owned());
     };
-    let meta = fs::metadata(&path).map_err(|error| friendly_io("read", &rel, &error))?;
+    let display = rel.clone();
+    read_path_as(&path, &rel).map(|(mut loaded, _)| {
+        loaded.rel = display;
+        loaded
+    })
+}
+
+fn read_path_as(path: &Path, rel: &str) -> Result<(LoadedFile, PathBuf), String> {
+    let meta = fs::metadata(path).map_err(|error| friendly_io("read", rel, &error))?;
     if !meta.is_file() {
         return Err("Not a file.".to_owned());
     }
     if meta.len() > MAX_OPEN_BYTES {
         return Err("File is too large to open in Sasori (limit 2 MB).".to_owned());
     }
-    let bytes = fs::read(&path).map_err(|error| friendly_io("read", &rel, &error))?;
-    decode_text(bytes, &rel, path)
+    let bytes = fs::read(path).map_err(|error| friendly_io("read", rel, &error))?;
+    Ok((decode_text(bytes, rel, path.to_path_buf())?, path.to_path_buf()))
+}
+
+/// Reads a text file by absolute path (used for scratch files outside the project root).
+pub fn read_path(path: &Path) -> Result<LoadedFile, String> {
+    let rel = path.to_string_lossy().replace('\\', "/");
+    read_path_as(path, &rel).map(|(loaded, _)| loaded)
+}
+
+/// Validates a single file or folder name typed by the person.
+pub fn validate_name(name: &str) -> Result<String, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("Enter a name.".to_owned());
+    }
+    if name == "." || name == ".." {
+        return Err("That name isn't allowed.".to_owned());
+    }
+    if name.contains(['/', '\\', '\0']) || name.chars().any(char::is_control) {
+        return Err("Names can't contain path separators or control characters.".to_owned());
+    }
+    if cfg!(windows) && (name.contains(['<', '>', ':', '"', '|', '?', '*']) || name.ends_with('.')) {
+        return Err("That name contains characters Windows doesn't allow.".to_owned());
+    }
+    Ok(name.to_owned())
+}
+
+fn parent_rel(rel: &str) -> String {
+    rel.rsplit_once('/').map(|(parent, _)| parent.to_owned()).unwrap_or_default()
+}
+
+fn join_rel(dir_rel: &str, name: &str) -> String {
+    if dir_rel.is_empty() { name.to_owned() } else { format!("{dir_rel}/{name}") }
+}
+
+fn path_exists(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok()
+}
+
+fn resolve_dir(root: &Path, dir_rel: &str) -> Result<(String, PathBuf), String> {
+    let Some(dir_rel) = clean_rel(dir_rel) else {
+        return Err("Invalid folder path.".to_owned());
+    };
+    let Some(dir) = safe_join(root, &dir_rel) else {
+        return Err("Invalid folder path.".to_owned());
+    };
+    let meta = fs::metadata(&dir).map_err(|error| friendly_io("read", &dir_rel, &error))?;
+    if !meta.is_dir() {
+        return Err("Target is not a folder.".to_owned());
+    }
+    Ok((dir_rel, dir))
+}
+
+/// Creates an empty file under `dir_rel`, refusing to overwrite existing entries.
+pub fn create_file(root: &Path, dir_rel: &str, name: &str) -> Result<String, String> {
+    let name = validate_name(name)?;
+    let (dir_rel, dir) = resolve_dir(root, dir_rel)?;
+    let path = dir.join(&name);
+    match fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+        Ok(_) => Ok(join_rel(&dir_rel, &name)),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Err(format!("{name} already exists.")),
+        Err(error) => Err(friendly_io("create", &name, &error)),
+    }
+}
+
+/// Creates a folder under `dir_rel`.
+pub fn create_folder(root: &Path, dir_rel: &str, name: &str) -> Result<String, String> {
+    let name = validate_name(name)?;
+    let (dir_rel, dir) = resolve_dir(root, dir_rel)?;
+    let path = dir.join(&name);
+    match fs::create_dir(&path) {
+        Ok(()) => Ok(join_rel(&dir_rel, &name)),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Err(format!("{name} already exists.")),
+        Err(error) => Err(friendly_io("create folder", &name, &error)),
+    }
+}
+
+/// Renames an entry in place without changing its parent folder.
+pub fn rename_entry(root: &Path, rel: &str, new_name: &str) -> Result<String, String> {
+    let Some(rel) = clean_rel(rel).filter(|rel| !rel.is_empty()) else {
+        return Err("The project folder can't be renamed here.".to_owned());
+    };
+    let new_name = validate_name(new_name)?;
+    let Some(source) = safe_join(root, &rel) else {
+        return Err("Invalid file path.".to_owned());
+    };
+    let meta = fs::symlink_metadata(&source).map_err(|error| friendly_io("rename", &rel, &error))?;
+    let old_name = Path::new(&rel).file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    let parent = parent_rel(&rel);
+    let Some(parent_path) = safe_join(root, &parent) else {
+        return Err("Invalid file path.".to_owned());
+    };
+    if old_name == new_name {
+        return Ok(rel);
+    }
+    let target = parent_path.join(&new_name);
+    let case_only = cfg!(windows) && old_name.eq_ignore_ascii_case(&new_name);
+    if path_exists(&target) && !case_only {
+        return Err(format!("{new_name} already exists."));
+    }
+    if case_only {
+        let temp = parent_path.join(format!(".{old_name}.sasori-rename-{}", std::process::id()));
+        fs::rename(&source, &temp).map_err(|error| friendly_io("rename", &old_name, &error))?;
+        if let Err(error) = fs::rename(&temp, &target) {
+            let _ = fs::rename(&temp, &source);
+            return Err(friendly_io("rename", &old_name, &error));
+        }
+    } else {
+        fs::rename(&source, &target).map_err(|error| friendly_io("rename", &old_name, &error))?;
+    }
+    let _ = meta;
+    Ok(join_rel(&parent, &new_name))
+}
+
+/// Deletes a file or folder (recursively), refusing to delete the project root.
+pub fn delete_entry(root: &Path, rel: &str) -> Result<(), String> {
+    let Some(rel) = clean_rel(rel).filter(|rel| !rel.is_empty()) else {
+        return Err("The project folder can't be deleted here.".to_owned());
+    };
+    let Some(path) = safe_join(root, &rel) else {
+        return Err("Invalid file path.".to_owned());
+    };
+    let meta = fs::symlink_metadata(&path).map_err(|error| friendly_io("delete", &rel, &error))?;
+    let name = Path::new(&rel).file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| rel.clone());
+    if meta.is_dir() && !is_link_metadata(&meta) {
+        fs::remove_dir_all(&path).map_err(|error| friendly_io("delete", &name, &error))
+    } else {
+        fs::remove_file(&path).map_err(|error| friendly_io("delete", &name, &error))
+    }
+}
+
+fn split_copy_name(name: &str, is_dir: bool) -> (String, String) {
+    if is_dir {
+        return (name.to_owned(), String::new());
+    }
+    match name.rsplit_once('.') {
+        Some((stem, extension)) if !stem.is_empty() => (stem.to_owned(), format!(".{extension}")),
+        _ => (name.to_owned(), String::new()),
+    }
+}
+
+fn unique_destination(parent: &Path, name: &str, is_dir: bool) -> PathBuf {
+    let direct = parent.join(name);
+    if !path_exists(&direct) {
+        return direct;
+    }
+    let (stem, extension) = split_copy_name(name, is_dir);
+    let first = parent.join(format!("{stem} copy{extension}"));
+    if !path_exists(&first) {
+        return first;
+    }
+    let mut index = 2u32;
+    loop {
+        let candidate = parent.join(format!("{stem} copy {index}{extension}"));
+        if !path_exists(&candidate) {
+            return candidate;
+        }
+        index += 1;
+    }
+}
+
+fn copy_tree(source: &Path, destination: &Path) -> Result<(), std::io::Error> {
+    let meta = fs::symlink_metadata(source)?;
+    if meta.is_dir() {
+        if is_link_metadata(&meta) {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "Linked folders can't be copied."));
+        }
+        fs::create_dir(destination)?;
+        for entry in fs::read_dir(source)? {
+            let entry = entry?;
+            copy_tree(&entry.path(), &destination.join(entry.file_name()))?;
+        }
+    } else {
+        fs::copy(source, destination)?;
+    }
+    Ok(())
+}
+
+fn move_path(source: &Path, destination: &Path) -> Result<(), std::io::Error> {
+    match fs::rename(source, destination) {
+        Ok(()) => Ok(()),
+        Err(first) => {
+            copy_tree(source, destination)?;
+            let meta = fs::symlink_metadata(source)?;
+            if meta.is_dir() && !is_link_metadata(&meta) {
+                fs::remove_dir_all(source)
+            } else {
+                fs::remove_file(source)
+            }
+            .map_err(|error| {
+                tracing::warn!("moved {source:?} but couldn't remove the source: {first}");
+                error
+            })
+        }
+    }
+}
+
+/// Copies or moves `source_rel` into `dir_rel`, choosing a free "copy" name when needed.
+pub fn paste_entry(root: &Path, source_rel: &str, dir_rel: &str, cut: bool) -> Result<String, String> {
+    let Some(source_rel) = clean_rel(source_rel).filter(|rel| !rel.is_empty()) else {
+        return Err("Invalid source path.".to_owned());
+    };
+    let Some(source) = safe_join(root, &source_rel) else {
+        return Err("Invalid source path.".to_owned());
+    };
+    let meta = fs::symlink_metadata(&source).map_err(|error| friendly_io("read", &source_rel, &error))?;
+    let (dir_rel, dest_dir) = resolve_dir(root, dir_rel)?;
+    let linked = is_link_metadata(&meta);
+    let is_dir = meta.is_dir() || (linked && fs::metadata(&source).is_ok_and(|target| target.is_dir()));
+    if cut && parent_rel(&source_rel) == dir_rel {
+        return Ok(source_rel);
+    }
+    if is_dir && (dir_rel == source_rel || dir_rel.starts_with(&format!("{source_rel}/"))) {
+        return Err("A folder can't be copied or moved into itself.".to_owned());
+    }
+    if is_dir && linked {
+        return Err("Linked folders can't be copied or moved.".to_owned());
+    }
+    let name = source.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| "item".to_owned());
+    let destination = unique_destination(&dest_dir, &name, is_dir);
+    let destination_name = destination.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| name.clone());
+    let result = if cut { move_path(&source, &destination) } else { copy_tree(&source, &destination) };
+    result.map_err(|error| friendly_io(if cut { "move" } else { "copy" }, &name, &error))?;
+    Ok(join_rel(&dir_rel, &destination_name))
+}
+
+/// Creates a new scratch markdown file in Sasori's own home, outside project roots.
+pub fn create_scratch_file() -> Result<PathBuf, String> {
+    let dir = crate::app_home::dir().join("scratch");
+    create_scratch_file_in(&dir)
+}
+
+fn create_scratch_file_in(dir: &Path) -> Result<PathBuf, String> {
+    fs::create_dir_all(dir).map_err(|error| friendly_io("create scratch folder", "scratch", &error))?;
+    for index in 1..=9999u32 {
+        let path = dir.join(format!("scratch-{index}.md"));
+        match fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(_) => return Ok(path),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(friendly_io("create scratch file", "scratch", &error)),
+        }
+    }
+    Err("Couldn't allocate a scratch file.".to_owned())
+}
+
+/// Reveals a file or folder in the system file manager.
+pub fn reveal_in_explorer(path: &Path) {
+    let path = path.to_path_buf();
+    std::thread::spawn(move || {
+        #[cfg(windows)]
+        {
+            let arg = format!("/select,{}", path.to_string_lossy());
+            if let Err(error) = std::process::Command::new("explorer").arg(arg).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+                tracing::warn!("cannot reveal {path:?} in Explorer: {error}");
+            }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let _ = std::process::Command::new("open")
+                .arg("-R")
+                .arg(&path)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn();
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            let target = if path.is_dir() { path.clone() } else { path.parent().map(Path::to_path_buf).unwrap_or(path.clone()) };
+            let _ = std::process::Command::new("xdg-open")
+                .arg(&target)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn();
+        }
+    });
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -657,6 +941,89 @@ mod tests {
         let secret = list_dir(dir.to_str().unwrap(), "secret").unwrap();
         assert_eq!(secret.len(), 1);
         assert!(secret[0].ignored, "children of an ignored folder are ignored too");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn create_rename_and_delete_keep_paths_inside_root() {
+        let dir = temp_dir("mutations");
+        let root = dir.as_path();
+        assert!(validate_name("../x").is_err());
+        assert!(validate_name("a/b").is_err());
+        assert!(validate_name("  ").is_err());
+        assert_eq!(validate_name(" notes.md ").unwrap(), "notes.md");
+
+        let rel = create_file(root, "", "notes.md").unwrap();
+        assert_eq!(rel, "notes.md");
+        assert!(root.join("notes.md").is_file());
+        assert!(create_file(root, "", "notes.md").unwrap_err().contains("already exists"));
+        assert!(create_file(root, "../outside", "x.txt").is_err());
+
+        let folder = create_folder(root, "", "docs").unwrap();
+        assert_eq!(folder, "docs");
+        let nested = create_file(root, "docs", "guide.md").unwrap();
+        assert_eq!(nested, "docs/guide.md");
+        assert!(root.join("docs/guide.md").is_file());
+
+        let renamed = rename_entry(root, "docs/guide.md", "intro.md").unwrap();
+        assert_eq!(renamed, "docs/intro.md");
+        assert!(!root.join("docs/guide.md").exists());
+        assert!(root.join("docs/intro.md").is_file());
+        assert!(rename_entry(root, "docs", "notes.md").is_err(), "existing sibling target is rejected");
+        assert!(rename_entry(root, "", "x").is_err(), "the project root cannot be renamed");
+
+        delete_entry(root, "docs/intro.md").unwrap();
+        assert!(!root.join("docs/intro.md").exists());
+        delete_entry(root, "docs").unwrap();
+        assert!(!root.join("docs").exists());
+        assert!(delete_entry(root, "").is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn paste_copies_moves_and_picks_unique_names() {
+        let dir = temp_dir("paste");
+        let root = dir.as_path();
+        fs::create_dir(root.join("src")).unwrap();
+        fs::write(root.join("src/main.rs"), "fn main() {}\n").unwrap();
+        fs::create_dir(root.join("dest")).unwrap();
+
+        let copied = paste_entry(root, "src/main.rs", "dest", false).unwrap();
+        assert_eq!(copied, "dest/main.rs");
+        assert_eq!(fs::read_to_string(root.join("dest/main.rs")).unwrap(), "fn main() {}\n");
+
+        let again = paste_entry(root, "src/main.rs", "dest", false).unwrap();
+        assert_eq!(again, "dest/main copy.rs");
+        let third = paste_entry(root, "src/main.rs", "dest", false).unwrap();
+        assert_eq!(third, "dest/main copy 2.rs");
+
+        let folder_copy = paste_entry(root, "src", "dest", false).unwrap();
+        assert_eq!(folder_copy, "dest/src");
+        assert!(root.join("dest/src/main.rs").is_file());
+        assert!(paste_entry(root, "src", "src", false).is_err(), "a folder cannot be copied into itself");
+
+        let moved = paste_entry(root, "dest/main.rs", "src", true).unwrap();
+        assert_eq!(moved, "src/main copy.rs");
+        assert!(!root.join("dest/main.rs").exists());
+        assert_eq!(
+            paste_entry(root, "src/main copy.rs", "src", true).unwrap(),
+            "src/main copy.rs",
+            "cutting a file into its own folder is a no-op"
+        );
+        assert!(paste_entry(root, "src", "src", true).is_err(), "a folder cannot be moved into itself");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scratch_files_are_unique_and_outside_projects() {
+        let dir = temp_dir("scratch");
+        let first = create_scratch_file_in(&dir).unwrap();
+        let second = create_scratch_file_in(&dir).unwrap();
+        assert_eq!(first.file_name().unwrap(), "scratch-1.md");
+        assert_eq!(second.file_name().unwrap(), "scratch-2.md");
+        assert!(first.is_file() && second.is_file());
+        let loaded = read_path(&first).unwrap();
+        assert_eq!(loaded.text, "");
         let _ = fs::remove_dir_all(&dir);
     }
 

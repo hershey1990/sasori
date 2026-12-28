@@ -63,6 +63,116 @@ struct ProjectPrompt {
     error: Option<SharedString>,
 }
 
+#[derive(Clone, Debug)]
+struct FilesMenu {
+    x: Pixels,
+    y: Pixels,
+    rel: String,
+    name: String,
+    is_dir: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FilesMenuAction {
+    Open,
+    NewFile,
+    NewFolder,
+    NewScratch,
+    Rename,
+    Delete,
+    Cut,
+    Copy,
+    Paste,
+    CopyPath,
+    Reveal,
+    OpenTerminal,
+}
+
+impl FilesMenuAction {
+    fn id(self) -> &'static str {
+        match self {
+            Self::Open => "open",
+            Self::NewFile => "new-file",
+            Self::NewFolder => "new-folder",
+            Self::NewScratch => "new-scratch",
+            Self::Rename => "rename",
+            Self::Delete => "delete",
+            Self::Cut => "cut",
+            Self::Copy => "copy",
+            Self::Paste => "paste",
+            Self::CopyPath => "copy-path",
+            Self::Reveal => "reveal",
+            Self::OpenTerminal => "open-terminal",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Open => "Open",
+            Self::NewFile => "New file",
+            Self::NewFolder => "New folder",
+            Self::NewScratch => "New scratch file",
+            Self::Rename => "Rename",
+            Self::Delete => "Delete",
+            Self::Cut => "Cut",
+            Self::Copy => "Copy",
+            Self::Paste => "Paste",
+            Self::CopyPath => "Copy path",
+            Self::Reveal => "Reveal in Explorer",
+            Self::OpenTerminal => "Open in terminal",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FilesClipMode {
+    Copy,
+    Cut,
+}
+
+#[derive(Clone, Debug)]
+struct FileClipboard {
+    root: String,
+    rel: String,
+    #[allow(dead_code)]
+    name: String,
+    #[allow(dead_code)]
+    is_dir: bool,
+    mode: FilesClipMode,
+}
+
+#[derive(Clone, Debug)]
+enum FilesNameKind {
+    NewFile { dir: String },
+    NewFolder { dir: String },
+    Rename { rel: String },
+}
+
+#[derive(Clone, Debug)]
+struct FilesNamePrompt {
+    kind: FilesNameKind,
+    input: Entity<InputState>,
+    error: Option<SharedString>,
+}
+
+enum FilesOpDone {
+    NewFile(String),
+    NewFolder(String),
+    Renamed { old_rel: String, new_rel: String },
+}
+
+fn rel_parent(rel: &str) -> String {
+    rel.rsplit_once('/').map(|(parent, _)| parent.to_owned()).unwrap_or_default()
+}
+
+fn replace_rel_prefix(rel: &str, old: &str, new: &str) -> Option<String> {
+    if rel == old {
+        Some(new.to_owned())
+    } else {
+        rel.strip_prefix(&format!("{old}/")).map(|rest| format!("{new}/{rest}"))
+    }
+}
+
 #[derive(Clone)]
 enum ConfirmClose {
     Pane {
@@ -243,6 +353,8 @@ impl FilesState {
 
 enum Prompt {
     AddProject(ProjectPrompt),
+    FilesName(FilesNamePrompt),
+    DeleteFile { rel: String, name: String, is_dir: bool },
     Close(ConfirmClose),
     DiscardFile { name: String, action: FileAction },
 }
@@ -444,6 +556,7 @@ enum Command {
     EditorGoToLine,
     EditorReload,
     CloseEditor,
+    NewScratchFile,
     Refresh,
 }
 
@@ -470,6 +583,7 @@ impl Command {
         Command::EditorGoToLine,
         Command::EditorReload,
         Command::CloseEditor,
+        Command::NewScratchFile,
         Command::Refresh,
     ];
 
@@ -496,6 +610,7 @@ impl Command {
             Self::EditorGoToLine => "Go to line",
             Self::EditorReload => "Reload open file",
             Self::CloseEditor => "Close editor",
+            Self::NewScratchFile => "New scratch file",
             Self::Refresh => "Refresh workspace",
         }
     }
@@ -523,6 +638,7 @@ impl Command {
             Self::EditorGoToLine => "Ctrl+G",
             Self::EditorReload => "",
             Self::CloseEditor => "",
+            Self::NewScratchFile => "",
             Self::Refresh => "",
         }
     }
@@ -550,6 +666,7 @@ impl Command {
             Self::EditorGoToLine => "go to line goto editor current",
             Self::EditorReload => "reload refresh open file editor",
             Self::CloseEditor => "close editor file panel",
+            Self::NewScratchFile => "new scratch file note editor tmp",
             Self::Refresh => "refresh reload workspace",
         }
     }
@@ -606,6 +723,8 @@ pub struct Shell {
     sidebar_drag: Option<SidebarDrag>,
     pane_drag: Option<PaneDrag>,
     editor_bar: Option<EditorBar>,
+    files_menu: Option<FilesMenu>,
+    files_clipboard: Option<FileClipboard>,
     files: FilesState,
     focus: FocusHandle,
     _window_observers: Vec<Subscription>,
@@ -662,6 +781,8 @@ impl Shell {
             sidebar_drag: None,
             pane_drag: None,
             editor_bar: None,
+            files_menu: None,
+            files_clipboard: None,
             files: FilesState::new(),
             focus,
             _window_observers: Vec::new(),
@@ -971,13 +1092,17 @@ impl Shell {
 
     /// Starts the machine's own shell in a new tab of the active space.
     fn new_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.spawn_terminal(None, window, cx);
+    }
+
+    fn spawn_terminal(&mut self, cwd_override: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(core) = self.core.clone().filter(|_| self.can_create()) else { return };
         self.creating = true;
         self.notice = None;
         let display = crate::terminal::initial_display(window);
-        let cwd = self
-            .active_space_folder()
+        let cwd = cwd_override
             .filter(|folder| !folder.trim().is_empty())
+            .or_else(|| self.active_space_folder().filter(|folder| !folder.trim().is_empty()))
             .or_else(|| self.active_terminal().and_then(|address| self.store.position(&TerminalId::new(address)).and_then(|row| self.store.get(row)).map(|t| t.cwd.clone())).filter(|cwd| !cwd.trim().is_empty()))
             .or_else(|| std::env::home_dir().map(|home| home.to_string_lossy().into_owned()));
         let cwd_for_run = cwd.clone();
@@ -1600,6 +1725,7 @@ impl Shell {
             Command::EditorGoToLine => self.open_editor_go_to_line(window, cx),
             Command::EditorReload => self.request_reload_open_file(window, cx),
             Command::CloseEditor => self.close_open_file(window, cx),
+            Command::NewScratchFile => self.create_scratch_file(window, cx),
             Command::Refresh => self.refresh_after_activation(window, cx),
         }
     }
@@ -1723,6 +1849,10 @@ impl Shell {
                 cx.stop_propagation();
             } else if self.editor_bar.is_some() {
                 self.close_editor_bar(window, cx);
+                cx.stop_propagation();
+            } else if self.files_menu.is_some() {
+                self.files_menu = None;
+                cx.notify();
                 cx.stop_propagation();
             }
             return;
@@ -2541,7 +2671,8 @@ impl Shell {
                 cx.notify();
                 return;
             }
-            self.open_file_now(file.rel.clone(), line, window, cx);
+            let rel = file.rel.clone();
+            self.open_rel_or_absolute_now(rel, line, window, cx);
         } else {
             self.reload_open_file(window, cx);
         }
@@ -2573,7 +2704,7 @@ impl Shell {
             None => (None, None),
         };
         if let Some(rel) = rel {
-            self.open_file_now(rel, line, window, cx);
+            self.open_rel_or_absolute_now(rel, line, window, cx);
         }
     }
 
@@ -2604,7 +2735,7 @@ impl Shell {
         self.prompt = None;
         match action {
             FileAction::Close => self.close_open_file_now(window, cx),
-            FileAction::Open { rel, line } | FileAction::Reload { rel, line } => self.open_file_now(rel, line, window, cx),
+            FileAction::Open { rel, line } | FileAction::Reload { rel, line } => self.open_rel_or_absolute_now(rel, line, window, cx),
         }
     }
 
@@ -2647,6 +2778,568 @@ impl Shell {
         if let Some(OpenFileView::Ready(file)) = self.files.open_file.as_ref() {
             files::open_externally(&file.path);
         }
+    }
+
+    fn open_files_menu(&mut self, x: Pixels, y: Pixels, rel: String, name: String, is_dir: bool, cx: &mut Context<Self>) {
+        self.files_menu = Some(FilesMenu { x, y, rel, name, is_dir });
+        self.tab_menu_open = false;
+        self.selector_open = false;
+        cx.notify();
+    }
+
+    fn close_files_menu(&mut self, cx: &mut Context<Self>) {
+        if self.files_menu.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn files_menu_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let menu = self.files_menu.clone()?;
+        let root = self.files.root.clone()?;
+        let has_paste = self.files_clipboard.as_ref().is_some_and(|clip| clip.root == root);
+        let items: Vec<(FilesMenuAction, bool)> = if menu.rel.is_empty() {
+            vec![
+                (FilesMenuAction::NewFile, true),
+                (FilesMenuAction::NewFolder, true),
+                (FilesMenuAction::NewScratch, true),
+                (FilesMenuAction::Paste, has_paste),
+            ]
+        } else if menu.is_dir {
+            vec![
+                (FilesMenuAction::NewFile, true),
+                (FilesMenuAction::NewFolder, true),
+                (FilesMenuAction::NewScratch, true),
+                (FilesMenuAction::Paste, has_paste),
+                (FilesMenuAction::Rename, true),
+                (FilesMenuAction::Delete, true),
+                (FilesMenuAction::Cut, true),
+                (FilesMenuAction::Copy, true),
+                (FilesMenuAction::CopyPath, true),
+                (FilesMenuAction::Reveal, true),
+                (FilesMenuAction::OpenTerminal, true),
+            ]
+        } else {
+            vec![
+                (FilesMenuAction::Open, true),
+                (FilesMenuAction::Rename, true),
+                (FilesMenuAction::Delete, true),
+                (FilesMenuAction::Cut, true),
+                (FilesMenuAction::Copy, true),
+                (FilesMenuAction::CopyPath, true),
+                (FilesMenuAction::Reveal, true),
+                (FilesMenuAction::OpenTerminal, true),
+            ]
+        };
+        let viewport = window.viewport_size();
+        let menu_width = 210.0f32;
+        let menu_height = 8.0 + items.len() as f32 * 26.0;
+        let left = f32::from(menu.x).min((viewport.width.as_f32() - menu_width - 6.0).max(4.0)).max(4.0);
+        let top = f32::from(menu.y).min((viewport.height.as_f32() - menu_height - 6.0).max(4.0)).max(4.0);
+        let mut panel = div()
+            .id("files-context-menu")
+            .debug_selector(|| "files-context-menu".to_owned())
+            .absolute()
+            .left(px(left))
+            .top(px(top))
+            .w(px(menu_width))
+            .flex()
+            .flex_col()
+            .p(px(4.0))
+            .rounded(px(declared::RADIUS_CONTROL))
+            .border_1()
+            .border_color(color(observed::BORDER))
+            .bg(color(observed::SURFACE_STATUS))
+            .shadow_lg()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation());
+        for (action, enabled) in items {
+            let debug = format!("files-menu-{}", action.id());
+            let selector = debug.clone();
+            let mut row = div()
+                .id(SharedString::from(debug))
+                .debug_selector(move || selector.clone())
+                .flex()
+                .items_center()
+                .h(px(26.0))
+                .px(px(8.0))
+                .rounded(px(4.0))
+                .text_size(px(12.0))
+                .text_color(color(if enabled { observed::FILES_TITLE } else { observed::TEXT_MUTED }))
+                .child(action.label());
+            if enabled {
+                row = row
+                    .cursor_pointer()
+                    .hover(|style| style.bg(color(observed::SURFACE_SELECTED)))
+                    .on_click(cx.listener(move |this, _, window, cx| this.run_files_menu_action(action, window, cx)));
+            }
+            panel = panel.child(row);
+        }
+        Some(
+            div()
+                .id("files-context-overlay")
+                .absolute()
+                .size_full()
+                .top_0()
+                .left_0()
+                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.close_files_menu(cx)))
+                .on_mouse_down(MouseButton::Right, cx.listener(|this, _, _, cx| this.close_files_menu(cx)))
+                .child(panel)
+                .into_any_element(),
+        )
+    }
+
+    fn run_files_menu_action(&mut self, action: FilesMenuAction, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(menu) = self.files_menu.take() else { return };
+        let Some(root) = self.files.root.clone() else {
+            self.notice = Some("No project folder in this space.".into());
+            cx.notify();
+            return;
+        };
+        let root_path = PathBuf::from(&root);
+        let target_dir = if menu.is_dir { menu.rel.clone() } else { rel_parent(&menu.rel) };
+        match action {
+            FilesMenuAction::Open => {
+                self.request_open_file(menu.rel, None, window, cx);
+            }
+            FilesMenuAction::NewFile => {
+                self.open_files_name_prompt(FilesNameKind::NewFile { dir: target_dir }, "", window, cx);
+                return;
+            }
+            FilesMenuAction::NewFolder => {
+                self.open_files_name_prompt(FilesNameKind::NewFolder { dir: target_dir }, "", window, cx);
+                return;
+            }
+            FilesMenuAction::NewScratch => {
+                self.create_scratch_file(window, cx);
+                return;
+            }
+            FilesMenuAction::Rename => {
+                if menu.rel.is_empty() {
+                    self.notice = Some("The project folder can't be renamed here.".into());
+                    cx.notify();
+                    return;
+                }
+                self.open_files_name_prompt(FilesNameKind::Rename { rel: menu.rel }, &menu.name, window, cx);
+                return;
+            }
+            FilesMenuAction::Delete => {
+                if menu.rel.is_empty() {
+                    self.notice = Some("The project folder can't be deleted here.".into());
+                    cx.notify();
+                    return;
+                }
+                self.prompt = Some(Prompt::DeleteFile { rel: menu.rel, name: menu.name, is_dir: menu.is_dir });
+                self.restore_root_focus(window, cx);
+                cx.notify();
+                return;
+            }
+            FilesMenuAction::Cut | FilesMenuAction::Copy => {
+                if menu.rel.is_empty() {
+                    self.notice = Some("The project folder can't be cut or copied here.".into());
+                    cx.notify();
+                    return;
+                }
+                let cut = action == FilesMenuAction::Cut;
+                self.files_clipboard = Some(FileClipboard {
+                    root,
+                    rel: menu.rel.clone(),
+                    name: menu.name.clone(),
+                    is_dir: menu.is_dir,
+                    mode: if cut { FilesClipMode::Cut } else { FilesClipMode::Copy },
+                });
+                self.notice = Some(format!("{} {}", if cut { "Cut" } else { "Copied" }, menu.name).into());
+                self.focus_active_terminal(window, cx);
+                if self.workspace.active_terminal().is_none() {
+                    self.restore_root_focus(window, cx);
+                }
+                cx.notify();
+                return;
+            }
+            FilesMenuAction::Paste => {
+                let Some(clip) = self.files_clipboard.clone().filter(|clip| clip.root == root) else {
+                    self.notice = Some("Nothing to paste in this project.".into());
+                    cx.notify();
+                    return;
+                };
+                let cut = clip.mode == FilesClipMode::Cut;
+                let generation = self.files.generation;
+                let background_root = root_path.clone();
+                let background_source = clip.rel.clone();
+                let background_dir = target_dir.clone();
+                let source_for_update = clip.rel.clone();
+                let dir_for_update = target_dir.clone();
+                let task = cx.background_executor().spawn(async move {
+                    files::paste_entry(&background_root, &background_source, &background_dir, cut)
+                });
+                cx.spawn_in(window, async move |this, cx| {
+                    let result = task.await;
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        if this.files.generation != generation {
+                            return;
+                        }
+                        match result {
+                            Ok(new_rel) => {
+                                if cut {
+                                    this.files_clipboard = None;
+                                    this.remap_paths_after_move(&source_for_update, &new_rel);
+                                }
+                                this.expand_ancestors(&dir_for_update);
+                                this.reload_files_tree(window, cx);
+                                this.load_git_status(window, cx);
+                                this.notice = Some(format!("Pasted {}", new_rel).into());
+                            }
+                            Err(error) => this.notice = Some(format!("Couldn't paste: {error}").into()),
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+                cx.notify();
+            }
+            FilesMenuAction::CopyPath => {
+                let path = files::safe_join(&root_path, &menu.rel).unwrap_or(root_path.clone());
+                let text = path.to_string_lossy().into_owned();
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                self.notice = Some("Copied path".into());
+                cx.notify();
+            }
+            FilesMenuAction::Reveal => {
+                let path = files::safe_join(&root_path, &menu.rel).unwrap_or(root_path.clone());
+                files::reveal_in_explorer(&path);
+                cx.notify();
+            }
+            FilesMenuAction::OpenTerminal => {
+                let path = files::safe_join(&root_path, &menu.rel).unwrap_or(root_path.clone());
+                let directory = if menu.is_dir { path.clone() } else { path.parent().map(std::path::Path::to_path_buf).unwrap_or(path) };
+                self.open_in_terminal(directory, window, cx);
+            }
+        }
+    }
+
+    fn open_files_name_prompt(&mut self, kind: FilesNameKind, initial: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.prompt.is_some() {
+            return;
+        }
+        let placeholder = match &kind {
+            FilesNameKind::NewFile { .. } => "File name",
+            FilesNameKind::NewFolder { .. } => "Folder name",
+            FilesNameKind::Rename { .. } => "New name",
+        };
+        let input = cx.new(|cx| {
+            let mut state = InputState::new(window, cx).placeholder(placeholder);
+            state.set_editor_style(search_input_style());
+            if !initial.is_empty() {
+                state.set_value(initial.to_owned(), window, cx);
+            }
+            state
+        });
+        cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                this.submit_files_name_prompt(window, cx);
+            }
+        })
+        .detach();
+        input.update(cx, |state, cx| {
+            state.focus(window, cx);
+            if !initial.is_empty() {
+                state.select_all(window, cx);
+            }
+        });
+        self.prompt = Some(Prompt::FilesName(FilesNamePrompt { kind, input, error: None }));
+        self.files_menu = None;
+        self.tab_menu_open = false;
+        self.selector_open = false;
+        cx.notify();
+    }
+
+    fn submit_files_name_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Prompt::FilesName(prompt)) = self.prompt.as_ref() else { return };
+        let kind = prompt.kind.clone();
+        let value = prompt.input.read(cx).value().to_string();
+        let name = match files::validate_name(&value) {
+            Ok(name) => name,
+            Err(error) => {
+                if let Some(Prompt::FilesName(prompt)) = self.prompt.as_mut() {
+                    prompt.error = Some(error.into());
+                }
+                cx.notify();
+                return;
+            }
+        };
+        let Some(root) = self.files.root.clone() else {
+            self.prompt = None;
+            self.notice = Some("No project folder in this space.".into());
+            cx.notify();
+            return;
+        };
+        self.prompt = None;
+        let generation = self.files.generation;
+        let root_path = PathBuf::from(root);
+        let task = cx.background_executor().spawn(async move {
+            match kind {
+                FilesNameKind::NewFile { dir } => files::create_file(&root_path, &dir, &name).map(FilesOpDone::NewFile),
+                FilesNameKind::NewFolder { dir } => files::create_folder(&root_path, &dir, &name).map(FilesOpDone::NewFolder),
+                FilesNameKind::Rename { rel } => {
+                    let old_rel = rel.clone();
+                    files::rename_entry(&root_path, &rel, &name).map(|new_rel| FilesOpDone::Renamed { old_rel, new_rel })
+                }
+            }
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.files.generation != generation {
+                    return;
+                }
+                match result {
+                    Ok(FilesOpDone::NewFile(rel)) => {
+                        this.expand_ancestors(&rel_parent(&rel));
+                        this.reload_files_tree(window, cx);
+                        this.load_git_status(window, cx);
+                        this.request_open_file(rel, None, window, cx);
+                    }
+                    Ok(FilesOpDone::NewFolder(rel)) => {
+                        this.expand_ancestors(&rel);
+                        this.reload_files_tree(window, cx);
+                        this.load_git_status(window, cx);
+                    }
+                    Ok(FilesOpDone::Renamed { old_rel, new_rel }) => {
+                        this.remap_paths_after_move(&old_rel, &new_rel);
+                        this.reload_files_tree(window, cx);
+                        this.load_git_status(window, cx);
+                    }
+                    Err(error) => this.notice = Some(format!("Couldn't complete file operation: {error}").into()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn confirm_delete_file(&mut self, rel: String, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.prompt = None;
+        let Some(root) = self.files.root.clone() else { return };
+        let generation = self.files.generation;
+        let root_path = PathBuf::from(root);
+        let rel_for_update = rel.clone();
+        let name_for_update = name.clone();
+        let task = cx.background_executor().spawn(async move { files::delete_entry(&root_path, &rel) });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.files.generation != generation {
+                    return;
+                }
+                match result {
+                    Ok(()) => {
+                        this.close_open_file_if_under(&rel_for_update, window, cx);
+                        let removed: Vec<String> = this
+                            .files
+                            .expanded
+                            .iter()
+                            .filter(|expanded| *expanded == &rel_for_update || expanded.starts_with(&format!("{rel_for_update}/")))
+                            .cloned()
+                            .collect();
+                        for expanded in removed {
+                            this.files.expanded.remove(&expanded);
+                        }
+                        this.reload_files_tree(window, cx);
+                        this.load_git_status(window, cx);
+                        this.notice = Some(format!("Deleted {name_for_update}").into());
+                    }
+                    Err(error) => this.notice = Some(format!("Couldn't delete {name_for_update}: {error}").into()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn close_open_file_if_under(&mut self, rel: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let matches = match self.files.open_file.as_ref() {
+            Some(OpenFileView::Ready(file)) => file.rel == rel || file.rel.starts_with(&format!("{rel}/")),
+            Some(OpenFileView::Loading { rel: open_rel, .. }) | Some(OpenFileView::Error { rel: open_rel, .. }) => {
+                open_rel == rel || open_rel.starts_with(&format!("{rel}/"))
+            }
+            None => false,
+        };
+        if matches {
+            self.close_open_file_now(window, cx);
+        }
+    }
+
+    fn expand_ancestors(&mut self, rel: &str) {
+        let mut current = rel.trim_matches('/').to_owned();
+        while !current.is_empty() {
+            self.files.expanded.insert(current.clone());
+            current = rel_parent(&current);
+        }
+    }
+
+    fn reload_files_tree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.files.root.clone() else { return };
+        self.files.generation = self.files.generation.wrapping_add(1);
+        let generation = self.files.generation;
+        self.files.nodes.clear();
+        self.files.rows.clear();
+        self.files.tree_list.reset(0);
+        self.files.nodes.insert(String::new(), TreeNode { loading: true, ..Default::default() });
+        let mut rels = vec![String::new()];
+        let mut extra: Vec<String> = self.files.expanded.iter().filter(|rel| !rel.is_empty()).cloned().collect();
+        extra.sort();
+        rels.extend(extra);
+        let task = cx.background_executor().spawn(async move {
+            rels.into_iter()
+                .map(|rel| {
+                    let result = files::list_dir(&root, &rel);
+                    (rel, result)
+                })
+                .collect::<Vec<_>>()
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let results = task.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.files.generation != generation {
+                    return;
+                }
+                for (rel, result) in results {
+                    let node = this.files.nodes.entry(rel).or_default();
+                    node.loading = false;
+                    match result {
+                        Ok(entries) => {
+                            node.loaded = true;
+                            node.error = None;
+                            node.entries = entries;
+                        }
+                        Err(error) => node.error = Some(error),
+                    }
+                }
+                this.rebuild_tree_rows();
+                this.sync_file_watches(window, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn remap_paths_after_move(&mut self, old_rel: &str, new_rel: &str) {
+        let expanded: Vec<String> = self
+            .files
+            .expanded
+            .iter()
+            .filter_map(|rel| replace_rel_prefix(rel, old_rel, new_rel))
+            .collect();
+        self.files.expanded.retain(|rel| replace_rel_prefix(rel, old_rel, new_rel).is_none());
+        self.files.expanded.extend(expanded);
+        if let Some(clip) = self.files_clipboard.as_mut()
+            && let Some(updated) = replace_rel_prefix(&clip.rel, old_rel, new_rel)
+        {
+            clip.rel = updated;
+        }
+        let root = self.files.root.as_ref().map(PathBuf::from);
+        if let Some(OpenFileView::Ready(file)) = self.files.open_file.as_mut()
+            && let Some(updated) = replace_rel_prefix(&file.rel, old_rel, new_rel)
+        {
+            file.rel = updated;
+            if let Some(name) = file.rel.rsplit('/').next() {
+                file.name = name.to_owned();
+            }
+            if let Some(root) = root
+                && let Some(path) = files::safe_join(&root, &file.rel)
+            {
+                file.path = path;
+            }
+        }
+        if let Some(view) = self.files.open_file.as_mut() {
+            let updated = match view {
+                OpenFileView::Loading { rel, name } | OpenFileView::Error { rel, name, .. } => replace_rel_prefix(rel, old_rel, new_rel).map(|updated| (updated, name)),
+                OpenFileView::Ready(_) => None,
+            };
+            if let Some((updated, name)) = updated {
+                if let Some(new_name) = updated.rsplit('/').next() {
+                    *name = new_name.to_owned();
+                }
+                match view {
+                    OpenFileView::Loading { rel, .. } => *rel = updated,
+                    OpenFileView::Error { rel, .. } => *rel = updated,
+                    OpenFileView::Ready(_) => {}
+                }
+            }
+        }
+    }
+
+    fn open_rel_or_absolute_now(&mut self, rel: String, line: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        if std::path::Path::new(&rel).is_absolute() {
+            self.open_absolute_file_now(PathBuf::from(rel), line, window, cx);
+        } else {
+            self.open_file_now(rel, line, window, cx);
+        }
+    }
+
+    fn open_absolute_file_now(&mut self, path: PathBuf, line: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss_editor_bar(cx);
+        let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| "untitled".to_owned());
+        let rel = path.to_string_lossy().replace('\\', "/");
+        self.files.open_file = Some(OpenFileView::Loading { rel, name: name.clone() });
+        let generation = self.files.generation;
+        let task = cx.background_executor().spawn(async move { files::read_path(&path) });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.files.generation != generation {
+                    return;
+                }
+                match result {
+                    Ok(loaded) => this.install_open_file(loaded, name, line, window, cx),
+                    Err(message) => {
+                        let rel = this
+                            .files
+                            .open_file
+                            .as_ref()
+                            .and_then(|view| match view {
+                                OpenFileView::Loading { rel, .. } => Some(rel.clone()),
+                                _ => None,
+                            })
+                            .unwrap_or_default();
+                        this.files.open_file = Some(OpenFileView::Error { rel, name, message });
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+        self.sync_file_watches(window, cx);
+        cx.notify();
+    }
+
+    fn create_scratch_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.files_menu = None;
+        let task = cx.background_executor().spawn(async move { files::create_scratch_file() });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                match result {
+                    Ok(path) => this.open_absolute_file_now(path, None, window, cx),
+                    Err(error) => this.notice = Some(format!("Couldn't create scratch file: {error}").into()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn open_in_terminal(&mut self, directory: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(address) = self.active_terminal()
+            && let Some(view) = self.view_for(&address)
+        {
+            self.focus_active_terminal(window, cx);
+            view.update(cx, |view, cx| view.change_directory(&directory, window, cx));
+            cx.notify();
+            return;
+        }
+        self.spawn_terminal(Some(directory.to_string_lossy().into_owned()), window, cx);
     }
 
     fn dismiss_editor_bar(&mut self, cx: &mut Context<Self>) {
@@ -3046,12 +3739,38 @@ impl Shell {
                     ),
             );
         } else if self.files.rows.is_empty() && root_node.is_some_and(|node| node.loaded) {
-            panel = panel.child(inspector_message("No files in this folder.", None, observed::FILES_TREE_MUTED));
+            panel = panel.child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            let name = this.files_project_name();
+                            this.open_files_menu(event.position.x, event.position.y, String::new(), name, true, cx);
+                        }),
+                    )
+                    .child(inspector_message("No files in this folder.", None, observed::FILES_TREE_MUTED)),
+            );
         } else {
             panel = panel.child(
-                list(self.files.tree_list.clone(), cx.processor(|this, index, _, cx| this.tree_row_element(index, cx)))
+                div()
+                    .flex()
                     .flex_1()
-                    .min_h_0(),
+                    .min_h_0()
+                    .min_w_0()
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            let name = this.files_project_name();
+                            this.open_files_menu(event.position.x, event.position.y, String::new(), name, true, cx);
+                        }),
+                    )
+                    .child(list(self.files.tree_list.clone(), cx.processor(|this, index, _, cx| this.tree_row_element(index, cx))).flex_1().min_h_0()),
             );
         }
         panel
@@ -3121,6 +3840,9 @@ impl Shell {
             None => false,
         };
         let selector = format!("file-row-{rel}");
+        let menu_rel = rel.clone();
+        let menu_name = name.clone();
+        let cut = self.files_clipboard.as_ref().is_some_and(|clip| clip.mode == FilesClipMode::Cut && clip.rel == rel);
         div()
             .id(SharedString::from(format!("tree-row-{rel}")))
             .debug_selector(move || selector.clone())
@@ -3133,8 +3855,16 @@ impl Shell {
             .pr(px(8.0))
             .cursor_pointer()
             .when(active, |row| row.bg(color(observed::FILES_NAV_ACTIVE)))
+            .when(cut, |row| row.opacity(0.55))
             .hover(|style| style.bg(color(observed::FILES_ROW_HOVER)))
             .on_click(cx.listener(move |this, _, window, cx| this.activate_tree_row(index, window, cx)))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.open_files_menu(event.position.x, event.position.y, menu_rel.clone(), menu_name.clone(), is_dir, cx);
+                }),
+            )
             .child(div().size(px(14.0)).flex_none().flex().items_center().justify_center().child(chevron))
             .child(div().ml(px(2.0)).size(px(14.0)).flex_none().flex().items_center().justify_center().opacity(dim).child(icon))
             .child(
@@ -5431,6 +6161,146 @@ impl Shell {
                         .into_any_element(),
                 )
             }
+            Prompt::FilesName(files_prompt) => {
+                let input = files_prompt.input.clone();
+                let error = files_prompt.error.clone();
+                let kind = files_prompt.kind.clone();
+                let (title, description, confirm_label) = match &kind {
+                    FilesNameKind::NewFile { dir } => (
+                        "New file",
+                        if dir.is_empty() { "Create an empty file in the project root.".to_owned() } else { format!("Create an empty file in {dir}.") },
+                        "Create",
+                    ),
+                    FilesNameKind::NewFolder { dir } => (
+                        "New folder",
+                        if dir.is_empty() { "Create a folder in the project root.".to_owned() } else { format!("Create a folder in {dir}.") },
+                        "Create",
+                    ),
+                    FilesNameKind::Rename { .. } => ("Rename", "Enter the new name for this item.".to_owned(), "Rename"),
+                };
+                Some(
+                    div()
+                        .id("files-name-overlay")
+                        .absolute()
+                        .size_full()
+                        .top_0()
+                        .left_0()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .pt(px(120.0))
+                        .bg(scrim())
+                        .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.close_prompt(window, cx)))
+                        .child(
+                            div()
+                                .id("files-name-prompt")
+                                .debug_selector(|| "files-name-prompt".to_owned())
+                                .w(px(420.0))
+                                .flex()
+                                .flex_col()
+                                .gap_2()
+                                .p_4()
+                                .rounded(px(8.0))
+                                .border_1()
+                                .border_color(color(observed::BORDER))
+                                .bg(color(observed::SURFACE_STATUS))
+                                .shadow_lg()
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                                .child(div().text_size(px(12.0)).text_color(color(observed::TEXT_MUTED)).child(description))
+                                .child(
+                                    div()
+                                        .id("files-name-input")
+                                        .debug_selector(|| "files-name-input".to_owned())
+                                        .flex()
+                                        .items_center()
+                                        .px_2()
+                                        .py_1()
+                                        .rounded(px(declared::RADIUS_CONTROL))
+                                        .border_1()
+                                        .border_color(color(if error.is_some() { observed::FILES_ERROR } else { observed::BORDER }))
+                                        .bg(color(observed::SURFACE_TERMINAL))
+                                        .child(Input::new(&input)),
+                                )
+                                .children(error.map(|error| div().text_color(color(declared::STATUS_ERROR)).child(error)))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_end()
+                                        .gap_2()
+                                        .child(button("files-name-cancel", "Cancel", true, cx.listener(|this, _, window, cx| this.close_prompt(window, cx))))
+                                        .child(button(
+                                            "files-name-confirm",
+                                            confirm_label,
+                                            true,
+                                            cx.listener(|this, _, window, cx| this.submit_files_name_prompt(window, cx)),
+                                        )),
+                                ),
+                        )
+                        .into_any_element(),
+                )
+            }
+            Prompt::DeleteFile { rel, name, is_dir } => {
+                let rel = rel.clone();
+                let name = name.clone();
+                let is_dir = *is_dir;
+                Some(
+                    div()
+                        .id("delete-overlay")
+                        .absolute()
+                        .size_full()
+                        .top_0()
+                        .left_0()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .pt(px(120.0))
+                        .bg(scrim())
+                        .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.close_prompt(window, cx)))
+                        .child(
+                            div()
+                                .id("delete-prompt")
+                                .debug_selector(|| "delete-prompt".to_owned())
+                                .w(px(420.0))
+                                .flex()
+                                .flex_col()
+                                .gap_3()
+                                .p_4()
+                                .rounded(px(8.0))
+                                .border_1()
+                                .border_color(color(observed::BORDER))
+                                .bg(color(observed::SURFACE_STATUS))
+                                .shadow_lg()
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .child(div().font_weight(FontWeight::SEMIBOLD).child(if is_dir { "Delete folder?" } else { "Delete file?" }))
+                                .child(
+                                    div()
+                                        .text_color(color(observed::TEXT_SECONDARY))
+                                        .child(if is_dir {
+                                            format!("Delete {name} and everything inside it? This can't be undone.")
+                                        } else {
+                                            format!("Delete {name}? This can't be undone.")
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_end()
+                                        .gap_2()
+                                        .child(button("delete-cancel", "Cancel", true, cx.listener(|this, _, window, cx| this.close_prompt(window, cx))))
+                                        .child(button(
+                                            "delete-confirm",
+                                            "Delete",
+                                            true,
+                                            cx.listener(move |this, _, window, cx| this.confirm_delete_file(rel.clone(), name.clone(), window, cx)),
+                                        )),
+                                ),
+                        )
+                        .into_any_element(),
+                )
+            }
             Prompt::DiscardFile { name, action } => {
                 let name = name.clone();
                 let action = action.clone();
@@ -5838,6 +6708,7 @@ impl Render for Shell {
         let sidebar_handle = if self.sidebar_collapsed { None } else { Some(self.resize_handle(SidebarEdge::Left, cx)) };
         let main = self.main_area(window, cx);
         let status = self.status_bar(cx);
+        let files_menu = self.files_menu_overlay(window, cx);
         let palette = self.palette_overlay(cx);
         let prompt = self.prompt_overlay(cx);
         div()
@@ -5874,6 +6745,7 @@ impl Render for Shell {
                     .child(main),
             )
             .child(status)
+            .children(files_menu)
             .children(palette)
             .children(prompt)
             .child(crate::bench::frame_end())
@@ -5931,8 +6803,8 @@ fn parse_machines(value: &Value) -> Vec<MachineInfo> {
 #[cfg(test)]
 mod tests {
     use super::{
-        AgentIconKind, Command, EditorBarMode, InspectorMode, OpenFileView, ProjectInfo, Prompt, Shell, SidebarRow, SearchStatus,
-        WORKSPACE_DOC, agent_icon_kind, clamp_inspector_width, clamp_sidebar_width, relative_activity, space_title,
+        AgentIconKind, Command, EditorBarMode, FilesClipMode, InspectorMode, OpenFileView, ProjectInfo, Prompt, Shell, SidebarRow,
+        SearchStatus, WORKSPACE_DOC, agent_icon_kind, clamp_inspector_width, clamp_sidebar_width, relative_activity, space_title,
         tab_overflow_window,
     };
     use crate::files::{GitChange, RepoStatus};
@@ -6415,6 +7287,30 @@ mod tests {
         cx.simulate_click(bounds.center(), Modifiers::default());
     }
 
+    fn right_click(cx: &mut VisualTestContext, debug: &'static str) {
+        draw(cx);
+        let bounds = cx.debug_bounds(debug).unwrap_or_else(|| panic!("missing bounds for {debug}"));
+        cx.simulate_mouse_move(bounds.center(), None::<MouseButton>, Modifiers::default());
+        cx.simulate_mouse_down(bounds.center(), MouseButton::Right, Modifiers::default());
+        cx.simulate_mouse_up(bounds.center(), MouseButton::Right, Modifiers::default());
+    }
+
+    fn submit_name_prompt(cx: &mut VisualTestContext, shell: &Entity<Shell>, value: &str) {
+        draw(cx);
+        assert!(cx.debug_bounds("files-name-prompt").is_some(), "name prompt is shown");
+        cx.update(|window, app| {
+            shell.update(app, |shell, cx| {
+                if let Some(Prompt::FilesName(prompt)) = shell.prompt.as_ref() {
+                    prompt.input.update(cx, |state, cx| state.set_value(value, window, cx));
+                }
+                shell.submit_files_name_prompt(window, cx);
+            });
+        });
+        cx.run_until_parked();
+        draw(cx);
+        cx.run_until_parked();
+    }
+
     #[gpui::test]
     fn files_tree_loads_lazily_and_expands_folders(cx: &mut TestAppContext) {
         let (shell, cx, dir) = files_shell(cx, "tree");
@@ -6540,6 +7436,120 @@ mod tests {
             assert!(message.contains("Invalid regular expression"));
         });
         assert!(cx.debug_bounds("search-retry").is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    fn files_context_menu_creates_renames_copies_and_deletes(cx: &mut TestAppContext) {
+        let (shell, cx, dir) = files_shell(cx, "context-menu");
+        right_click(cx, "file-row-src");
+        draw(cx);
+        shell.read_with(cx, |shell, _| {
+            let menu = shell.files_menu.as_ref().expect("right-click opens the context menu");
+            assert_eq!(menu.rel, "src");
+            assert!(menu.is_dir);
+        });
+        for item in [
+            "files-menu-new-file",
+            "files-menu-new-folder",
+            "files-menu-new-scratch",
+            "files-menu-paste",
+            "files-menu-rename",
+            "files-menu-delete",
+            "files-menu-cut",
+            "files-menu-copy",
+            "files-menu-copy-path",
+            "files-menu-reveal",
+            "files-menu-open-terminal",
+        ] {
+            assert!(cx.debug_bounds(item).is_some(), "{item} is shown for a folder");
+        }
+        click(cx, "files-menu-new-file");
+        submit_name_prompt(cx, &shell, "new.txt");
+        assert!(dir.join("src/new.txt").is_file(), "new file is created inside the folder");
+        shell.read_with(cx, |shell, _| {
+            assert!(shell.files.expanded.contains("src"));
+            let Some(OpenFileView::Ready(file)) = &shell.files.open_file else { panic!("new file opens in the editor") };
+            assert_eq!(file.rel, "src/new.txt");
+        });
+
+        right_click(cx, "file-row-src/new.txt");
+        click(cx, "files-menu-rename");
+        submit_name_prompt(cx, &shell, "renamed.txt");
+        assert!(!dir.join("src/new.txt").exists());
+        assert!(dir.join("src/renamed.txt").is_file());
+        shell.read_with(cx, |shell, _| {
+            let Some(OpenFileView::Ready(file)) = &shell.files.open_file else { panic!("renamed file stays open") };
+            assert_eq!(file.rel, "src/renamed.txt");
+            assert_eq!(file.path, dir.join("src/renamed.txt"));
+        });
+
+        right_click(cx, "file-row-src");
+        click(cx, "files-menu-new-folder");
+        submit_name_prompt(cx, &shell, "nested");
+        assert!(dir.join("src/nested").is_dir());
+
+        right_click(cx, "file-row-src/renamed.txt");
+        click(cx, "files-menu-copy");
+        shell.read_with(cx, |shell, _| {
+            let clip = shell.files_clipboard.as_ref().expect("copy fills the file clipboard");
+            assert_eq!(clip.rel, "src/renamed.txt");
+            assert_eq!(clip.mode, FilesClipMode::Copy);
+        });
+        right_click(cx, "file-row-src");
+        click(cx, "files-menu-paste");
+        cx.run_until_parked();
+        draw(cx);
+        cx.run_until_parked();
+        assert!(dir.join("src/renamed copy.txt").is_file(), "paste creates a unique copy name");
+
+        right_click(cx, "file-row-src/renamed copy.txt");
+        click(cx, "files-menu-cut");
+        cx.update(|_, app| {
+            shell.update(app, |shell, cx| {
+                shell.open_files_menu(px(20.0), px(20.0), String::new(), "repo".into(), true, cx);
+            });
+        });
+        click(cx, "files-menu-paste");
+        cx.run_until_parked();
+        draw(cx);
+        cx.run_until_parked();
+        assert!(dir.join("renamed copy.txt").is_file(), "cut and paste moves the file");
+        assert!(!dir.join("src/renamed copy.txt").exists());
+        shell.read_with(cx, |shell, _| {
+            assert!(shell.files_clipboard.is_none(), "cut clears the clipboard after a successful paste");
+        });
+
+        right_click(cx, "file-row-renamed copy.txt");
+        click(cx, "files-menu-copy-path");
+        cx.update(|_, app| {
+            let clip = app.read_from_clipboard().and_then(|item| item.text()).expect("copy path writes text to the clipboard");
+            assert_eq!(clip, dir.join("renamed copy.txt").to_string_lossy());
+        });
+
+        right_click(cx, "file-row-renamed copy.txt");
+        click(cx, "files-menu-delete");
+        draw(cx);
+        assert!(cx.debug_bounds("delete-prompt").is_some());
+        click(cx, "delete-confirm");
+        cx.run_until_parked();
+        draw(cx);
+        cx.run_until_parked();
+        assert!(!dir.join("renamed copy.txt").exists(), "delete removes the file");
+
+        cx.update(|window, app| {
+            shell.update(app, |shell, cx| shell.run_command(Command::NewScratchFile, window, cx));
+        });
+        cx.run_until_parked();
+        draw(cx);
+        cx.run_until_parked();
+        let scratch_path = shell.read_with(cx, |shell, _| {
+            let Some(OpenFileView::Ready(file)) = &shell.files.open_file else { panic!("scratch file opens in the editor") };
+            assert!(file.path.starts_with(crate::app_home::dir().join("scratch")), "scratch lives in Sasori's home: {:?}", file.path);
+            file.path.clone()
+        });
+        let _ = std::fs::remove_file(&scratch_path);
+        cx.update(|window, app| shell.update(app, |shell, cx| shell.close_open_file_now(window, cx)));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

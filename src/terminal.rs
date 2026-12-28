@@ -40,6 +40,11 @@ fn drop_unavailable(body: &str) -> TerminalEvent {
     TerminalEvent::Notice { title: "File drop unavailable".into(), body: body.into() }
 }
 
+fn cd_command(path: &str, address: &str, local_windows: bool) -> Result<String, &'static str> {
+    let quoted = drag_paths::quote_paths(vec![path.to_owned()], address, local_windows)?;
+    Ok(format!("cd {}\r", quoted.trim_end()))
+}
+
 fn output_turn(
     first: Stream,
     rx: &async_channel::Receiver<Stream>,
@@ -890,6 +895,22 @@ impl TerminalView {
                 self.send(&bytes);
             }
             Err(body) => cx.emit(drop_unavailable(body)),
+        }
+    }
+
+    /// Focuses the terminal and types `cd <path>` followed by Enter.
+    pub fn change_directory(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let local_windows = cfg!(windows) && crate::wsl::active().is_none();
+        let path = path.to_string_lossy().into_owned();
+        match cd_command(&path, &self.address, local_windows) {
+            Ok(command) => {
+                self.focus.focus(window, cx);
+                self.send(command.as_bytes());
+            }
+            Err(body) => cx.emit(TerminalEvent::Notice {
+                title: "Cannot change terminal directory".into(),
+                body: body.to_owned(),
+            }),
         }
     }
 
@@ -3728,8 +3749,17 @@ impl Focusable for TerminalView {
 
 #[cfg(test)]
 mod tests {
-    use super::{ScrollTarget, pages_to_lines, scroll_target, scroll_state_changed};
+    use super::{ScrollTarget, cd_command, pages_to_lines, scroll_target, scroll_state_changed};
     use serde_json::{Value, json};
+
+    #[test]
+    fn cd_commands_quote_paths_for_the_terminal_shell() {
+        assert_eq!(cd_command("/tmp/work", "t1", false).unwrap(), "cd /tmp/work\r");
+        assert_eq!(cd_command("/tmp/my work", "t1", false).unwrap(), "cd '/tmp/my work'\r");
+        assert_eq!(cd_command("/remote/O'Brien", "remote/t1", true).unwrap(), "cd '/remote/O'\\''Brien'\r");
+        assert_eq!(cd_command("C:\\Project\\my app", "t1", true).unwrap(), "cd 'C:\\Project\\my app'\r");
+        assert!(cd_command("/tmp/a\nb", "t1", false).is_err());
+    }
 
     #[test]
     fn scroll_refreshes_only_when_leaving_or_reaching_end_or_alternate_screen() {
