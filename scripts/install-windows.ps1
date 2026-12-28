@@ -74,12 +74,16 @@ try {
 
 $menuDir = [Environment]::GetFolderPath("Programs")
 New-Item -ItemType Directory -Path $menuDir -Force | Out-Null
-$menu = Join-Path $menuDir "Sasori.lnk"
-$link = (New-Object -ComObject WScript.Shell).CreateShortcut($menu)
-$link.TargetPath = Join-Path $dir "Sasori.exe"
-$link.WorkingDirectory = $env:USERPROFILE
-$link.Description = "Sasori, a desktop front-end for herdr-core"
-$link.IconLocation = "$(Join-Path $dir 'Sasori.exe'),0"
-$link.Save()
-Update-ShellIcon $menu
+foreach ($shortcutDir in @($menuDir, [Environment]::GetFolderPath("Desktop"))) {
+    if ([string]::IsNullOrWhiteSpace($shortcutDir)) { continue }
+    New-Item -ItemType Directory -Path $shortcutDir -Force | Out-Null
+    $menu = Join-Path $shortcutDir "Sasori.lnk"
+    $link = (New-Object -ComObject WScript.Shell).CreateShortcut($menu)
+    $link.TargetPath = Join-Path $dir "Sasori.exe"
+    $link.WorkingDirectory = $env:USERPROFILE
+    $link.Description = "Sasori, a desktop front-end for herdr-core"
+    $link.IconLocation = "$(Join-Path $dir 'Sasori.exe'),0"
+    $link.Save()
+    Update-ShellIcon $menu
+}
 Write-Host "Installed Sasori at $dir. Quit and reopen Sasori to use the new build."
