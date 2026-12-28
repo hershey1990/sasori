@@ -164,19 +164,15 @@ impl PaneNode {
         }
     }
 
-    fn split_pane(&mut self, target: &str, axis: SplitAxis, new_pane: PaneNode, new_split_id: &str) -> bool {
+    fn split_pane(&mut self, target: &str, axis: SplitAxis, new_pane: PaneNode, new_split_id: &str, before: bool) -> bool {
         match self {
             Self::Pane { id, .. } => {
                 if id != target {
                     return false;
                 }
                 let old = self.clone();
-                *self = Self::Split {
-                    id: new_split_id.to_owned(),
-                    axis,
-                    children: vec![old, new_pane],
-                    weights: vec![0.5, 0.5],
-                };
+                let children = if before { vec![new_pane, old] } else { vec![old, new_pane] };
+                *self = Self::Split { id: new_split_id.to_owned(), axis, children, weights: vec![0.5, 0.5] };
                 true
             }
             Self::Split { axis: current_axis, children, weights, .. } => {
@@ -185,15 +181,21 @@ impl PaneNode {
                 if *current_axis == axis
                     && let Some(position) = children.iter().position(|child| child.pane_id() == Some(target))
                 {
-                    let weight = normalize_weights(weights, children.len())[position];
-                    children.insert(position + 1, new_pane);
-                    let mut next = normalize_weights(weights, children.len() - 1);
+                    let mut next = normalize_weights(weights, children.len());
+                    let weight = next[position];
                     next[position] = weight / 2.0;
-                    next.insert(position + 1, weight / 2.0);
+                    let insert_at = if before {
+                        next.insert(position, weight / 2.0);
+                        position
+                    } else {
+                        next.insert(position + 1, weight / 2.0);
+                        position + 1
+                    };
+                    children.insert(insert_at, new_pane);
                     *weights = next;
                     return true;
                 }
-                children.iter_mut().any(|child| child.split_pane(target, axis, new_pane.clone(), new_split_id))
+                children.iter_mut().any(|child| child.split_pane(target, axis, new_pane.clone(), new_split_id, before))
             }
         }
     }
@@ -713,11 +715,28 @@ impl Workspace {
     }
 
     pub fn split_pane(&mut self, space_id: &str, tab_id: &str, target_pane: &str, axis: SplitAxis, terminal: &str) -> Option<String> {
+        self.split_pane_with_placement(space_id, tab_id, target_pane, axis, terminal, false)
+    }
+
+    /// Splits `target_pane` inserting the new terminal before it (left or up).
+    pub fn split_pane_before(&mut self, space_id: &str, tab_id: &str, target_pane: &str, axis: SplitAxis, terminal: &str) -> Option<String> {
+        self.split_pane_with_placement(space_id, tab_id, target_pane, axis, terminal, true)
+    }
+
+    fn split_pane_with_placement(
+        &mut self,
+        space_id: &str,
+        tab_id: &str,
+        target_pane: &str,
+        axis: SplitAxis,
+        terminal: &str,
+        before: bool,
+    ) -> Option<String> {
         let pane_id = self.fresh_id("pn");
         let split_id = self.fresh_id("s");
         let space = self.space_mut(space_id)?;
         let tab = space.tabs.iter_mut().find(|tab| tab.id == tab_id)?;
-        if !tab.root.split_pane(target_pane, axis, PaneNode::pane(pane_id.clone(), terminal), &split_id) {
+        if !tab.root.split_pane(target_pane, axis, PaneNode::pane(pane_id.clone(), terminal), &split_id, before) {
             return None;
         }
         tab.focused = Some(pane_id.clone());
@@ -868,6 +887,41 @@ mod tests {
         ws.focus_pane(&space, &tab, &second);
         assert!(ws.focus_adjacent(false));
         assert_eq!(ws.active_tab().unwrap().1.focused_pane_id().as_deref(), Some(first.as_str()));
+    }
+
+    #[test]
+    fn split_before_inserts_left_or_up_and_keeps_even_weights() {
+        let (mut ws, space, tab) = sheet(1);
+        let first = ws.active_tab().unwrap().1.focused_pane_id().unwrap();
+        let left = ws.split_pane_before(&space, &tab, &first, SplitAxis::Row, "t2").unwrap();
+        let current = ws.active_tab().unwrap().1.clone();
+        assert_eq!(current.terminals(), ["t2", "t1"], "the new terminal is inserted before the target");
+        assert_eq!(current.focused_pane_id().as_deref(), Some(left.as_str()));
+        match &current.root {
+            PaneNode::Split { axis, weights, .. } => {
+                assert_eq!(*axis, SplitAxis::Row);
+                assert!((weights[0] - 0.5).abs() < 0.001 && (weights[1] - 0.5).abs() < 0.001);
+            }
+            other => panic!("expected a split, got {other:?}"),
+        }
+        let third = ws.split_pane_before(&space, &tab, &left, SplitAxis::Row, "t3").unwrap();
+        let current = ws.active_tab().unwrap().1.clone();
+        assert_eq!(current.terminals(), ["t3", "t2", "t1"], "same-axis split inserts a sibling before the target");
+        assert_eq!(current.pane_ids()[0], third);
+        assert_eq!(current.focused_pane_id().as_deref(), Some(third.as_str()));
+        if let PaneNode::Split { weights, .. } = &current.root {
+            assert_eq!(weights.len(), 3);
+            assert!((weights.iter().sum::<f32>() - 1.0).abs() < 0.001);
+            assert!((weights[0] - weights[1]).abs() < 0.001, "the new pane and the target share its weight");
+            assert!((weights[2] - 0.5).abs() < 0.001);
+        } else {
+            panic!("expected the root row split");
+        }
+        let up = ws.split_pane_before(&space, &tab, &first, SplitAxis::Column, "t4").unwrap();
+        let current = ws.active_tab().unwrap().1.clone();
+        assert_eq!(current.pane_count(), 4);
+        assert_eq!(current.terminals(), ["t3", "t2", "t4", "t1"], "the column split goes above its target");
+        assert_eq!(current.focused_pane_id().as_deref(), Some(up.as_str()));
     }
 
     #[test]

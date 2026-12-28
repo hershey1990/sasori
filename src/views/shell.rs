@@ -405,6 +405,8 @@ enum Command {
     NewTerminal,
     SplitRight,
     SplitDown,
+    SplitLeft,
+    SplitUp,
     ClosePane,
     CloseTab,
     ToggleZoom,
@@ -424,6 +426,8 @@ impl Command {
         Command::NewTerminal,
         Command::SplitRight,
         Command::SplitDown,
+        Command::SplitLeft,
+        Command::SplitUp,
         Command::ClosePane,
         Command::CloseTab,
         Command::ToggleZoom,
@@ -440,9 +444,11 @@ impl Command {
 
     fn label(self) -> &'static str {
         match self {
-            Self::NewTerminal => "New terminal",
-            Self::SplitRight => "Split pane right",
-            Self::SplitDown => "Split pane down",
+            Self::NewTerminal => "New terminal tab",
+            Self::SplitRight => "Split terminal right (same tab)",
+            Self::SplitDown => "Split terminal down (same tab)",
+            Self::SplitLeft => "Split terminal left (same tab)",
+            Self::SplitUp => "Split terminal up (same tab)",
             Self::ClosePane => "Close focused pane",
             Self::CloseTab => "Close current tab",
             Self::ToggleZoom => "Toggle pane zoom",
@@ -463,6 +469,8 @@ impl Command {
             Self::NewTerminal => "Ctrl+Shift+T",
             Self::SplitRight => "Ctrl+Shift+E",
             Self::SplitDown => "Ctrl+Shift+D",
+            Self::SplitLeft => "",
+            Self::SplitUp => "",
             Self::ClosePane => "Ctrl+Shift+W",
             Self::CloseTab => "",
             Self::ToggleZoom => "Ctrl+Shift+Z",
@@ -472,9 +480,31 @@ impl Command {
             Self::PrevTab => "Ctrl+Shift+Tab",
             Self::AddProject => "",
             Self::ToggleFiles => "Ctrl+Shift+B",
-            Self::SearchFiles => "Ctrl+Shift+F",
+            Self::SearchFiles => "Ctrl+Alt+F",
             Self::SaveFile => "Ctrl+S",
             Self::Refresh => "",
+        }
+    }
+
+    fn keywords(self) -> &'static str {
+        match self {
+            Self::NewTerminal => "new terminal tab create shell",
+            Self::SplitRight => "split right split terminal pane tab vertical right side",
+            Self::SplitDown => "split down split terminal pane tab horizontal down below",
+            Self::SplitLeft => "split left split terminal pane tab vertical left side",
+            Self::SplitUp => "split up split terminal pane tab horizontal up above",
+            Self::ClosePane => "close kill remove terminal pane",
+            Self::CloseTab => "close kill remove tab terminals",
+            Self::ToggleZoom => "zoom maximize focus terminal pane",
+            Self::FocusNextPane => "focus next terminal pane split",
+            Self::FocusPrevPane => "focus previous terminal pane split",
+            Self::NextTab => "next tab terminal",
+            Self::PrevTab => "previous tab terminal",
+            Self::AddProject => "add project folder workspace",
+            Self::ToggleFiles => "toggle hide show files sidebar",
+            Self::SearchFiles => "search find in files",
+            Self::SaveFile => "save write file editor",
+            Self::Refresh => "refresh reload workspace",
         }
     }
 }
@@ -941,7 +971,7 @@ impl Shell {
         cx.notify();
     }
 
-    fn split_active(&mut self, axis: SplitAxis, window: &mut Window, cx: &mut Context<Self>) {
+    fn split_active(&mut self, axis: SplitAxis, before: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(core) = self.core.clone().filter(|_| self.can_create()) else { return };
         let Some((space, tab)) = self.workspace.active_tab().map(|(space, tab)| (space.clone(), tab.clone())) else { return };
         let Some(target_pane) = tab.focused_pane_id() else { return };
@@ -964,7 +994,12 @@ impl Shell {
                             if this.workspace.tab_for_terminal(&address).is_some() {
                                 this.workspace.forget_terminal(&address);
                             }
-                            if this.workspace.split_pane(&space_id, &tab_id, &target_pane, axis, &address).is_none() {
+                            let split = if before {
+                                this.workspace.split_pane_before(&space_id, &tab_id, &target_pane, axis, &address)
+                            } else {
+                                this.workspace.split_pane(&space_id, &tab_id, &target_pane, axis, &address)
+                            };
+                            if split.is_none() {
                                 this.workspace.add_terminal_tab(
                                     &Terminal {
                                         id: TerminalId::new(address.clone()),
@@ -1360,7 +1395,12 @@ impl Shell {
         Command::ALL
             .iter()
             .copied()
-            .filter(|command| query.is_empty() || command.label().to_lowercase().contains(&query) || command.shortcut().to_lowercase().contains(&query))
+            .filter(|command| {
+                query.is_empty()
+                    || command.label().to_lowercase().contains(&query)
+                    || command.shortcut().to_lowercase().contains(&query)
+                    || command.keywords().contains(&query)
+            })
             .collect()
     }
 
@@ -1491,8 +1531,10 @@ impl Shell {
     fn run_command(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
         match command {
             Command::NewTerminal => self.new_terminal(window, cx),
-            Command::SplitRight => self.split_active(SplitAxis::Row, window, cx),
-            Command::SplitDown => self.split_active(SplitAxis::Column, window, cx),
+            Command::SplitRight => self.split_active(SplitAxis::Row, false, window, cx),
+            Command::SplitDown => self.split_active(SplitAxis::Column, false, window, cx),
+            Command::SplitLeft => self.split_active(SplitAxis::Row, true, window, cx),
+            Command::SplitUp => self.split_active(SplitAxis::Column, true, window, cx),
             Command::ClosePane => self.request_close_pane(window, cx),
             Command::CloseTab => self.request_close_tab(window, cx),
             Command::ToggleZoom => self.toggle_zoom(window, cx),
@@ -1514,8 +1556,10 @@ impl Shell {
             "terminal.new" => self.new_terminal(window, cx),
             "palette.open" => self.open_palette(window, cx),
             "pane.close" => self.request_close_pane(window, cx),
-            "pane.split_right" => self.split_active(SplitAxis::Row, window, cx),
-            "pane.split_down" => self.split_active(SplitAxis::Column, window, cx),
+            "pane.split_right" => self.split_active(SplitAxis::Row, false, window, cx),
+            "pane.split_down" => self.split_active(SplitAxis::Column, false, window, cx),
+            "pane.split_left" => self.split_active(SplitAxis::Row, true, window, cx),
+            "pane.split_up" => self.split_active(SplitAxis::Column, true, window, cx),
             "pane.zoom" => self.toggle_zoom(window, cx),
             "pane.focus_next" => self.focus_adjacent(true, window, cx),
             "pane.focus_prev" => self.focus_adjacent(false, window, cx),
@@ -4633,7 +4677,7 @@ impl Shell {
                         control(format!("pane-split-right-{pane_id}"), icons::PANE_SPLIT, 12.0).on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
                             this.focus_pane(&space_r, &tab_r, &pane_r, window, cx);
-                            this.split_active(SplitAxis::Row, window, cx);
+                            this.split_active(SplitAxis::Row, false, window, cx);
                         })),
                     )
                     .child(
@@ -5672,6 +5716,14 @@ mod tests {
                 assert_eq!(shell.palette_commands(), vec![Command::ToggleZoom]);
                 shell.palette.as_mut().expect("palette open").query = "add project".into();
                 assert_eq!(shell.palette_commands(), vec![Command::AddProject]);
+                shell.palette.as_mut().expect("palette open").query = "split terminal".into();
+                assert_eq!(
+                    shell.palette_commands(),
+                    vec![Command::SplitRight, Command::SplitDown, Command::SplitLeft, Command::SplitUp],
+                    "all directions split inside the current tab"
+                );
+                shell.palette.as_mut().expect("palette open").query = "split up".into();
+                assert_eq!(shell.palette_commands(), vec![Command::SplitUp]);
                 shell.close_palette(window, cx);
             });
         });
