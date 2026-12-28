@@ -30,6 +30,8 @@ pub struct TreeEntry {
     pub path: PathBuf,
     pub is_dir: bool,
     pub is_link: bool,
+    /// Matched by `.gitignore` or `.git/info/exclude`; shown dimmed.
+    pub ignored: bool,
 }
 
 /// Normalizes a workspace-relative path to forward slashes. Returns `None` for
@@ -120,7 +122,7 @@ fn build_ignore(root: &Path, dir: &Path) -> Gitignore {
     builder.build().unwrap_or_else(|_| Gitignore::empty())
 }
 
-/// Lists one directory lazily, hiding `.git` and entries ignored by `.gitignore`.
+/// Lists one directory lazily, hiding `.git` and flagging entries ignored by `.gitignore`.
 pub fn list_dir(root: &str, rel: &str) -> Result<Vec<TreeEntry>, String> {
     let root_path = Path::new(root);
     let Some(rel) = clean_rel(rel) else {
@@ -142,10 +144,8 @@ pub fn list_dir(root: &str, rel: &str) -> Result<Vec<TreeEntry>, String> {
         let is_link = is_link_metadata(&meta);
         let is_dir = meta.is_dir() || (is_link && fs::metadata(&path).is_ok_and(|target| target.is_dir()));
         let child_rel = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
-        if ignore.matched_path_or_any_parents(&path, is_dir).is_ignore() {
-            continue;
-        }
-        entries.push(TreeEntry { name, rel: child_rel, path, is_dir, is_link });
+        let ignored = ignore.matched_path_or_any_parents(&path, is_dir).is_ignore();
+        entries.push(TreeEntry { name, rel: child_rel, path, is_dir, is_link, ignored });
     }
     entries.sort_by(|a, b| {
         b.is_dir
@@ -634,7 +634,7 @@ mod tests {
     }
 
     #[test]
-    fn list_dir_hides_ignored_entries_and_sorts_folders_first() {
+    fn list_dir_marks_ignored_entries_and_sorts_folders_first() {
         let dir = temp_dir("tree");
         fs::write(dir.join(".gitignore"), "ignored.txt\nsecret/\n").unwrap();
         fs::create_dir_all(dir.join("src")).unwrap();
@@ -645,11 +645,18 @@ mod tests {
         fs::create_dir_all(dir.join(".git")).unwrap();
         let entries = list_dir(dir.to_str().unwrap(), "").unwrap();
         let names: Vec<&str> = entries.iter().map(|entry| entry.name.as_str()).collect();
-        assert_eq!(names, vec!["src", ".gitignore", "README.md"]);
-        assert!(entries[0].is_dir);
-        assert!(!entries[1].is_dir);
+        assert_eq!(names, vec!["secret", "src", ".gitignore", "ignored.txt", "README.md"]);
+        let ignored: Vec<(bool, bool)> = entries.iter().map(|entry| (entry.is_dir, entry.ignored)).collect();
+        assert_eq!(
+            ignored,
+            vec![(true, true), (true, false), (false, false), (false, true), (false, false)],
+            "ignored folders and files stay visible but are flagged"
+        );
         let nested = list_dir(dir.to_str().unwrap(), "src").unwrap();
         assert!(nested.is_empty());
+        let secret = list_dir(dir.to_str().unwrap(), "secret").unwrap();
+        assert_eq!(secret.len(), 1);
+        assert!(secret[0].ignored, "children of an ignored folder are ignored too");
         let _ = fs::remove_dir_all(&dir);
     }
 

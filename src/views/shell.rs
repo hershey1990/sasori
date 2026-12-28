@@ -135,6 +135,7 @@ struct TreeRow {
     rel: String,
     kind: TreeRowKind,
     status: Option<char>,
+    ignored: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -2528,7 +2529,7 @@ impl Shell {
 
     fn tree_row_element(&mut self, index: usize, cx: &mut Context<Self>) -> AnyElement {
         let Some(row) = self.files.rows.get(index).cloned() else { return div().into_any_element() };
-        let TreeRow { depth, name, rel, kind, status } = row;
+        let TreeRow { depth, name, rel, kind, status, ignored } = row;
         let indent = 12.0 + depth as f32 * 12.0;
         if let TreeRowKind::Message { text, retry, error } = kind {
             let mut message = div()
@@ -2564,22 +2565,25 @@ impl Shell {
         let is_dir = matches!(kind, TreeRowKind::Dir { .. });
         let expanded = matches!(kind, TreeRowKind::Dir { expanded: true, .. });
         let linked = matches!(kind, TreeRowKind::Dir { linked: true, .. });
+        let dim = if ignored { 0.55 } else { 1.0 };
+        let chevron_color = if ignored { observed::FILES_TREE_IGNORED } else { observed::FILES_TREE_CHEVRON };
         let chevron: AnyElement = if is_dir {
             if expanded {
-                icons::icon(icons::CHEVRON_DOWN, 8.0, 5.0, color(observed::FILES_TREE_CHEVRON)).into_any_element()
+                icons::icon(icons::CHEVRON_DOWN, 8.0, 5.0, color(chevron_color)).into_any_element()
             } else {
-                icons::icon(icons::CHEVRON_RIGHT, 5.0, 8.0, color(observed::FILES_TREE_CHEVRON)).into_any_element()
+                icons::icon(icons::CHEVRON_RIGHT, 5.0, 8.0, color(chevron_color)).into_any_element()
             }
         } else {
             div().into_any_element()
         };
         let icon: AnyElement = if is_dir {
-            icons::icon(icons::FOLDER, 14.0, 14.0, color(observed::FILES_TREE_FOLDER)).into_any_element()
+            let folder_color = if ignored { observed::FILES_TREE_IGNORED } else { observed::FILES_TREE_FOLDER };
+            icons::icon(icons::FOLDER, 14.0, 14.0, color(folder_color)).into_any_element()
         } else {
             file_icon(&name)
         };
         let label = if is_dir && linked { format!("{name} ↗") } else { name.clone() };
-        let text_color = observed::FILES_TREE_TEXT;
+        let text_color = if ignored { observed::FILES_TREE_IGNORED } else { observed::FILES_TREE_TEXT };
         let marker = status.map(git_marker);
         let selector = format!("file-row-{rel}");
         div()
@@ -2596,7 +2600,7 @@ impl Shell {
             .hover(|style| style.bg(color(observed::FILES_ROW_HOVER)))
             .on_click(cx.listener(move |this, _, window, cx| this.activate_tree_row(index, window, cx)))
             .child(div().size(px(14.0)).flex_none().flex().items_center().justify_center().child(chevron))
-            .child(div().ml(px(2.0)).size(px(14.0)).flex_none().flex().items_center().justify_center().child(icon))
+            .child(div().ml(px(2.0)).size(px(14.0)).flex_none().flex().items_center().justify_center().opacity(dim).child(icon))
             .child(
                 div()
                     .ml(px(6.0))
@@ -5097,6 +5101,7 @@ fn collect_tree_rows(
                 rel: entry.rel.clone(),
                 kind: TreeRowKind::Dir { expanded: is_expanded, linked: entry.is_link },
                 status: None,
+                ignored: entry.ignored,
             });
             if is_expanded && !entry.is_link {
                 match child {
@@ -5106,6 +5111,7 @@ fn collect_tree_rows(
                         rel: entry.rel.clone(),
                         kind: TreeRowKind::Message { text: "Loading…".to_owned(), retry: None, error: false },
                         status: None,
+                        ignored: false,
                     }),
                     Some(_child) if error.is_some() => rows.push(TreeRow {
                         depth: depth + 1,
@@ -5117,6 +5123,7 @@ fn collect_tree_rows(
                             error: true,
                         },
                         status: None,
+                        ignored: false,
                     }),
                     Some(child) if child.loaded && child.entries.is_empty() => rows.push(TreeRow {
                         depth: depth + 1,
@@ -5124,6 +5131,7 @@ fn collect_tree_rows(
                         rel: entry.rel.clone(),
                         kind: TreeRowKind::Message { text: "Empty folder".to_owned(), retry: None, error: false },
                         status: None,
+                        ignored: false,
                     }),
                     Some(_) => collect_tree_rows(rows, nodes, expanded, git, &entry.rel, depth + 1, budget),
                     None => rows.push(TreeRow {
@@ -5132,6 +5140,7 @@ fn collect_tree_rows(
                         rel: entry.rel.clone(),
                         kind: TreeRowKind::Message { text: "Loading…".to_owned(), retry: None, error: false },
                         status: None,
+                        ignored: false,
                     }),
                 }
             }
@@ -5142,6 +5151,7 @@ fn collect_tree_rows(
                 rel: entry.rel.clone(),
                 kind: TreeRowKind::File,
                 status: files::change_code(git, &entry.rel),
+                ignored: entry.ignored,
             });
         }
     }
@@ -5689,7 +5699,10 @@ mod tests {
             let names: Vec<&str> = shell.files.rows.iter().map(|row| row.name.as_str()).collect();
             assert!(names.contains(&"src"));
             assert!(names.contains(&"README.md"));
-            assert!(!names.contains(&"ignored.txt"), ".gitignore is respected by the tree");
+            let ignored = shell.files.rows.iter().find(|row| row.rel == "ignored.txt").expect("ignored files are shown dimmed");
+            assert!(ignored.ignored, ".gitignore entries are flagged instead of hidden");
+            let readme = shell.files.rows.iter().find(|row| row.rel == "README.md").unwrap();
+            assert!(!readme.ignored);
             assert!(!shell.files.expanded.contains("src"));
         });
         shell.update(cx, |shell, _| {

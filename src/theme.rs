@@ -84,6 +84,7 @@ pub mod observed {
     pub const FILES_NAV_ICON_ACTIVE: u32 = 0xDCE0E3;
     pub const FILES_TITLE: u32 = 0xDCE0E3;
     pub const FILES_TREE_TEXT: u32 = 0xC3C7CD;
+    pub const FILES_TREE_IGNORED: u32 = 0x6E737B;
     pub const FILES_TREE_CHEVRON: u32 = 0x898F98;
     pub const FILES_TREE_FOLDER: u32 = 0x88A2B0;
     pub const FILES_TREE_MUTED: u32 = 0x8B9099;
