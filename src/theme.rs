@@ -121,6 +121,22 @@ pub mod observed {
     pub const FILES_WARNING: u32 = 0xE5B980;
     /// Highlight for sidebar and split drag handles while hovered or dragged.
     pub const RESIZE_HANDLE: u32 = 0x4A4D52;
+    // Syntax tokens for the native code editor, aligned with the dark palette.
+    pub const SYNTAX_COMMENT: u32 = 0x707883;
+    pub const SYNTAX_STRING: u32 = 0xA6BD91;
+    pub const SYNTAX_ESCAPE: u32 = 0xD8BE87;
+    pub const SYNTAX_NUMBER: u32 = 0xE5B65B;
+    pub const SYNTAX_KEYWORD: u32 = 0xC3A6E8;
+    pub const SYNTAX_FUNCTION: u32 = 0x71B5E5;
+    pub const SYNTAX_TYPE: u32 = 0xE5C07B;
+    pub const SYNTAX_CONSTANT: u32 = 0xE68E81;
+    pub const SYNTAX_VARIABLE: u32 = 0xC3C7CD;
+    pub const SYNTAX_OPERATOR: u32 = 0xA3A8B1;
+    pub const SYNTAX_PUNCTUATION: u32 = 0x8B9099;
+    pub const SYNTAX_ATTRIBUTE: u32 = 0xE5B980;
+    pub const SYNTAX_TAG: u32 = 0xE67648;
+    pub const SYNTAX_HEADING: u32 = 0x71B5E5;
+    pub const SYNTAX_INVALID: u32 = 0xFF9B9B;
 }
 
 /// The row height of lists in the sidebar, as in screen 01.

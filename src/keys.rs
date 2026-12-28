@@ -36,10 +36,15 @@ fn binding(keys: &'static str, id: &'static str, context: Option<&'static str>) 
     KeyBinding::new(keys, ShellAction::new(id), context)
 }
 
+/// Editor-only bindings run inside gpui-base's `Input mode=editor` context.
+const EDITOR: &[(&str, &str)] = &[("ctrl-f", "editor.find"), ("ctrl-g", "editor.go_to_line")];
+
 pub fn install(cx: &mut App) {
     cx.bind_keys(GLOBAL.iter().map(|(k, id)| binding(k, id, None)));
     cx.bind_keys(TERMINAL.iter().map(|(k, id)| binding(k, id, Some("Terminal"))));
+    cx.bind_keys(EDITOR.iter().map(|(k, id)| binding(k, id, Some("Input && mode == editor"))));
     if cfg!(target_os = "macos") {
         cx.bind_keys([("cmd-c", "terminal.copy"), ("cmd-v", "terminal.paste"), ("cmd-f", "terminal.search")].map(|(k, id)| binding(k, id, Some("Terminal"))));
+        cx.bind_keys([("cmd-f", "editor.find"), ("cmd-g", "editor.go_to_line")].map(|(k, id)| binding(k, id, Some("Input && mode == editor"))));
     }
 }

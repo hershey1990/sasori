@@ -39,6 +39,7 @@ regex = "1"
 ignore = "0.4"
 notify = "7"
 globset = "0.4"
+syntect = { version = "5.3", default-features = false, features = ["parsing", "default-syntaxes", "regex-fancy"] }
 
 [dev-dependencies]
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features = ["test-support"] }

@@ -15,6 +15,7 @@ mod services;
 mod settings;
 mod spawn;
 mod sprites;
+mod syntax;
 #[allow(dead_code)]
 mod terminal;
 mod theme;

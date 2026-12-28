@@ -12,7 +12,7 @@ const MIN_WEIGHT: f32 = 0.1;
 pub const DEFAULT_SIDEBAR_WIDTH: f32 = 228.0;
 pub const DEFAULT_FILES_WIDTH: f32 = 240.0;
 pub const DEFAULT_SEARCH_WIDTH: f32 = 320.0;
-pub const DEFAULT_EDITOR_WIDTH: f32 = 440.0;
+pub const DEFAULT_EDITOR_WIDTH: f32 = 520.0;
 
 fn yes() -> bool {
     true

@@ -38,7 +38,11 @@ Sidebar de máquinas, folders, proyectos, worktrees, agentes y subagentes; resú
 
 Árbol en memoria y virtualizado, `ignore` + `notify`, búsqueda, symlinks y junctions, visor y edición con guardado atómico que rechaza sobrescribir cambios externos, editor externo. Gap G06.
 
-### Corte 4: Changes y commit con IA (pantallas 02, 04, 10–13)
+### Corte 3.5: editor nativo
+
+Dock de editor junto al árbol, sintaxis con `syntect`, números de línea y estado, búsqueda interna, ir a línea, guardado atómico que rechaza sobrescritura externa, editor externo y comandos de paleta. Extiende G06.
+
+### Corte 4: Changes y commit con IA (pantallas 02, 04, 10-13)
 
 Estado de git por CLI en segundo plano, stage/unstage, diffs bajo demanda y cancelables, commit, commit & push, push y mensaje asistido con selector de proveedor. La IA nunca confirma el commit. Gaps G07 y G09.
 
