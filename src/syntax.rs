@@ -46,6 +46,8 @@ pub fn language_for_file(name: &str) -> &'static str {
         "cpp" | "cc" | "hpp" => "cpp",
         "go" => "go",
         "java" => "java",
+        "php" | "phtml" | "php3" | "php4" | "php5" | "php7" | "phps" | "phpt" => "php",
+        "vue" => "vue",
         _ => "plaintext",
     }
 }
@@ -70,6 +72,8 @@ pub fn language_label(language: &str) -> &'static str {
         "cpp" => "C++",
         "go" => "Go",
         "java" => "Java",
+        "php" => "PHP",
+        "vue" => "Vue",
         _ => "Plain Text",
     }
 }
@@ -94,6 +98,7 @@ fn find_syntax(language: &str) -> Option<&'static SyntaxReference> {
         "cpp" => "cpp",
         "go" => "go",
         "java" => "java",
+        "php" => "php",
         _ => return None,
     };
     SYNTAX_SET
@@ -115,7 +120,7 @@ fn semantic_name(scope: Scope) -> Option<&'static str> {
         "string"
     } else if scope.starts_with("constant.numeric") {
         "number"
-    } else if scope.starts_with("constant.language.boolean") {
+    } else if scope.starts_with("constant.language.boolean") || scope.starts_with("constant.language.json") {
         "boolean"
     } else if scope.starts_with("constant") || scope.starts_with("support.constant") {
         "constant"
@@ -141,8 +146,11 @@ fn semantic_name(scope: Scope) -> Option<&'static str> {
         "type"
     } else if scope.starts_with("entity.name.tag") {
         "tag"
-    } else if scope.starts_with("entity.other.attribute-name") {
-        "attribute"
+    } else if scope.starts_with("entity.other.attribute-name")
+        || scope.starts_with("support.type.property-name")
+        || scope.starts_with("meta.structure.dictionary.key")
+    {
+        "property"
     } else if scope.starts_with("entity.name.section") || scope.starts_with("markup.heading") {
         "heading"
     } else if scope.starts_with("variable.parameter") {
@@ -170,9 +178,9 @@ pub struct SyntectHighlighter {
 
 impl SyntectHighlighter {
     pub fn new(language: &str) -> Option<Self> {
-        // Syntect's default bundle has no TOML grammar; keep a small native
-        // tokenizer for Cargo/rustfmt files, which are common in this app.
-        if language == "toml" {
+        // Syntect's default bundle has no TOML or Vue grammars. TOML uses a
+        // native tokenizer; Vue composes its bundled HTML, JS and CSS grammars.
+        if language == "toml" || language == "vue" {
             return Some(Self {
                 language: language.to_owned().into(),
                 syntax: None,
@@ -313,14 +321,169 @@ impl SyntectHighlighter {
         if range.is_empty() {
             return;
         }
-        let name = scopes.scopes.iter().rev().find_map(|scope| {
-            *self
-                .semantic_names
-                .entry(*scope)
-                .or_insert_with(|| semantic_name(*scope))
-        });
+        for scope in &scopes.scopes {
+            if !self.semantic_names.contains_key(scope) {
+                self.semantic_names.insert(*scope, semantic_name(*scope));
+            }
+        }
+        // JSON object keys are scopes nested inside a dictionary-key scope.
+        // Prefer the key color over the inner string scope so keys stand apart
+        // from string values.
+        let property = scopes
+            .scopes
+            .iter()
+            .any(|scope| self.semantic_names.get(scope).and_then(|name| *name) == Some("property"));
+        let name = if property {
+            Some("property")
+        } else {
+            scopes
+                .scopes
+                .iter()
+                .rev()
+                .find_map(|scope| self.semantic_names.get(scope).and_then(|name| *name))
+        };
         if let Some(name) = name {
             self.highlights.push((range, name));
+        }
+    }
+
+    fn parse_slice(&mut self, syntax: &'static SyntaxReference, text: &str, base: usize) {
+        let mut parser = ParseState::new(syntax);
+        let mut scopes = ScopeStack::new();
+        let mut offset = 0;
+        for line in LinesWithEndings::from(text) {
+            if let Ok(operations) = parser.parse_line(line, &SYNTAX_SET) {
+                let mut cursor = 0;
+                for (index, operation) in operations {
+                    self.push_highlight(base + offset + cursor..base + offset + index, &scopes);
+                    let _ = scopes.apply(&operation);
+                    cursor = index;
+                }
+                self.push_highlight(base + offset + cursor..base + offset + line.len(), &scopes);
+            }
+            offset += line.len();
+        }
+    }
+
+    fn push_tag(&mut self, start: usize, tag: &str, closing: bool) {
+        let bytes = tag.as_bytes();
+        let mut index = 0;
+        while index < bytes.len() {
+            let byte = bytes[index];
+            if byte == b'<' || byte == b'>' || byte == b'/' {
+                self.push(start + index..start + index + 1, "punctuation");
+                index += 1;
+            } else if byte == b'=' {
+                self.push(start + index..start + index + 1, "operator");
+                index += 1;
+            } else if byte == b'"' || byte == b'\'' {
+                let quote = byte;
+                let string_start = index;
+                index += 1;
+                while index < bytes.len() {
+                    if bytes[index] == b'\\' {
+                        index += 2;
+                        continue;
+                    }
+                    if bytes[index] == quote {
+                        index += 1;
+                        break;
+                    }
+                    index += 1;
+                }
+                self.push(start + string_start..start + index.min(bytes.len()), "string");
+            } else if byte.is_ascii_alphabetic() || byte == b'_' || byte == b':' || byte == b'@' || byte == b'#' {
+                let word_start = index;
+                index += 1;
+                while index < bytes.len()
+                    && (bytes[index].is_ascii_alphanumeric()
+                        || matches!(bytes[index], b'-' | b'_' | b':' | b'.' | b'@' | b'#'))
+                {
+                    index += 1;
+                }
+                let is_tag_name = bytes[word_start..index].iter().any(|byte| byte.is_ascii_alphabetic())
+                    && tag[..word_start].trim().trim_start_matches(['<', '/']).is_empty();
+                let name = if is_tag_name && !closing { "tag" } else if is_tag_name { "tag" } else { "attribute" };
+                self.push(start + word_start..start + index, name);
+            } else {
+                index += 1;
+            }
+        }
+    }
+
+    fn parse_vue(&mut self, text: &str) {
+        let lower = text.to_ascii_lowercase();
+        let mut cursor = 0usize;
+        while cursor < text.len() {
+            let Some(relative) = lower[cursor..].find('<') else { break };
+            let open = cursor + relative;
+            let after = &lower[open..];
+            let tag = if after.starts_with("<template") {
+                "template"
+            } else if after.starts_with("<script") {
+                "script"
+            } else if after.starts_with("<style") {
+                "style"
+            } else {
+                cursor = open + 1;
+                continue;
+            };
+            let name_end = open + 1 + tag.len();
+            if name_end < text.len() && !matches!(text.as_bytes()[name_end], b' ' | b'\t' | b'\r' | b'\n' | b'>' | b'/') {
+                cursor = open + 1;
+                continue;
+            }
+            let Some(gt) = lower[name_end..].find('>') else { break };
+            let open_end = name_end + gt + 1;
+            let open_tag = &text[open..open_end];
+            let lower_tag = open_tag.to_ascii_lowercase();
+            self.push_tag(open, open_tag, false);
+            let content_start = open_end;
+            let mut depth = 1usize;
+            let mut scan = open_end;
+            let mut close_start = None;
+            while scan < lower.len() {
+                let next_open = if tag == "template" { find_vue_tag(&lower, scan, "<template") } else { None };
+                let next_close = find_vue_tag(&lower, scan, &format!("</{tag}"));
+                match (next_open, next_close) {
+                    (Some(inner), Some(close)) if inner < close => {
+                        depth += 1;
+                        scan = inner + 1;
+                    }
+                    (Some(inner), None) => {
+                        depth += 1;
+                        scan = inner + 1;
+                    }
+                    (_, Some(close)) => {
+                        depth -= 1;
+                        if depth == 0 {
+                            close_start = Some(close);
+                            break;
+                        }
+                        scan = close + 1;
+                    }
+                    _ => break,
+                }
+            }
+            let Some(close_start) = close_start else { break };
+            let Some(close_gt) = lower[close_start..].find('>') else { break };
+            let close_end = close_start + close_gt + 1;
+            let language = if tag == "script" {
+                if lower_tag.contains("lang=\"ts") || lower_tag.contains("lang='ts") || lower_tag.contains("lang=ts") {
+                    "typescript"
+                } else {
+                    "javascript"
+                }
+            } else if tag == "style" {
+                "css"
+            } else {
+                "html"
+            };
+            if let Some(syntax) = find_syntax(language) {
+                self.parse_slice(syntax, &text[content_start..close_start], content_start);
+            }
+            self.push_tag(close_start, &text[close_start..close_end], true);
+            cursor = close_end;
         }
     }
 
@@ -329,27 +492,29 @@ impl SyntectHighlighter {
         if text.len() > HIGHLIGHT_MAX_BYTES {
             return;
         }
-        if self.language.as_ref() == "toml" {
-            self.parse_toml(text);
-            return;
-        }
-        let Some(syntax) = self.syntax else { return };
-        let mut parser = ParseState::new(syntax);
-        let mut scopes = ScopeStack::new();
-        let mut offset = 0;
-        for line in LinesWithEndings::from(text) {
-            if let Ok(operations) = parser.parse_line(line, &SYNTAX_SET) {
-                let mut cursor = 0;
-                for (index, operation) in operations {
-                    self.push_highlight(offset + cursor..offset + index, &scopes);
-                    let _ = scopes.apply(&operation);
-                    cursor = index;
+        match self.language.as_ref() {
+            "toml" => self.parse_toml(text),
+            "vue" => self.parse_vue(text),
+            _ => {
+                if let Some(syntax) = self.syntax {
+                    self.parse_slice(syntax, text, 0);
                 }
-                self.push_highlight(offset + cursor..offset + line.len(), &scopes);
             }
-            offset += line.len();
         }
     }
+}
+
+fn find_vue_tag(lower: &str, start: usize, pattern: &str) -> Option<usize> {
+    let mut search = start;
+    while let Some(relative) = lower[search..].find(pattern) {
+        let index = search + relative;
+        let end = index + pattern.len();
+        if end >= lower.len() || matches!(lower.as_bytes()[end], b' ' | b'\t' | b'\r' | b'\n' | b'>' | b'/') {
+            return Some(index);
+        }
+        search = index + 1;
+    }
+    None
 }
 
 fn resolve_styles(
@@ -460,7 +625,7 @@ impl SasoriHighlightStyles {
             "type" => (observed::SYNTAX_TYPE, None, false),
             "constant" => (observed::SYNTAX_CONSTANT, None, false),
             "variable" | "parameter" => (observed::SYNTAX_VARIABLE, None, false),
-            "property" => (observed::SYNTAX_ATTRIBUTE, None, false),
+            "property" => (observed::SYNTAX_FUNCTION, None, false),
             "operator" => (observed::SYNTAX_OPERATOR, None, false),
             "punctuation" => (observed::SYNTAX_PUNCTUATION, None, false),
             "attribute" => (observed::SYNTAX_ATTRIBUTE, None, false),
@@ -523,10 +688,36 @@ mod tests {
             "cpp",
             "go",
             "java",
+            "php",
+            "vue",
         ] {
             assert!(SyntectHighlighter::new(language).is_some(), "{language} has a syntax definition");
         }
+        assert_eq!(language_for_file("App.vue"), "vue");
+        assert_eq!(language_label("vue"), "Vue");
+        assert_eq!(language_for_file("index.php"), "php");
+        assert_eq!(language_label("php"), "PHP");
         assert!(SyntectHighlighter::new("plaintext").is_none());
+    }
+
+    #[test]
+    fn json_and_php_highlight_their_common_tokens() {
+        let mut json = SyntectHighlighter::new("json").unwrap();
+        json.parse_text("{\"name\": \"sasori\", \"lines\": 42, \"ok\": true}\n");
+        let names: Vec<&str> = json.highlights.iter().map(|(_, name)| *name).collect();
+        assert!(names.contains(&"string"), "json strings: {names:?}");
+        assert!(names.contains(&"number"), "json numbers: {names:?}");
+        assert!(names.contains(&"boolean"), "json booleans: {names:?}");
+        assert!(names.contains(&"property"), "json keys use the property color: {names:?}");
+
+        let mut php = SyntectHighlighter::new("php").unwrap();
+        php.parse_text("<?php\n// note\nfunction greet($name) { return \"hi \" . $name; }\n?>\n");
+        let names: Vec<&str> = php.highlights.iter().map(|(_, name)| *name).collect();
+        assert!(names.contains(&"comment"), "php comments: {names:?}");
+        assert!(names.contains(&"keyword"), "php keywords: {names:?}");
+        assert!(names.contains(&"function"), "php functions: {names:?}");
+        assert!(names.contains(&"variable"), "php variables: {names:?}");
+        assert!(names.contains(&"string"), "php strings: {names:?}");
     }
 
     #[test]
@@ -565,6 +756,26 @@ mod tests {
         assert!(names.contains(&"property"), "{names:?}");
         assert!(names.contains(&"type"), "{names:?}");
         assert!(highlighter.highlights.windows(2).all(|pair| pair[0].0.end <= pair[1].0.start), "highlights stay ordered and non-overlapping");
+    }
+
+    #[test]
+    fn vue_sfc_composes_template_script_and_style_grammars() {
+        let mut vue = SyntectHighlighter::new("vue").unwrap();
+        vue.parse_text(
+            "<template>\n  <button :class=\"active\" @click=\"toggle\">{{ label }}</button>\n</template>\n<script setup lang=\"ts\">\n// state\nconst label = ref(\"hi\");\n</script>\n<style scoped>\n.button { color: #f00; }\n</style>\n",
+        );
+        let names: Vec<&str> = vue.highlights.iter().map(|(_, name)| *name).collect();
+        assert!(names.contains(&"tag"), "template/script/style tags: {names:?}");
+        assert!(names.contains(&"attribute"), "vue attributes: {names:?}");
+        assert!(names.contains(&"comment"), "script comments: {names:?}");
+        assert!(names.contains(&"keyword"), "script keywords: {names:?}");
+        assert!(names.iter().filter(|name| **name == "string").count() >= 2, "script and attribute strings: {names:?}");
+        assert!(names.contains(&"number") || names.contains(&"constant"), "style value color: {names:?}");
+        assert!(vue.highlights.windows(2).all(|pair| pair[0].0.end <= pair[1].0.start), "ranges stay ordered without overlap");
+        let text = "<template><div>{{ msg }}</div></template>";
+        let mut only = SyntectHighlighter::new("vue").unwrap();
+        only.parse_text(text);
+        assert!(only.highlights.iter().any(|(range, _)| range.start > 0));
     }
 
     #[test]
