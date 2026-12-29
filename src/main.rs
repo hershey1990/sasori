@@ -5,7 +5,9 @@ mod action;
 mod app_home;
 mod bench;
 mod core_bin;
+mod editors;
 mod files;
+mod folder_picker;
 mod git;
 mod keys;
 // Inherited from herdr-app. The parts only its mods used stay, so upstream

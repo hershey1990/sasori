@@ -6,6 +6,7 @@
 use super::icons;
 use super::widgets::{attention, button, color, scrim, status_dot, status_dot_sized};
 use crate::action::ShellAction;
+use crate::editors::EditorInfo;
 use crate::files::{self, FsWatcher, LoadedFile, RepoStatus, SaveError, SearchOptions, SearchOutcome, TreeEntry};
 use crate::git::{self, CommitAiProvider, DiffCell, DiffFile, DiffKind, DiffRow, HistoryEntry, RepoChanges};
 use crate::syntax;
@@ -61,11 +62,6 @@ struct PaletteState {
     input: Entity<InputState>,
     query: String,
     selected: usize,
-}
-
-struct ProjectPrompt {
-    input: Entity<InputState>,
-    error: Option<SharedString>,
 }
 
 #[derive(Clone, Debug)]
@@ -484,7 +480,6 @@ impl ChangesState {
 }
 
 enum Prompt {
-    AddProject(ProjectPrompt),
     FilesName(FilesNamePrompt),
     DeleteFile { rel: String, name: String, is_dir: bool },
     Close(ConfirmClose),
@@ -852,6 +847,9 @@ pub struct Shell {
     sidebar_list: ListState,
     notice: Option<SharedString>,
     creating: bool,
+    picking_folder: bool,
+    editors: Vec<EditorInfo>,
+    editor_menu_open: bool,
     palette: Option<PaletteState>,
     prompt: Option<Prompt>,
     tab_menu_open: bool,
@@ -911,6 +909,9 @@ impl Shell {
             sidebar_list: ListState::new(0, ListAlignment::Top, px(400.0)),
             notice: None,
             creating: false,
+            picking_folder: false,
+            editors: Vec::new(),
+            editor_menu_open: false,
             palette: None,
             prompt: None,
             tab_menu_open: false,
@@ -931,6 +932,15 @@ impl Shell {
                 this.refresh_after_activation(window, cx);
             }
         }));
+        let detect = cx.background_executor().spawn(async { crate::editors::detect() });
+        cx.spawn_in(window, async move |this, cx| {
+            let editors = detect.await;
+            let _ = this.update_in(cx, |this, _, cx| {
+                this.editors = editors;
+                cx.notify();
+            });
+        })
+        .detach();
         shell
     }
 
@@ -1764,53 +1774,183 @@ impl Shell {
         self.run_command(command, window, cx);
     }
 
+    /// Opens the OS folder picker, then adds the chosen folder as a project.
+    /// The picker runs on its own STA thread so the UI stays responsive and
+    /// Windows never re-enters GPUI while the dialog is open.
     fn open_project_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.prompt.is_some() {
+        if self.picking_folder || self.prompt.is_some() {
             return;
         }
         self.selector_open = false;
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Folder path"));
-        cx.subscribe_in(&input, window, |this, _input, event: &InputEvent, window, cx| match event {
-            InputEvent::PressEnter { .. } => this.submit_project_prompt(window, cx),
-            _ => {}
-        })
-        .detach();
-        input.update(cx, |state, cx| {
-            let default = std::env::current_dir().map(|path| path.to_string_lossy().into_owned()).unwrap_or_default();
-            state.set_value(default, window, cx);
-            state.focus(window, cx);
-        });
-        self.prompt = Some(Prompt::AddProject(ProjectPrompt { input, error: None }));
         self.tab_menu_open = false;
-        cx.notify();
-    }
-
-    fn submit_project_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Prompt::AddProject(prompt)) = self.prompt.as_ref() else { return };
-        let path = prompt.input.read(cx).value().trim().to_owned();
-        if path.is_empty() {
-            if let Some(Prompt::AddProject(prompt)) = self.prompt.as_mut() {
-                prompt.error = Some("Enter a folder path.".into());
-            }
+        self.picking_folder = true;
+        let owner = crate::folder_picker::owner_window();
+        let (sender, receiver) = async_channel::bounded(1);
+        if let Err(error) = std::thread::Builder::new().name("sasori-folder-picker".to_owned()).spawn(move || {
+            let _ = sender.send_blocking(crate::folder_picker::pick_folder(owner));
+        }) {
+            self.picking_folder = false;
+            self.notice = Some(format!("Couldn't start the folder picker: {error}").into());
             cx.notify();
             return;
         }
-        let input = prompt.input.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = receiver.recv().await.unwrap_or_else(|_| Err("The folder picker closed unexpectedly.".to_owned()));
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.picking_folder = false;
+                match result {
+                    Ok(Some(path)) => this.add_project_path(path.to_string_lossy().into_owned(), window, cx),
+                    Ok(None) => {
+                        this.focus_active_terminal(window, cx);
+                        if this.workspace.active_terminal().is_none() {
+                            this.restore_root_focus(window, cx);
+                        }
+                    }
+                    Err(error) => this.notice = Some(format!("Couldn't open the folder picker: {error}").into()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn open_project_in_editor(&mut self, editor: EditorInfo, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor_menu_open = false;
+        let Some(folder) = self.files_root_for_active() else {
+            self.notice = Some("No project folder in this space.".into());
+            cx.notify();
+            return;
+        };
+        let label = editor.label.clone();
+        let task = cx.background_executor().spawn(async move { crate::editors::open(&editor, &PathBuf::from(folder)) });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |this, _, cx| {
+                if let Err(error) = result {
+                    this.notice = Some(format!("Couldn't open {label}: {error}").into());
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn open_with_selector(&mut self, cx: &mut Context<Self>) -> Div {
+        let open = self.editor_menu_open;
+        let editors = self.editors.clone();
+        let has_folder = self.files_root_for_active().is_some();
+        let button = div()
+            .id("open-with")
+            .debug_selector(|| "open-with".to_owned())
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(4.0))
+            .h(px(24.0))
+            .px(px(7.0))
+            .rounded(px(4.0))
+            .text_size(px(11.0))
+            .line_height(relative(1.0))
+            .text_color(color(if has_folder { observed::TAB_TEXT } else { observed::TEXT_MUTED }))
+            .when(open, |button| button.bg(color(observed::SURFACE_HOVER)))
+            .when(has_folder, |button| {
+                button
+                    .cursor_pointer()
+                    .hover(|style| style.bg(color(observed::SURFACE_HOVER)))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.editor_menu_open = !this.editor_menu_open;
+                        this.tab_menu_open = false;
+                        this.selector_open = false;
+                        cx.notify();
+                    }))
+            })
+            .child("Open with")
+            .child(div().flex_none().text_size(px(9.0)).child("▾"));
+        let mut wrapper = div().relative().flex_none().h_full().flex().items_center().child(button);
+        if open && has_folder {
+            let mut menu = div()
+                .id("open-with-menu")
+                .debug_selector(|| "open-with-menu".to_owned())
+                .absolute()
+                .top(px(TAB_BAR_HEIGHT + 2.0))
+                .right(px(0.0))
+                .w(px(210.0))
+                .occlude()
+                .flex()
+                .flex_col()
+                .gap(px(1.0))
+                .p(px(4.0))
+                .rounded(px(declared::RADIUS_CONTROL))
+                .border_1()
+                .border_color(color(observed::BORDER))
+                .bg(color(observed::SURFACE_STATUS))
+                .shadow_md();
+            if editors.is_empty() {
+                menu = menu
+                    .child(div().px(px(8.0)).py(px(6.0)).text_size(px(11.0)).text_color(color(observed::FILES_TREE_TEXT)).child("No supported editors found"))
+                    .child(
+                        div()
+                            .px(px(8.0))
+                            .pb(px(6.0))
+                            .text_size(px(10.0))
+                            .text_color(color(observed::TEXT_MUTED))
+                            .child("Install VS Code, Zed, Cursor or Windsurf."),
+                    );
+            } else {
+                for editor in editors {
+                    let editor_for_click = editor.clone();
+                    let id = SharedString::from(format!("open-with-{}", editor.id));
+                    let selector = format!("open-with-{}", editor.id);
+                    let label = editor.label.clone();
+                    menu = menu.child(
+                        div()
+                            .id(id)
+                            .debug_selector(move || selector.clone())
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.0))
+                            .h(px(26.0))
+                            .px(px(8.0))
+                            .rounded(px(4.0))
+                            .cursor_pointer()
+                            .hover(|style| style.bg(color(observed::SURFACE_SELECTED)))
+                            .text_size(px(11.0))
+                            .text_color(color(observed::FILES_TITLE))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.open_project_in_editor(editor_for_click.clone(), window, cx);
+                            }))
+                            .child(label)
+                            .child(div().flex_none().text_size(px(9.0)).text_color(color(observed::FILES_TREE_MUTED)).child("↗")),
+                    );
+                }
+            }
+            wrapper = wrapper.child(menu);
+        }
+        wrapper
+    }
+
+    fn add_project_path(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        let path = path.trim().to_owned();
+        if path.is_empty() {
+            self.notice = Some("Choose a project folder.".into());
+            cx.notify();
+            return;
+        }
         let check_path = path.clone();
         let task = cx.background_executor().spawn(async move { std::path::Path::new(&check_path).is_dir() });
         cx.spawn_in(window, async move |this, cx| {
             let exists = task.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 if !exists {
-                    if let Some(Prompt::AddProject(prompt)) = this.prompt.as_mut() {
-                        prompt.error = Some("That folder doesn't exist.".into());
-                    }
+                    this.notice = Some("That folder doesn't exist.".into());
                     cx.notify();
                     return;
                 }
                 let (_, space_id) = this.workspace.add_project("", &path, None);
                 this.workspace.select_space(&space_id);
-                this.prompt = None;
                 this.rebuild_sidebar();
                 this.refresh_project_info(window, cx);
                 this.persist_workspace(window, cx);
@@ -1819,11 +1959,11 @@ impl Shell {
                 if this.workspace.active_terminal().is_none() {
                     this.restore_root_focus(window, cx);
                 }
-                input.update(cx, |state, cx| state.blur(window, cx));
                 cx.notify();
             });
         })
         .detach();
+        cx.notify();
     }
 
     fn close_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1975,7 +2115,11 @@ impl Shell {
 
     fn root_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if event.keystroke.key == "escape" {
-            if self.changes.provider_menu_open || self.changes.commit_menu_open {
+            if self.editor_menu_open {
+                self.editor_menu_open = false;
+                cx.notify();
+                cx.stop_propagation();
+            } else if self.changes.provider_menu_open || self.changes.commit_menu_open {
                 self.changes.provider_menu_open = false;
                 self.changes.commit_menu_open = false;
                 cx.notify();
@@ -6338,7 +6482,7 @@ impl Shell {
             .child(search)
             .child(self.sidebar_toggle(true, cx));
 
-        let add_enabled = self.connection.can_act();
+        let add_enabled = self.connection.can_act() && !self.picking_folder;
         let projects_header = div()
             .flex()
             .flex_none()
@@ -7142,6 +7286,7 @@ impl Shell {
                         .text_color(color(observed::TAB_TEXT))
                         .child("No tabs in this space"),
                 )
+                .child(self.open_with_selector(cx))
                 .child(add_tab(cx))
                 .child(Self::window_controls());
         }
@@ -7246,6 +7391,7 @@ impl Shell {
         if changes_center_open {
             bar = bar.child(self.changes_center_tab(cx));
         }
+        bar = bar.child(self.open_with_selector(cx));
         bar = bar.child(add_tab(cx));
         if overflow {
             let hidden = tabs.len().saturating_sub(visible_count);
@@ -7672,53 +7818,6 @@ impl Shell {
     fn prompt_overlay(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let prompt = self.prompt.as_ref()?;
         match prompt {
-            Prompt::AddProject(project_prompt) => {
-                let input = project_prompt.input.clone();
-                let error = project_prompt.error.clone();
-                Some(
-                    div()
-                        .id("project-prompt-overlay")
-                        .absolute()
-                        .size_full()
-                        .top_0()
-                        .left_0()
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .pt(px(96.0))
-                        .bg(scrim())
-                        .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.close_prompt(window, cx)))
-                        .child(
-                            div()
-                                .id("project-prompt")
-                                .w(px(460.0))
-                                .flex()
-                                .flex_col()
-                                .gap_2()
-                                .p_4()
-                                .rounded(px(8.0))
-                                .border_1()
-                                .border_color(color(observed::BORDER))
-                                .bg(color(observed::SURFACE_STATUS))
-                                .shadow_lg()
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .child(div().font_weight(FontWeight::SEMIBOLD).child("Add project folder"))
-                                .child(div().text_color(color(observed::TEXT_MUTED)).child("Sasori groups terminals and tabs under this folder. Local folders only."))
-                                .child(div().flex().items_center().px_2().py_1().rounded(px(declared::RADIUS_CONTROL)).border_1().border_color(color(observed::BORDER)).bg(color(observed::SURFACE_TERMINAL)).child(Input::new(&input)))
-                                .children(error.map(|error| div().text_color(color(declared::STATUS_ERROR)).child(error)))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .justify_end()
-                                        .gap_2()
-                                        .child(button("project-cancel", "Cancel", true, cx.listener(|this, _, window, cx| this.close_prompt(window, cx))))
-                                        .child(button("project-add", "Add project", true, cx.listener(|this, _, window, cx| this.submit_project_prompt(window, cx)))),
-                                ),
-                        )
-                        .into_any_element(),
-                )
-            }
             Prompt::FilesName(files_prompt) => {
                 let input = files_prompt.input.clone();
                 let error = files_prompt.error.clone();
@@ -8437,6 +8536,7 @@ mod tests {
         ProjectInfo, Prompt, Shell, SidebarRow, SearchStatus, WORKSPACE_DOC, agent_icon_kind, clamp_inspector_width,
         clamp_sidebar_width, relative_activity, space_title, tab_overflow_window,
     };
+    use crate::editors::EditorInfo;
     use crate::files::{GitChange, RepoStatus};
     use crate::git::CommitAiProvider;
     use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px};
@@ -8686,28 +8786,61 @@ mod tests {
             });
         });
         shell.read_with(cx, |shell, _| assert!(shell.palette.is_none()));
-
-        cx.update(|window, app| shell.update(app, |shell, cx| shell.open_project_prompt(window, cx)));
-        shell.read_with(cx, |shell, _| assert!(matches!(shell.prompt, Some(Prompt::AddProject(_)))));
-        cx.update(|window, app| shell.update(app, |shell, cx| shell.close_prompt(window, cx)));
-        shell.read_with(cx, |shell, _| assert!(shell.prompt.is_none()));
     }
 
     #[gpui::test]
-    fn add_project_prompt_adds_an_existing_folder(cx: &mut TestAppContext) {
+    fn open_with_selector_lists_editors_and_closes_with_escape(cx: &mut TestAppContext) {
+        let dir = crate::test_tmp().join(format!("corte2-open-with-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (shell, cx) = loaded_shell(cx);
+        let mut workspace = Workspace::default();
+        let (_, space_id) = workspace.add_project("repo", dir.to_str().unwrap(), None);
+        workspace.select_space(&space_id);
+        shell.update(cx, |shell, _| {
+            shell.workspace = workspace;
+            shell.workspace_loaded = true;
+            shell.editors = vec![
+                EditorInfo { id: "vscode".into(), label: "VS Code".into(), command: "C:/fake/Code.exe".into() },
+                EditorInfo { id: "zed".into(), label: "Zed".into(), command: "C:/fake/Zed.exe".into() },
+            ];
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("open-with").is_some(), "Open with sits beside the + and window controls");
+        click(cx, "open-with");
+        draw(cx);
+        shell.read_with(cx, |shell, _| assert!(shell.editor_menu_open));
+        assert!(cx.debug_bounds("open-with-menu").is_some());
+        assert!(cx.debug_bounds("open-with-vscode").is_some());
+        assert!(cx.debug_bounds("open-with-zed").is_some());
+        cx.simulate_keystrokes("escape");
+        draw(cx);
+        shell.read_with(cx, |shell, _| assert!(!shell.editor_menu_open));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    fn add_project_path_adds_an_existing_folder(cx: &mut TestAppContext) {
         let dir = crate::test_tmp().join(format!("corte2-shell-project-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let (shell, cx) = loaded_shell(cx);
+        let missing = crate::test_tmp().join("corte2-missing-folder");
+        let _ = std::fs::remove_dir_all(&missing);
         cx.update(|window, app| {
             shell.update(app, |shell, cx| {
-                shell.open_project_prompt(window, cx);
-                if let Some(Prompt::AddProject(prompt)) = shell.prompt.as_ref() {
-                    prompt.input.update(cx, |state, cx| state.set_value(dir.to_string_lossy().as_ref(), window, cx));
-                }
+                shell.add_project_path(missing.to_string_lossy().into_owned(), window, cx);
             });
         });
-        cx.update(|window, app| shell.update(app, |shell, cx| shell.submit_project_prompt(window, cx)));
+        cx.run_until_parked();
+        shell.read_with(cx, |shell, _| {
+            assert!(shell.notice.as_deref().is_some_and(|notice| notice.contains("doesn't exist")));
+        });
+        cx.update(|window, app| {
+            shell.update(app, |shell, cx| {
+                shell.add_project_path(dir.to_string_lossy().into_owned(), window, cx);
+            });
+        });
         cx.run_until_parked();
         shell.read_with(cx, |shell, _| {
             assert!(shell.workspace.projects.iter().any(|project| project.name == "corte2-shell-project" || std::path::Path::new(&project.path) == dir));
