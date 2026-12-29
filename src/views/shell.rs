@@ -6,6 +6,7 @@
 use super::icons;
 use super::widgets::{attention, button, color, scrim, status_dot, status_dot_sized};
 use crate::action::ShellAction;
+use crate::agents::AgentInfo;
 use crate::editors::EditorInfo;
 use crate::files::{self, FsWatcher, LoadedFile, RepoStatus, SaveError, SearchOptions, SearchOutcome, TreeEntry};
 use crate::git::{self, CommitAiProvider, DiffCell, DiffFile, DiffKind, DiffRow, HistoryEntry, RepoChanges};
@@ -67,6 +68,13 @@ struct PaletteState {
     input: Entity<InputState>,
     query: String,
     selected: usize,
+}
+
+#[derive(Clone, Debug)]
+struct ProjectMenu {
+    project_id: String,
+    x: Pixels,
+    y: Pixels,
 }
 
 #[derive(Clone, Debug)]
@@ -535,6 +543,7 @@ enum ToolOverlay {
 
 #[derive(Clone)]
 struct WorktreeDialog {
+    project_id: Option<String>,
     source: WorktreeSource,
     input: Entity<InputState>,
     value: String,
@@ -742,6 +751,16 @@ fn agent_icon_kind(terminal: Option<&Terminal>, status: Option<&AgentStatus>) ->
         AgentIconKind::Generic
     } else {
         AgentIconKind::Terminal
+    }
+}
+
+fn agent_icon_kind_for_id(id: &str) -> AgentIconKind {
+    match id {
+        "claude" => AgentIconKind::Claude,
+        "codex" => AgentIconKind::Codex,
+        "opencode" => AgentIconKind::OpenCode,
+        "pi" => AgentIconKind::Pi,
+        _ => AgentIconKind::Generic,
     }
 }
 
@@ -1060,9 +1079,11 @@ pub struct Shell {
     creating: bool,
     picking_folder: Option<FolderPickTarget>,
     editors: Vec<EditorInfo>,
+    agents: Vec<AgentInfo>,
     editor_menu_open: bool,
     palette: Option<PaletteState>,
     prompt: Option<Prompt>,
+    project_menu: Option<ProjectMenu>,
     tab_menu_open: bool,
     selector_open: bool,
     branch_selector: Option<BranchSelectorState>,
@@ -1128,9 +1149,11 @@ impl Shell {
             creating: false,
             picking_folder: None,
             editors: Vec::new(),
+            agents: Vec::new(),
             editor_menu_open: false,
             palette: None,
             prompt: None,
+            project_menu: None,
             tab_menu_open: false,
             selector_open: false,
             branch_selector: None,
@@ -1156,6 +1179,15 @@ impl Shell {
             let editors = detect.await;
             let _ = this.update_in(cx, |this, _, cx| {
                 this.editors = editors;
+                cx.notify();
+            });
+        })
+        .detach();
+        let detect_agents = cx.background_executor().spawn(async { crate::agents::detect() });
+        cx.spawn_in(window, async move |this, cx| {
+            let agents = detect_agents.await;
+            let _ = this.update_in(cx, |this, _, cx| {
+                this.agents = agents;
                 cx.notify();
             });
         })
@@ -1513,18 +1545,51 @@ impl Shell {
     }
 
     fn spawn_terminal(&mut self, cwd_override: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.spawn_terminal_in(None, cwd_override, Vec::new(), window, cx);
+    }
+
+    fn spawn_agent_session(&mut self, project_id: &str, agent: &AgentInfo, window: &mut Window, cx: &mut Context<Self>) {
+        let argv = crate::agents::command_argv(agent);
+        self.spawn_terminal_in(Some(project_id.to_owned()), None, argv, window, cx);
+    }
+
+    fn spawn_terminal_in(
+        &mut self,
+        project_id: Option<String>,
+        cwd_override: Option<String>,
+        argv: Vec<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(core) = self.core.clone().filter(|_| self.can_create()) else { return };
         self.creating = true;
         self.notice = None;
         let display = crate::terminal::initial_display(window);
+        let target_space_id = if let Some(project_id) = project_id.as_deref() {
+            self.workspace
+                .spaces
+                .iter()
+                .find(|space| space.project_id.as_deref() == Some(project_id))
+                .map(|space| space.id.clone())
+        } else {
+            self.workspace.active_space_id()
+        };
+        let project = project_id.as_deref().and_then(|id| self.workspace.project(id)).cloned();
         let cwd = cwd_override
             .filter(|folder| !folder.trim().is_empty())
+            .or_else(|| target_space_id.as_deref().and_then(|id| self.workspace.space(id)).map(|space| space.folder.clone()).filter(|folder| !folder.trim().is_empty()))
+            .or_else(|| project.as_ref().map(|project| project.path.clone()).filter(|folder| !folder.trim().is_empty()))
             .or_else(|| self.active_space_folder().filter(|folder| !folder.trim().is_empty()))
-            .or_else(|| self.active_terminal().and_then(|address| self.store.position(&TerminalId::new(address)).and_then(|row| self.store.get(row)).map(|t| t.cwd.clone())).filter(|cwd| !cwd.trim().is_empty()))
+            .or_else(|| {
+                self.active_terminal()
+                    .and_then(|address| self.store.position(&TerminalId::new(address)).and_then(|row| self.store.get(row)).map(|t| t.cwd.clone()))
+                    .filter(|cwd| !cwd.trim().is_empty())
+            })
             .or_else(|| std::env::home_dir().map(|home| home.to_string_lossy().into_owned()));
         let cwd_for_run = cwd.clone();
+        let machine = project.as_ref().and_then(|project| project.machine.clone());
         let run = cx.background_executor().spawn(async move {
-            core.run(Vec::new(), cwd_for_run, json!({"sasori.created": "true"}), None, Some(SIZE_HINT), display)
+            core.run(argv, cwd_for_run, json!({"sasori.created": "true"}), machine.as_deref(), Some(SIZE_HINT), display)
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = run.await;
@@ -1536,27 +1601,35 @@ impl Shell {
                             if let Some((space_id, tab_id)) = this.workspace.tab_for_terminal(&address).map(|(space, tab)| (space.id.clone(), tab.id.clone())) {
                                 this.workspace.select_tab(&space_id, &tab_id);
                             } else {
-                                let space_id = if let Some(space) = this.workspace.active_space_id() {
+                                let space_id = if let Some(space_id) = target_space_id.clone() {
+                                    this.workspace.add_tab(&space_id, "", &address);
+                                    space_id
+                                } else if let Some(space) = this.workspace.active_space_id() {
+                                    this.workspace.add_tab(&space, "", &address);
                                     space
                                 } else {
                                     let folder = cwd.clone().unwrap_or_default();
                                     let name = folder.rsplit(['/', '\\']).next().unwrap_or("workspace").to_owned();
                                     let (_, space) = this.workspace.add_project(&name, &folder, None);
+                                    this.workspace.add_tab(&space, "", &address);
                                     space
                                 };
-                                this.workspace.add_tab(&space_id, "", &address);
                                 this.workspace.select_space(&space_id);
                             }
                             this.rebuild_sidebar();
                             this.persist_workspace(window, cx);
                         }
-                        if let Some(project_id) = this.active_project_id() {
+                        if let Some(project_id) = project_id.clone().or_else(|| this.active_project_id()) {
                             this.workspace.set_project_sleeping(&project_id, false);
                         }
                         this.last_focused_terminal = None;
                         this.sync_views(window, cx);
+                        cx.notify();
                     }
-                    Err(error) => this.notice = Some(format!("Couldn't start a terminal: {error:#}").into()),
+                    Err(error) => {
+                        this.notice = Some(format!("Couldn't start a terminal: {error:#}").into());
+                        cx.notify();
+                    }
                 }
                 cx.notify();
             });
@@ -2095,6 +2168,8 @@ impl Shell {
 
     fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.selector_open = false;
+        self.branch_selector = None;
+        self.project_menu = None;
         if self.palette.is_some() {
             self.close_palette(window, cx);
             return;
@@ -2400,6 +2475,7 @@ impl Shell {
         self.tool = Some(tool);
         self.palette = None;
         self.prompt = None;
+        self.project_menu = None;
         self.selector_open = false;
         self.branch_selector = None;
         self.tab_menu_open = false;
@@ -2417,10 +2493,24 @@ impl Shell {
     }
 
     fn open_worktree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_worktree_prefilled(WorktreeSource::Name, "", window, cx);
+        let Some(project_id) = self.active_project_id() else {
+            self.notice = Some("Select a project first.".into());
+            cx.notify();
+            return;
+        };
+        self.open_worktree_for_project(&project_id, WorktreeSource::Name, "", window, cx);
     }
 
     fn open_worktree_prefilled(&mut self, source: WorktreeSource, value: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(project_id) = self.active_project_id() else {
+            self.notice = Some("Select a project first.".into());
+            cx.notify();
+            return;
+        };
+        self.open_worktree_for_project(&project_id, source, value, window, cx);
+    }
+
+    fn open_worktree_for_project(&mut self, project_id: &str, source: WorktreeSource, value: &str, window: &mut Window, cx: &mut Context<Self>) {
         let initial = value.to_owned();
         let placeholder = source.placeholder();
         let input = cx.new(|cx| {
@@ -2443,7 +2533,15 @@ impl Shell {
                 state.select_all(window, cx);
             }
         });
-        self.set_tool(ToolOverlay::Worktree(WorktreeDialog { source, input, value: initial, error: None, busy: false }));
+        self.project_menu = None;
+        self.set_tool(ToolOverlay::Worktree(WorktreeDialog {
+            project_id: Some(project_id.to_owned()),
+            source,
+            input,
+            value: initial,
+            error: None,
+            busy: false,
+        }));
         cx.notify();
     }
 
@@ -2466,7 +2564,8 @@ impl Shell {
             cx.notify();
             return;
         }
-        let Some(project_id) = self.active_project_id() else {
+        let project_id = dialog.project_id.clone().or_else(|| self.active_project_id());
+        let Some(project_id) = project_id else {
             if let Some(ToolOverlay::Worktree(dialog)) = self.tool.as_mut() {
                 dialog.error = Some("Select a project first.".to_owned());
             }
@@ -3341,6 +3440,9 @@ impl Shell {
             } else if self.files_menu.is_some() {
                 self.files_menu = None;
                 cx.notify();
+                cx.stop_propagation();
+            } else if self.project_menu.is_some() {
+                self.close_project_menu(cx);
                 cx.stop_propagation();
             }
             return;
@@ -4704,8 +4806,10 @@ impl Shell {
 
     fn open_files_menu(&mut self, x: Pixels, y: Pixels, rel: String, name: String, is_dir: bool, cx: &mut Context<Self>) {
         self.files_menu = Some(FilesMenu { x, y, rel, name, is_dir });
+        self.project_menu = None;
         self.tab_menu_open = false;
         self.selector_open = false;
+        self.branch_selector = None;
         cx.notify();
     }
 
@@ -4713,6 +4817,230 @@ impl Shell {
         if self.files_menu.take().is_some() {
             cx.notify();
         }
+    }
+
+    fn open_project_menu(&mut self, project_id: &str, x: Pixels, y: Pixels, cx: &mut Context<Self>) {
+        self.project_menu = Some(ProjectMenu { project_id: project_id.to_owned(), x, y });
+        self.files_menu = None;
+        self.tab_menu_open = false;
+        self.selector_open = false;
+        self.branch_selector = None;
+        self.palette = None;
+        self.editor_menu_open = false;
+        cx.notify();
+    }
+
+    fn close_project_menu(&mut self, cx: &mut Context<Self>) {
+        if self.project_menu.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn close_project(&mut self, project_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(terminals) = self.workspace.remove_project(project_id) else { return };
+        self.project_menu = None;
+        self.project_info.remove(project_id);
+        let spaces: HashSet<String> = self.workspace.spaces.iter().map(|space| space.id.clone()).collect();
+        self.space_info.retain(|id, _| spaces.contains(id));
+        self.last_focused_terminal = None;
+        self.rebuild_sidebar();
+        self.persist_workspace(window, cx);
+        self.sync_views(window, cx);
+        self.restore_root_focus(window, cx);
+        self.notice = Some("Closed project.".into());
+        if !terminals.is_empty()
+            && let Some(core) = self.core.clone().filter(|_| self.connection.can_act())
+        {
+            let run = cx.background_executor().spawn(async move {
+                let mut errors = Vec::new();
+                for terminal in terminals {
+                    if let Err(error) = core.kill(terminal.as_str()) {
+                        errors.push(format!("{}: {error:#}", terminal.as_str()));
+                    }
+                }
+                errors
+            });
+            cx.spawn_in(window, async move |this, cx| {
+                let errors = run.await;
+                let _ = this.update_in(cx, |this, _, cx| {
+                    if !errors.is_empty() {
+                        this.notice = Some(format!("Couldn't end terminal: {}", errors.join("; ")).into());
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
+    fn project_menu_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let menu = self.project_menu.clone()?;
+        if self.workspace.project(&menu.project_id).is_none() {
+            return None;
+        }
+        let agents = self.agents.clone();
+        let viewport = window.viewport_size();
+        let menu_width = 236.0f32;
+        let row_height = 26.0f32;
+        let agent_block = if agents.is_empty() { row_height + 4.0 } else { 20.0 + agents.len() as f32 * row_height };
+        let menu_height = 8.0 + row_height + agent_block + 9.0 + row_height + row_height;
+        let left = f32::from(menu.x).min((viewport.width.as_f32() - menu_width - 6.0).max(4.0)).max(4.0);
+        let top = f32::from(menu.y).min((viewport.height.as_f32() - menu_height - 6.0).max(4.0)).max(4.0);
+        let project_for_worktree = menu.project_id.clone();
+        let project_for_terminal = menu.project_id.clone();
+        let project_for_close = menu.project_id.clone();
+        let mut panel = div()
+            .id("project-context-menu")
+            .debug_selector(|| "project-menu".to_owned())
+            .absolute()
+            .left(px(left))
+            .top(px(top))
+            .w(px(menu_width))
+            .flex()
+            .flex_col()
+            .p(px(4.0))
+            .rounded(px(declared::RADIUS_CONTROL))
+            .border_1()
+            .border_color(color(observed::BORDER))
+            .bg(color(observed::SURFACE_STATUS))
+            .shadow_lg()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .id("project-menu-new-worktree")
+                    .debug_selector(|| "project-menu-new-worktree".to_owned())
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .h(px(row_height))
+                    .px(px(8.0))
+                    .rounded(px(4.0))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(color(observed::SURFACE_SELECTED)))
+                    .text_size(px(12.0))
+                    .text_color(color(observed::FILES_TITLE))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_worktree_for_project(&project_for_worktree, WorktreeSource::Name, "", window, cx);
+                    }))
+                    .child(icons::icon(icons::BRANCH, 12.0, 12.0, color(observed::BRANCH_ICON)))
+                    .child("New worktree"),
+            );
+        if agents.is_empty() {
+            panel = panel.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .h(px(row_height))
+                    .px(px(8.0))
+                    .text_size(px(11.0))
+                    .text_color(color(observed::TEXT_MUTED))
+                    .child("No agent CLIs found on PATH"),
+            );
+        } else {
+            panel = panel.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .h(px(20.0))
+                    .px(px(8.0))
+                    .text_size(px(9.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(color(observed::TEXT_MUTED))
+                    .child("NEW AGENT SESSION"),
+            );
+            for agent in agents {
+                let project_id = menu.project_id.clone();
+                let agent_for_click = agent.clone();
+                let selector = format!("project-menu-agent-{}", agent.id);
+                let id = SharedString::from(format!("project-menu-agent-{}", agent.id));
+                panel = panel.child(
+                    div()
+                        .id(id)
+                        .debug_selector(move || selector.clone())
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .h(px(row_height))
+                        .px(px(8.0))
+                        .rounded(px(4.0))
+                        .cursor_pointer()
+                        .hover(|style| style.bg(color(observed::SURFACE_SELECTED)))
+                        .text_size(px(12.0))
+                        .text_color(color(observed::FILES_TITLE))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.project_menu = None;
+                            this.spawn_agent_session(&project_id, &agent_for_click, window, cx);
+                        }))
+                        .child(
+                            div()
+                                .flex_none()
+                                .w(px(16.0))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(agent_icon_element(agent_icon_kind_for_id(&agent.id))),
+                        )
+                        .child(format!("New {} session", agent.label)),
+                );
+            }
+        }
+        panel = panel
+            .child(div().flex_none().h(px(1.0)).mx(px(4.0)).my(px(4.0)).bg(color(observed::BORDER)))
+            .child(
+                div()
+                    .id("project-menu-new-terminal")
+                    .debug_selector(|| "project-menu-new-terminal".to_owned())
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .h(px(row_height))
+                    .px(px(8.0))
+                    .rounded(px(4.0))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(color(observed::SURFACE_SELECTED)))
+                    .text_size(px(12.0))
+                    .text_color(color(observed::FILES_TITLE))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.project_menu = None;
+                        this.spawn_terminal_in(Some(project_for_terminal.clone()), None, Vec::new(), window, cx);
+                    }))
+                    .child(icons::icon(icons::TERMINAL, 13.0, 13.0, color(observed::SIDEBAR_ICON)))
+                    .child("New terminal"),
+            )
+            .child(
+                div()
+                    .id("project-menu-close")
+                    .debug_selector(|| "project-menu-close".to_owned())
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .h(px(row_height))
+                    .px(px(8.0))
+                    .rounded(px(4.0))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(color(observed::SURFACE_SELECTED)))
+                    .text_size(px(12.0))
+                    .text_color(color(declared::STATUS_ERROR))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.close_project(&project_for_close, window, cx);
+                    }))
+                    .child(div().flex_none().w(px(13.0)).text_align(TextAlign::Center).child("x"))
+                    .child("Close project"),
+            );
+        Some(
+            div()
+                .id("project-context-overlay")
+                .absolute()
+                .size_full()
+                .top_0()
+                .left_0()
+                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.close_project_menu(cx)))
+                .on_mouse_down(MouseButton::Right, cx.listener(|this, _, _, cx| this.close_project_menu(cx)))
+                .child(panel)
+                .into_any_element(),
+        )
     }
 
     fn files_menu_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -7454,6 +7782,17 @@ impl Shell {
             .child(icons::icon(icons::PANEL_LEFT, 14.0, 12.0, color(observed::SIDEBAR_ICON)))
     }
 
+    fn tab_bar_sidebar_toggle(&mut self, cx: &mut Context<Self>) -> Div {
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .w(px(36.0))
+            .h_full()
+            .child(self.sidebar_toggle(false, cx))
+    }
+
     fn project_badge(&self, project_id: Option<&str>, title: &str, size: f32) -> AnyElement {
         if let Some(image) = project_id.and_then(|id| self.project_info.get(id)).and_then(|info| info.favicon.clone()) {
             return img(image)
@@ -7571,6 +7910,7 @@ impl Shell {
         self.selector_open = true;
         self.palette = None;
         self.prompt = None;
+        self.project_menu = None;
         self.tab_menu_open = false;
         self.tool = None;
         cx.notify();
@@ -7877,7 +8217,18 @@ impl Shell {
         if let Some(error) = error {
             menu = menu.child(div().text_size(px(11.0)).text_color(color(declared::STATUS_ERROR)).child(error));
         }
-        Some(menu.into_any_element())
+        Some(
+            div()
+                .id("branch-selector-overlay")
+                .absolute()
+                .size_full()
+                .top_0()
+                .left_0()
+                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.close_selector(window, cx)))
+                .on_mouse_down(MouseButton::Right, cx.listener(|this, _, window, cx| this.close_selector(window, cx)))
+                .child(menu)
+                .into_any_element(),
+        )
     }
 
     fn sidebar(&mut self, width: f32, cx: &mut Context<Self>) -> Div {
@@ -7923,7 +8274,6 @@ impl Shell {
                     )
                     .child(icons::icon(icons::CHEVRON_DOWN, 8.0, 5.0, color(observed::TITLEBAR_MUTED))),
             );
-        let menu = self.selector_menu(cx);
         let search = div()
             .id("palette-open")
             .flex()
@@ -8021,13 +8371,16 @@ impl Shell {
             .min_h_0();
 
         let footer = div()
+            .id("sidebar-footer")
+            .debug_selector(|| "sidebar-footer".to_owned())
             .flex()
             .flex_none()
             .flex_col()
             .h(px(67.0))
             .border_t_1()
             .border_color(color(observed::BORDER))
-            .pt(px(8.0))
+            .justify_end()
+            .pb(px(10.0))
             .px(px(14.0))
             .child(
                 div()
@@ -8081,7 +8434,6 @@ impl Shell {
             .child(projects_header)
             .child(list)
             .child(footer)
-            .children(menu)
     }
 
     fn sidebar_row_element(&mut self, index: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -8278,6 +8630,20 @@ impl Shell {
                 let hover_path = project.path.clone();
                 let hover_id = project.id.clone();
                 let hover_sleeping = sleeping;
+                let menu_project = project_id.clone();
+                let row_selector = format!("project-row-{project_id}");
+                let row = row
+                    .debug_selector(move || row_selector.clone())
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.open_project_menu(&menu_project, event.position.x, event.position.y, cx);
+                        }),
+                    );
+                if self.project_menu.is_some() {
+                    return row.into_any_element();
+                }
                 HoverCard::new(SharedString::from(format!("project-hover-{project_id}")))
                     .trigger(row)
                     .open_delay(Duration::from_millis(350))
@@ -8791,7 +9157,7 @@ impl Shell {
                 .border_b_1()
                 .border_color(color(observed::BORDER));
             if self.sidebar_collapsed {
-                bar = bar.child(self.sidebar_toggle(false, cx));
+                bar = bar.child(self.tab_bar_sidebar_toggle(cx));
             }
             return bar
                 .child(div().flex_1().h_full().window_control_area(WindowControlArea::Drag))
@@ -8851,7 +9217,7 @@ impl Shell {
                 .border_b_1()
                 .border_color(color(observed::BORDER));
             if self.sidebar_collapsed {
-                bar = bar.child(self.sidebar_toggle(false, cx));
+                bar = bar.child(self.tab_bar_sidebar_toggle(cx));
             }
             if self.changes.center_open {
                 bar = bar.child(self.changes_center_tab(cx));
@@ -8877,7 +9243,7 @@ impl Shell {
         let files_width = if self.files_panel_visible(viewport) { self.inspector_width(viewport) } else { 0.0 };
         let editor_width = if self.editor_panel_visible(viewport) { self.editor_panel_width(viewport) } else { 0.0 };
         let sidebar_width = if self.sidebar_collapsed { 0.0 } else { self.sidebar_width(viewport) };
-        let sidebar_toggle_width = if self.sidebar_collapsed { 20.0 } else { 0.0 };
+        let sidebar_toggle_width = if self.sidebar_collapsed { 36.0 } else { 0.0 };
         let changes_width = if changes_center_open { 160.0 } else { 0.0 };
         // Open with + new tab + the three window controls stay pinned on the
         // right, so reserve them before deciding how many tabs fit.
@@ -8904,7 +9270,7 @@ impl Shell {
             .border_b_1()
             .border_color(color(observed::BORDER));
         if self.sidebar_collapsed {
-            bar = bar.child(self.sidebar_toggle(false, cx));
+            bar = bar.child(self.tab_bar_sidebar_toggle(cx));
         }
         for index in visible {
             let Some((_, label, kind, active, _status)) = tabs.get(index).cloned() else { continue };
@@ -11168,6 +11534,8 @@ impl Render for Shell {
         let sidebar_handle = if self.sidebar_collapsed { None } else { Some(self.resize_handle(SidebarEdge::Left, cx)) };
         let main = self.main_area(window, cx);
         let status = self.status_bar(cx);
+        let branch_menu = self.selector_menu(cx);
+        let project_menu = self.project_menu_overlay(window, cx);
         let files_menu = self.files_menu_overlay(window, cx);
         let tool = self.tool_overlay(cx);
         let palette = self.palette_overlay(cx);
@@ -11206,6 +11574,8 @@ impl Render for Shell {
                     .child(main),
             )
             .child(status)
+            .children(branch_menu)
+            .children(project_menu)
             .children(files_menu)
             .children(tool)
             .children(palette)
@@ -11269,8 +11639,8 @@ fn parse_machines(value: &Value) -> Vec<MachineInfo> {
 mod tests {
     use super::{
         AgentIconKind, AiState, Command, DiffState, EditorBarMode, FilesClipMode, HistoryState, InspectorMode, OpenFileView,
-        ProjectInfo, Prompt, Shell, SidebarRow, SearchStatus, ToolOverlay, WORKSPACE_DOC, agent_icon_kind, clamp_inspector_width,
-        clamp_sidebar_width, parse_machines, relative_activity, space_title, tab_overflow_window,
+        ProjectInfo, Prompt, Shell, SidebarRow, SearchStatus, TAB_BAR_HEIGHT, ToolOverlay, WORKSPACE_DOC, agent_icon_kind,
+        clamp_inspector_width, clamp_sidebar_width, parse_machines, relative_activity, space_title, tab_overflow_window,
     };
     use crate::editors::EditorInfo;
     use crate::files::{GitChange, RepoStatus};
@@ -11682,9 +12052,80 @@ mod tests {
             window.draw(cx).clear(cx);
         });
         let expand = cx.debug_bounds("sidebar-toggle").expect("sidebar toggle remains in the tab bar");
+        assert!(f32::from(expand.origin.x) >= 7.0, "collapsed toggle keeps horizontal padding: {expand:?}");
+        let center_y = f32::from(expand.origin.y) + f32::from(expand.size.height) / 2.0;
+        assert!((center_y - TAB_BAR_HEIGHT / 2.0).abs() < 1.5, "collapsed toggle stays vertically centered: {expand:?}");
         cx.simulate_mouse_move(expand.center(), None::<MouseButton>, Modifiers::default());
         cx.simulate_click(expand.center(), Modifiers::default());
         shell.read_with(cx, |shell, _| assert!(!shell.sidebar_collapsed));
+    }
+
+    #[gpui::test]
+    fn sidebar_footer_actions_align_to_the_bottom(cx: &mut TestAppContext) {
+        let (shell, cx) = loaded_shell(cx);
+        let dir = crate::test_tmp().join(format!("sasori-footer-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut workspace = Workspace::default();
+        let (_, space) = workspace.add_project("repo", dir.to_str().unwrap(), None);
+        workspace.select_space(&space);
+        shell.update(cx, |shell, _| {
+            shell.workspace = workspace;
+            shell.workspace_loaded = true;
+        });
+        draw(cx);
+        let footer = cx.debug_bounds("sidebar-footer").expect("sidebar footer");
+        let settings = cx.debug_bounds("open-settings").expect("settings button");
+        assert!(settings.center().y > footer.center().y, "footer actions sit in the lower half of the footer");
+        assert!(f32::from(footer.bottom() - settings.bottom()) <= 12.0, "footer actions keep a small bottom padding");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    fn project_context_menu_opens_actions_and_closes_project(cx: &mut TestAppContext) {
+        let (shell, cx) = loaded_shell(cx);
+        let mut workspace = Workspace::default();
+        let (project, space) = workspace.add_project("repo", r"C:\repo", None);
+        workspace.add_tab(&space, "work", "t1").unwrap();
+        workspace.select_space(&space);
+        shell.update(cx, |shell, _| {
+            shell.workspace = workspace;
+            shell.workspace_loaded = true;
+            shell.agents = vec![
+                crate::agents::AgentInfo { id: "claude".into(), label: "Claude".into(), command: "C:/fake/claude.exe".into() },
+                crate::agents::AgentInfo { id: "codex".into(), label: "Codex".into(), command: "C:/fake/codex.cmd".into() },
+            ];
+            shell.rebuild_sidebar();
+        });
+        let row_selector: &'static str = Box::leak(format!("project-row-{project}").into_boxed_str());
+        right_click(cx, row_selector);
+        shell.read_with(cx, |shell, _| assert!(shell.project_menu.is_some(), "right-clicking a project opens its menu"));
+        draw(cx);
+        for item in [
+            "project-menu",
+            "project-menu-new-worktree",
+            "project-menu-agent-claude",
+            "project-menu-agent-codex",
+            "project-menu-new-terminal",
+            "project-menu-close",
+        ] {
+            assert!(cx.debug_bounds(item).is_some(), "{item} is in the project context menu");
+        }
+        click(cx, "project-menu-new-worktree");
+        draw(cx);
+        shell.read_with(cx, |shell, _| {
+            assert!(matches!(&shell.tool, Some(ToolOverlay::Worktree(dialog)) if dialog.project_id.as_deref() == Some(project.as_str())));
+        });
+        cx.update(|window, app| shell.update(app, |shell, cx| shell.close_tool(window, cx)));
+        right_click(cx, row_selector);
+        click(cx, "project-menu-close");
+        draw(cx);
+        shell.read_with(cx, |shell, _| {
+            assert!(shell.workspace.project(&project).is_none());
+            assert!(shell.workspace.space(&space).is_none());
+            assert!(shell.project_menu.is_none());
+            assert!(shell.sidebar_rows.iter().all(|row| !matches!(row, SidebarRow::Project { .. })));
+        });
     }
 
     #[gpui::test]
@@ -12574,7 +13015,9 @@ mod tests {
         });
         cx.update(|window, app| shell.update(app, |shell, cx| shell.toggle_selector(window, cx)));
         draw(cx);
-        assert!(cx.debug_bounds("branch-selector").is_some());
+        let selector = cx.debug_bounds("branch-selector").expect("branch selector overlay");
+        assert_eq!(selector.size.width, px(276.0));
+        assert!(selector.origin.x + selector.size.width > px(228.0), "branch selector extends past the sidebar width");
         let input = shell.read_with(cx, |shell, _| shell.branch_selector.as_ref().expect("selector open").input.clone());
         assert!(input.read_with(cx, |state, _| state.value().to_string()).is_empty());
         cx.update(|window, app| {

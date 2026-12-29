@@ -3,6 +3,9 @@
 use crate::theme::{declared, observed};
 use gpui::{prelude::FluentBuilder as _, *};
 use sasori_domain::{AgentState, AgentStatus};
+use std::time::Duration;
+
+const SPINNER_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><path d="M8 2.5A5.5 5.5 0 1 1 2.5 8" fill="none" stroke="black" stroke-width="1.8" stroke-linecap="round"/></svg>"#;
 
 pub fn color(value: u32) -> Hsla {
     rgb(value).into()
@@ -23,16 +26,36 @@ fn status_color(state: &AgentState) -> u32 {
     }
 }
 
-pub fn status_dot_sized(status: Option<&AgentStatus>, size: f32) -> Div {
+pub fn status_dot_sized(status: Option<&AgentStatus>, size: f32) -> AnyElement {
+    if status.is_some_and(|status| matches!(status.state, AgentState::Working)) {
+        let spinner = svg()
+            .data(SPINNER_SVG)
+            .size(px(size))
+            .text_color(color(status_color(&AgentState::Working)))
+            .with_timed_transformation(TimedTransformation::rotation(
+                Duration::from_millis(900),
+                Transformation::default(),
+            ));
+        return div()
+            .flex_none()
+            .size(px(size))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(spinner)
+            .into_any_element();
+    }
     let dot = div().flex_none().size(px(size)).rounded_full();
     match status {
         Some(status) => dot.bg(color(status_color(&status.state))),
         None => dot.border_1().border_color(color(observed::SIDEBAR_RING)),
     }
+    .into_any_element()
 }
 
-/// A filled dot for a reporting program, a ring for one that never reported.
-pub fn status_dot(status: Option<&AgentStatus>) -> Div {
+/// A filled dot for a reporting program, a spinning ring while it works, and a
+/// ring for one that never reported.
+pub fn status_dot(status: Option<&AgentStatus>) -> AnyElement {
     status_dot_sized(status, 7.0)
 }
 

@@ -41,6 +41,7 @@ Revisar al sincronizar con upstream:
 | `src/notes.rs` | Notas de proyecto en `<SASORI_HOME>/notes.json` con guardado atómico |
 | `src/github.rs` | Listado de issues y PRs con `gh` CLI en segundo plano |
 | `src/insights.rs` | Puertos locales en escucha y parsing para el panel de recursos |
+| `src/agents.rs` | Detección de CLIs de agentes instalados (Claude, Codex, OpenCode, Pi) y argv para iniciar sesiones |
 | `src/settings.rs` | Preferencias persistidas en `<SASORI_HOME>/settings.json` y aplicadas al terminal |
 | `src/keys.rs` | Atajos globales del workspace y del editor |
 | `src/services.rs` | Consulta de rama/worktree de git en segundo plano |
