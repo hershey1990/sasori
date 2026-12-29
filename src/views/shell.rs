@@ -58,11 +58,6 @@ struct PaletteState {
     selected: usize,
 }
 
-struct ProjectPrompt {
-    input: Entity<InputState>,
-    error: Option<SharedString>,
-}
-
 #[derive(Clone, Debug)]
 struct FilesMenu {
     x: Pixels,
@@ -352,7 +347,6 @@ impl FilesState {
 }
 
 enum Prompt {
-    AddProject(ProjectPrompt),
     FilesName(FilesNamePrompt),
     DeleteFile { rel: String, name: String, is_dir: bool },
     Close(ConfirmClose),
@@ -715,6 +709,7 @@ pub struct Shell {
     sidebar_list: ListState,
     notice: Option<SharedString>,
     creating: bool,
+    picking_folder: bool,
     palette: Option<PaletteState>,
     prompt: Option<Prompt>,
     tab_menu_open: bool,
@@ -773,6 +768,7 @@ impl Shell {
             sidebar_list: ListState::new(0, ListAlignment::Top, px(400.0)),
             notice: None,
             creating: false,
+            picking_folder: false,
             palette: None,
             prompt: None,
             tab_menu_open: false,
@@ -1623,53 +1619,66 @@ impl Shell {
         self.run_command(command, window, cx);
     }
 
+    /// Opens the OS folder picker, then adds the chosen folder as a project.
+    /// The picker runs on its own STA thread so the UI stays responsive and
+    /// Windows never re-enters GPUI while the dialog is open.
     fn open_project_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.prompt.is_some() {
+        if self.picking_folder || self.prompt.is_some() {
             return;
         }
         self.selector_open = false;
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Folder path"));
-        cx.subscribe_in(&input, window, |this, _input, event: &InputEvent, window, cx| match event {
-            InputEvent::PressEnter { .. } => this.submit_project_prompt(window, cx),
-            _ => {}
-        })
-        .detach();
-        input.update(cx, |state, cx| {
-            let default = std::env::current_dir().map(|path| path.to_string_lossy().into_owned()).unwrap_or_default();
-            state.set_value(default, window, cx);
-            state.focus(window, cx);
-        });
-        self.prompt = Some(Prompt::AddProject(ProjectPrompt { input, error: None }));
         self.tab_menu_open = false;
-        cx.notify();
-    }
-
-    fn submit_project_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Prompt::AddProject(prompt)) = self.prompt.as_ref() else { return };
-        let path = prompt.input.read(cx).value().trim().to_owned();
-        if path.is_empty() {
-            if let Some(Prompt::AddProject(prompt)) = self.prompt.as_mut() {
-                prompt.error = Some("Enter a folder path.".into());
-            }
+        self.picking_folder = true;
+        let owner = crate::folder_picker::owner_window();
+        let (sender, receiver) = async_channel::bounded(1);
+        if let Err(error) = std::thread::Builder::new().name("sasori-folder-picker".to_owned()).spawn(move || {
+            let _ = sender.send_blocking(crate::folder_picker::pick_folder(owner));
+        }) {
+            self.picking_folder = false;
+            self.notice = Some(format!("Couldn't start the folder picker: {error}").into());
             cx.notify();
             return;
         }
-        let input = prompt.input.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = receiver.recv().await.unwrap_or_else(|_| Err("The folder picker closed unexpectedly.".to_owned()));
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.picking_folder = false;
+                match result {
+                    Ok(Some(path)) => this.add_project_path(path.to_string_lossy().into_owned(), window, cx),
+                    Ok(None) => {
+                        this.focus_active_terminal(window, cx);
+                        if this.workspace.active_terminal().is_none() {
+                            this.restore_root_focus(window, cx);
+                        }
+                    }
+                    Err(error) => this.notice = Some(format!("Couldn't open the folder picker: {error}").into()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn add_project_path(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        let path = path.trim().to_owned();
+        if path.is_empty() {
+            self.notice = Some("Choose a project folder.".into());
+            cx.notify();
+            return;
+        }
         let check_path = path.clone();
         let task = cx.background_executor().spawn(async move { std::path::Path::new(&check_path).is_dir() });
         cx.spawn_in(window, async move |this, cx| {
             let exists = task.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 if !exists {
-                    if let Some(Prompt::AddProject(prompt)) = this.prompt.as_mut() {
-                        prompt.error = Some("That folder doesn't exist.".into());
-                    }
+                    this.notice = Some("That folder doesn't exist.".into());
                     cx.notify();
                     return;
                 }
                 let (_, space_id) = this.workspace.add_project("", &path, None);
                 this.workspace.select_space(&space_id);
-                this.prompt = None;
                 this.rebuild_sidebar();
                 this.refresh_project_info(window, cx);
                 this.persist_workspace(window, cx);
@@ -1678,11 +1687,11 @@ impl Shell {
                 if this.workspace.active_terminal().is_none() {
                     this.restore_root_focus(window, cx);
                 }
-                input.update(cx, |state, cx| state.blur(window, cx));
                 cx.notify();
             });
         })
         .detach();
+        cx.notify();
     }
 
     fn close_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -4858,7 +4867,7 @@ impl Shell {
             .child(search)
             .child(self.sidebar_toggle(true, cx));
 
-        let add_enabled = self.connection.can_act();
+        let add_enabled = self.connection.can_act() && !self.picking_folder;
         let projects_header = div()
             .flex()
             .flex_none()
@@ -6114,53 +6123,6 @@ impl Shell {
     fn prompt_overlay(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let prompt = self.prompt.as_ref()?;
         match prompt {
-            Prompt::AddProject(project_prompt) => {
-                let input = project_prompt.input.clone();
-                let error = project_prompt.error.clone();
-                Some(
-                    div()
-                        .id("project-prompt-overlay")
-                        .absolute()
-                        .size_full()
-                        .top_0()
-                        .left_0()
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .pt(px(96.0))
-                        .bg(scrim())
-                        .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.close_prompt(window, cx)))
-                        .child(
-                            div()
-                                .id("project-prompt")
-                                .w(px(460.0))
-                                .flex()
-                                .flex_col()
-                                .gap_2()
-                                .p_4()
-                                .rounded(px(8.0))
-                                .border_1()
-                                .border_color(color(observed::BORDER))
-                                .bg(color(observed::SURFACE_STATUS))
-                                .shadow_lg()
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .child(div().font_weight(FontWeight::SEMIBOLD).child("Add project folder"))
-                                .child(div().text_color(color(observed::TEXT_MUTED)).child("Sasori groups terminals and tabs under this folder. Local folders only."))
-                                .child(div().flex().items_center().px_2().py_1().rounded(px(declared::RADIUS_CONTROL)).border_1().border_color(color(observed::BORDER)).bg(color(observed::SURFACE_TERMINAL)).child(Input::new(&input)))
-                                .children(error.map(|error| div().text_color(color(declared::STATUS_ERROR)).child(error)))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .justify_end()
-                                        .gap_2()
-                                        .child(button("project-cancel", "Cancel", true, cx.listener(|this, _, window, cx| this.close_prompt(window, cx))))
-                                        .child(button("project-add", "Add project", true, cx.listener(|this, _, window, cx| this.submit_project_prompt(window, cx)))),
-                                ),
-                        )
-                        .into_any_element(),
-                )
-            }
             Prompt::FilesName(files_prompt) => {
                 let input = files_prompt.input.clone();
                 let error = files_prompt.error.clone();
@@ -7055,28 +7017,30 @@ mod tests {
             });
         });
         shell.read_with(cx, |shell, _| assert!(shell.palette.is_none()));
-
-        cx.update(|window, app| shell.update(app, |shell, cx| shell.open_project_prompt(window, cx)));
-        shell.read_with(cx, |shell, _| assert!(matches!(shell.prompt, Some(Prompt::AddProject(_)))));
-        cx.update(|window, app| shell.update(app, |shell, cx| shell.close_prompt(window, cx)));
-        shell.read_with(cx, |shell, _| assert!(shell.prompt.is_none()));
     }
 
     #[gpui::test]
-    fn add_project_prompt_adds_an_existing_folder(cx: &mut TestAppContext) {
+    fn add_project_path_adds_an_existing_folder(cx: &mut TestAppContext) {
         let dir = crate::test_tmp().join(format!("corte2-shell-project-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let (shell, cx) = loaded_shell(cx);
+        let missing = crate::test_tmp().join("corte2-missing-folder");
+        let _ = std::fs::remove_dir_all(&missing);
         cx.update(|window, app| {
             shell.update(app, |shell, cx| {
-                shell.open_project_prompt(window, cx);
-                if let Some(Prompt::AddProject(prompt)) = shell.prompt.as_ref() {
-                    prompt.input.update(cx, |state, cx| state.set_value(dir.to_string_lossy().as_ref(), window, cx));
-                }
+                shell.add_project_path(missing.to_string_lossy().into_owned(), window, cx);
             });
         });
-        cx.update(|window, app| shell.update(app, |shell, cx| shell.submit_project_prompt(window, cx)));
+        cx.run_until_parked();
+        shell.read_with(cx, |shell, _| {
+            assert!(shell.notice.as_deref().is_some_and(|notice| notice.contains("doesn't exist")));
+        });
+        cx.update(|window, app| {
+            shell.update(app, |shell, cx| {
+                shell.add_project_path(dir.to_string_lossy().into_owned(), window, cx);
+            });
+        });
         cx.run_until_parked();
         shell.read_with(cx, |shell, _| {
             assert!(shell.workspace.projects.iter().any(|project| project.name == "corte2-shell-project" || std::path::Path::new(&project.path) == dir));

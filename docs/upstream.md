@@ -34,6 +34,7 @@ Revisar al sincronizar con upstream:
 | `src/views/shell.rs` | Shell del workspace: sidebar, tabs, panes, Files/Search, dock de editor, paleta, diálogos y persistencia |
 | `src/syntax.rs` | Adaptador de syntect y paleta para el resaltado del editor nativo |
 | `src/files.rs` | Árbol, búsqueda, guardado atómico y watcher de archivos |
+| `src/folder_picker.rs` | Selector de carpetas nativo del sistema para agregar proyectos |
 | `src/keys.rs` | Atajos globales del workspace y del editor |
 | `src/services.rs` | Consulta de rama/worktree de git en segundo plano |
 
