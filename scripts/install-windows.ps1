@@ -42,6 +42,20 @@ function Install-SasoriFiles($Binary, $Destination) {
     }
 }
 
+function Update-ShellIcon($Path) {
+    if (-not ('Sasori.ShellNotify' -as [type])) {
+        Add-Type -Namespace Sasori -Name ShellNotify -MemberDefinition @"
+[DllImport("shell32.dll", CharSet=CharSet.Unicode)]
+public static extern void SHChangeNotify(uint wEventId, uint uFlags, string dwItem1, string dwItem2);
+[DllImport("shell32.dll")]
+public static extern void SHChangeNotify(uint wEventId, uint uFlags, IntPtr dwItem1, IntPtr dwItem2);
+"@
+    }
+    # Explorer caches taskbar and shortcut icons by path; tell it the icon changed.
+    [Sasori.ShellNotify]::SHChangeNotify(0x00002000, 0x0005, $Path, $null)
+    [Sasori.ShellNotify]::SHChangeNotify(0x08000000, 0, [IntPtr]::Zero, [IntPtr]::Zero)
+}
+
 # Dot-sourcing exposes only the file operation for isolated installer tests.
 if ($MyInvocation.InvocationName -eq '.') { return }
 $ErrorActionPreference = "Stop"
@@ -53,17 +67,23 @@ try {
     if ($LASTEXITCODE) { throw "Sasori build failed (exit $LASTEXITCODE)." }
     $dir = Join-Path $env:LOCALAPPDATA "Programs\Sasori"
     Install-SasoriFiles "target\release\sasori.exe" $dir
+    Update-ShellIcon (Join-Path $dir "Sasori.exe")
 } finally {
     Pop-Location
 }
 
 $menuDir = [Environment]::GetFolderPath("Programs")
 New-Item -ItemType Directory -Path $menuDir -Force | Out-Null
-$menu = Join-Path $menuDir "Sasori.lnk"
-$link = (New-Object -ComObject WScript.Shell).CreateShortcut($menu)
-$link.TargetPath = Join-Path $dir "Sasori.exe"
-$link.WorkingDirectory = $env:USERPROFILE
-$link.Description = "Sasori, a desktop front-end for herdr-core"
-$link.IconLocation = "$(Join-Path $dir 'Sasori.exe'),0"
-$link.Save()
+foreach ($shortcutDir in @($menuDir, [Environment]::GetFolderPath("Desktop"))) {
+    if ([string]::IsNullOrWhiteSpace($shortcutDir)) { continue }
+    New-Item -ItemType Directory -Path $shortcutDir -Force | Out-Null
+    $menu = Join-Path $shortcutDir "Sasori.lnk"
+    $link = (New-Object -ComObject WScript.Shell).CreateShortcut($menu)
+    $link.TargetPath = Join-Path $dir "Sasori.exe"
+    $link.WorkingDirectory = $env:USERPROFILE
+    $link.Description = "Sasori, a desktop front-end for herdr-core"
+    $link.IconLocation = "$(Join-Path $dir 'Sasori.exe'),0"
+    $link.Save()
+    Update-ShellIcon $menu
+}
 Write-Host "Installed Sasori at $dir. Quit and reopen Sasori to use the new build."

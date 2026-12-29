@@ -6,18 +6,22 @@
 use super::icons;
 use super::widgets::{attention, button, color, scrim, status_dot, status_dot_sized};
 use crate::action::ShellAction;
+use crate::files::{self, FsWatcher, LoadedFile, RepoStatus, SaveError, SearchOptions, SearchOutcome, TreeEntry};
+use crate::syntax;
 use crate::terminal::{TerminalEvent, TerminalView};
 use crate::theme::{self, declared, observed};
 use gpui::{prelude::FluentBuilder as _, *};
-use gpui_base::input::{Input, InputEvent, InputState};
+use gpui_base::input::{Editor, EditorState, Input, InputEditorStyle, InputEvent, InputState, Position, RopeExt as _};
 use sasori_domain::{
-    AgentState, AgentStatus, Change, ConnectionState, PaneNode, SplitAxis, Tab, Terminal, TerminalId, TerminalStore, Workspace,
-    WORKSPACE_DOC,
+    AgentState, AgentStatus, Change, ConnectionState, DEFAULT_EDITOR_WIDTH, DEFAULT_FILES_WIDTH, DEFAULT_SEARCH_WIDTH,
+    DEFAULT_SIDEBAR_WIDTH, PaneNode, SplitAxis, Tab, Terminal, TerminalId, TerminalStore, Workspace, WORKSPACE_DOC,
 };
 use sasori_protocol::{Core, Session, SessionEvent};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 const SIZE_HINT: (u16, u16) = (120, 40);
 const SIDEBAR_PROJECT_HEIGHT: f32 = 33.0;
@@ -28,8 +32,20 @@ const SIDEBAR_CARD_BOTTOM_HEIGHT: f32 = 11.0;
 const SIDEBAR_WORKTREE_HEIGHT: f32 = 48.0;
 const SIDEBAR_MACHINE_HEIGHT: f32 = 30.0;
 const TAB_BAR_HEIGHT: f32 = 34.0;
-const FILES_PANEL_WIDTH: f32 = 240.0;
+const FILES_HEADER_HEIGHT: f32 = 32.0;
+const FILES_ROW_HEIGHT: f32 = 22.0;
+const FILES_NAV_HEIGHT: f32 = 34.0;
 const NARROW_VIEWPORT: f32 = 1000.0;
+const SIDEBAR_MIN_WIDTH: f32 = 180.0;
+const SIDEBAR_MAX_WIDTH: f32 = 420.0;
+const INSPECTOR_MIN_WIDTH: f32 = 200.0;
+const INSPECTOR_MAX_WIDTH: f32 = 720.0;
+const EDITOR_MIN_WIDTH: f32 = 360.0;
+const EDITOR_MAX_WIDTH: f32 = 800.0;
+/// Below this viewport width the editor takes the inspector slot instead of
+/// sitting side by side with Files/Search.
+const EDITOR_SPLIT_VIEWPORT: f32 = 1180.0;
+const CENTER_MIN_WIDTH: f32 = 320.0;
 
 struct Attached {
     view: Entity<TerminalView>,
@@ -45,6 +61,116 @@ struct PaletteState {
 struct ProjectPrompt {
     input: Entity<InputState>,
     error: Option<SharedString>,
+}
+
+#[derive(Clone, Debug)]
+struct FilesMenu {
+    x: Pixels,
+    y: Pixels,
+    rel: String,
+    name: String,
+    is_dir: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FilesMenuAction {
+    Open,
+    NewFile,
+    NewFolder,
+    NewScratch,
+    Rename,
+    Delete,
+    Cut,
+    Copy,
+    Paste,
+    CopyPath,
+    Reveal,
+    OpenTerminal,
+}
+
+impl FilesMenuAction {
+    fn id(self) -> &'static str {
+        match self {
+            Self::Open => "open",
+            Self::NewFile => "new-file",
+            Self::NewFolder => "new-folder",
+            Self::NewScratch => "new-scratch",
+            Self::Rename => "rename",
+            Self::Delete => "delete",
+            Self::Cut => "cut",
+            Self::Copy => "copy",
+            Self::Paste => "paste",
+            Self::CopyPath => "copy-path",
+            Self::Reveal => "reveal",
+            Self::OpenTerminal => "open-terminal",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Open => "Open",
+            Self::NewFile => "New file",
+            Self::NewFolder => "New folder",
+            Self::NewScratch => "New scratch file",
+            Self::Rename => "Rename",
+            Self::Delete => "Delete",
+            Self::Cut => "Cut",
+            Self::Copy => "Copy",
+            Self::Paste => "Paste",
+            Self::CopyPath => "Copy path",
+            Self::Reveal => "Reveal in Explorer",
+            Self::OpenTerminal => "Open in terminal",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FilesClipMode {
+    Copy,
+    Cut,
+}
+
+#[derive(Clone, Debug)]
+struct FileClipboard {
+    root: String,
+    rel: String,
+    #[allow(dead_code)]
+    name: String,
+    #[allow(dead_code)]
+    is_dir: bool,
+    mode: FilesClipMode,
+}
+
+#[derive(Clone, Debug)]
+enum FilesNameKind {
+    NewFile { dir: String },
+    NewFolder { dir: String },
+    Rename { rel: String },
+}
+
+#[derive(Clone, Debug)]
+struct FilesNamePrompt {
+    kind: FilesNameKind,
+    input: Entity<InputState>,
+    error: Option<SharedString>,
+}
+
+enum FilesOpDone {
+    NewFile(String),
+    NewFolder(String),
+    Renamed { old_rel: String, new_rel: String },
+}
+
+fn rel_parent(rel: &str) -> String {
+    rel.rsplit_once('/').map(|(parent, _)| parent.to_owned()).unwrap_or_default()
+}
+
+fn replace_rel_prefix(rel: &str, old: &str, new: &str) -> Option<String> {
+    if rel == old {
+        Some(new.to_owned())
+    } else {
+        rel.strip_prefix(&format!("{old}/")).map(|rest| format!("{new}/{rest}"))
+    }
 }
 
 #[derive(Clone)]
@@ -70,9 +196,167 @@ impl ConfirmClose {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum FileAction {
+    Close,
+    Open { rel: String, line: Option<usize> },
+    Reload { rel: String, line: Option<usize> },
+}
+
+enum OpenFileView {
+    Loading { rel: String, name: String },
+    Error { rel: String, name: String, message: String },
+    Ready(OpenFile),
+}
+
+struct OpenFile {
+    rel: String,
+    name: String,
+    path: PathBuf,
+    editor: Entity<EditorState>,
+    disk_bytes: Vec<u8>,
+    saved_text: String,
+    crlf: bool,
+    bom: bool,
+    dirty: bool,
+    saving: bool,
+    save_error: Option<String>,
+    external: Option<String>,
+    saved: bool,
+    language: &'static str,
+    _subscription: Subscription,
+    _observer: Subscription,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EditorBarMode {
+    Find,
+    GoToLine,
+}
+
+struct EditorBar {
+    mode: EditorBarMode,
+    input: Entity<InputState>,
+    error: Option<SharedString>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InspectorMode {
+    Files,
+    Search,
+}
+
+#[derive(Clone, Debug, Default)]
+struct TreeNode {
+    loaded: bool,
+    loading: bool,
+    error: Option<String>,
+    entries: Vec<TreeEntry>,
+}
+
+#[derive(Clone, Debug)]
+enum TreeRowKind {
+    Dir { expanded: bool, linked: bool },
+    File,
+    Message { text: String, retry: Option<String>, error: bool },
+}
+
+#[derive(Clone, Debug)]
+struct TreeRow {
+    depth: usize,
+    name: String,
+    rel: String,
+    kind: TreeRowKind,
+    status: Option<char>,
+    ignored: bool,
+}
+
+#[derive(Clone, Debug)]
+enum SearchStatus {
+    Idle,
+    Loading,
+    Ready(SearchOutcome),
+    Error(String),
+}
+
+#[derive(Clone, Debug)]
+enum SearchRow {
+    File { index: usize, collapsed: bool },
+    Match { file: usize, match_index: usize },
+}
+
+struct FilesState {
+    root: Option<String>,
+    generation: u64,
+    nodes: HashMap<String, TreeNode>,
+    expanded: HashSet<String>,
+    rows: Vec<TreeRow>,
+    tree_list: ListState,
+    git: RepoStatus,
+    git_generation: u64,
+    mode: InspectorMode,
+    search_input: Option<Entity<InputState>>,
+    search_include_input: Option<Entity<InputState>>,
+    search_exclude_input: Option<Entity<InputState>>,
+    query: String,
+    case_sensitive: bool,
+    regex: bool,
+    include: String,
+    exclude: String,
+    filters_open: bool,
+    search_status: SearchStatus,
+    search_collapsed: HashSet<String>,
+    search_rows: Vec<SearchRow>,
+    search_list: ListState,
+    search_generation: u64,
+    open_file: Option<OpenFileView>,
+    save_generation: u64,
+    watcher: Option<FsWatcher>,
+    watched_dirs: HashSet<PathBuf>,
+    watch_task: Option<Task<()>>,
+}
+
+impl FilesState {
+    fn new() -> Self {
+        Self {
+            root: None,
+            generation: 0,
+            nodes: HashMap::new(),
+            expanded: HashSet::new(),
+            rows: Vec::new(),
+            tree_list: ListState::new(0, ListAlignment::Top, px(400.0)),
+            git: RepoStatus::default(),
+            git_generation: 0,
+            mode: InspectorMode::Files,
+            search_input: None,
+            search_include_input: None,
+            search_exclude_input: None,
+            query: String::new(),
+            case_sensitive: false,
+            regex: false,
+            include: String::new(),
+            exclude: String::new(),
+            filters_open: false,
+            search_status: SearchStatus::Idle,
+            search_collapsed: HashSet::new(),
+            search_rows: Vec::new(),
+            search_list: ListState::new(0, ListAlignment::Top, px(400.0)),
+            search_generation: 0,
+            open_file: None,
+            save_generation: 0,
+            watcher: None,
+            watched_dirs: HashSet::new(),
+            watch_task: None,
+        }
+    }
+}
+
 enum Prompt {
     AddProject(ProjectPrompt),
+    FilesName(FilesNamePrompt),
+    DeleteFile { rel: String, name: String, is_dir: bool },
     Close(ConfirmClose),
+    DiscardFile { name: String, action: FileAction },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -254,6 +538,8 @@ enum Command {
     NewTerminal,
     SplitRight,
     SplitDown,
+    SplitLeft,
+    SplitUp,
     ClosePane,
     CloseTab,
     ToggleZoom,
@@ -263,6 +549,14 @@ enum Command {
     PrevTab,
     AddProject,
     ToggleFiles,
+    SearchFiles,
+    SaveFile,
+    OpenFile,
+    EditorFind,
+    EditorGoToLine,
+    EditorReload,
+    CloseEditor,
+    NewScratchFile,
     Refresh,
 }
 
@@ -271,6 +565,8 @@ impl Command {
         Command::NewTerminal,
         Command::SplitRight,
         Command::SplitDown,
+        Command::SplitLeft,
+        Command::SplitUp,
         Command::ClosePane,
         Command::CloseTab,
         Command::ToggleZoom,
@@ -280,14 +576,24 @@ impl Command {
         Command::PrevTab,
         Command::AddProject,
         Command::ToggleFiles,
+        Command::SearchFiles,
+        Command::SaveFile,
+        Command::OpenFile,
+        Command::EditorFind,
+        Command::EditorGoToLine,
+        Command::EditorReload,
+        Command::CloseEditor,
+        Command::NewScratchFile,
         Command::Refresh,
     ];
 
     fn label(self) -> &'static str {
         match self {
-            Self::NewTerminal => "New terminal",
-            Self::SplitRight => "Split pane right",
-            Self::SplitDown => "Split pane down",
+            Self::NewTerminal => "New terminal tab",
+            Self::SplitRight => "Split terminal right (same tab)",
+            Self::SplitDown => "Split terminal down (same tab)",
+            Self::SplitLeft => "Split terminal left (same tab)",
+            Self::SplitUp => "Split terminal up (same tab)",
             Self::ClosePane => "Close focused pane",
             Self::CloseTab => "Close current tab",
             Self::ToggleZoom => "Toggle pane zoom",
@@ -297,6 +603,14 @@ impl Command {
             Self::PrevTab => "Previous tab",
             Self::AddProject => "Add project folder",
             Self::ToggleFiles => "Toggle Files panel",
+            Self::SearchFiles => "Search in files",
+            Self::SaveFile => "Save file",
+            Self::OpenFile => "Open file in editor",
+            Self::EditorFind => "Find in file",
+            Self::EditorGoToLine => "Go to line",
+            Self::EditorReload => "Reload open file",
+            Self::CloseEditor => "Close editor",
+            Self::NewScratchFile => "New scratch file",
             Self::Refresh => "Refresh workspace",
         }
     }
@@ -306,6 +620,8 @@ impl Command {
             Self::NewTerminal => "Ctrl+Shift+T",
             Self::SplitRight => "Ctrl+Shift+E",
             Self::SplitDown => "Ctrl+Shift+D",
+            Self::SplitLeft => "",
+            Self::SplitUp => "",
             Self::ClosePane => "Ctrl+Shift+W",
             Self::CloseTab => "",
             Self::ToggleZoom => "Ctrl+Shift+Z",
@@ -315,7 +631,43 @@ impl Command {
             Self::PrevTab => "Ctrl+Shift+Tab",
             Self::AddProject => "",
             Self::ToggleFiles => "Ctrl+Shift+B",
+            Self::SearchFiles => "Ctrl+Alt+F",
+            Self::SaveFile => "Ctrl+S",
+            Self::OpenFile => "",
+            Self::EditorFind => "Ctrl+F",
+            Self::EditorGoToLine => "Ctrl+G",
+            Self::EditorReload => "",
+            Self::CloseEditor => "",
+            Self::NewScratchFile => "",
             Self::Refresh => "",
+        }
+    }
+
+    fn keywords(self) -> &'static str {
+        match self {
+            Self::NewTerminal => "new terminal tab create shell",
+            Self::SplitRight => "split right split terminal pane tab vertical right side",
+            Self::SplitDown => "split down split terminal pane tab horizontal down below",
+            Self::SplitLeft => "split left split terminal pane tab vertical left side",
+            Self::SplitUp => "split up split terminal pane tab horizontal up above",
+            Self::ClosePane => "close kill remove terminal pane",
+            Self::CloseTab => "close kill remove tab terminals",
+            Self::ToggleZoom => "zoom maximize focus terminal pane",
+            Self::FocusNextPane => "focus next terminal pane split",
+            Self::FocusPrevPane => "focus previous terminal pane split",
+            Self::NextTab => "next tab terminal",
+            Self::PrevTab => "previous tab terminal",
+            Self::AddProject => "add project folder workspace",
+            Self::ToggleFiles => "toggle hide show files sidebar",
+            Self::SearchFiles => "search find in files",
+            Self::SaveFile => "save write file editor",
+            Self::OpenFile => "open file editor files tree choose",
+            Self::EditorFind => "find search in file editor current",
+            Self::EditorGoToLine => "go to line goto editor current",
+            Self::EditorReload => "reload refresh open file editor",
+            Self::CloseEditor => "close editor file panel",
+            Self::NewScratchFile => "new scratch file note editor tmp",
+            Self::Refresh => "refresh reload workspace",
         }
     }
 }
@@ -326,6 +678,19 @@ struct PaneDrag {
     split_id: String,
     index: usize,
     axis: SplitAxis,
+    last: Point<Pixels>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SidebarEdge {
+    Left,
+    Right,
+    Editor,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct SidebarDrag {
+    edge: SidebarEdge,
     last: Point<Pixels>,
 }
 
@@ -355,7 +720,12 @@ pub struct Shell {
     tab_menu_open: bool,
     selector_open: bool,
     sidebar_collapsed: bool,
+    sidebar_drag: Option<SidebarDrag>,
     pane_drag: Option<PaneDrag>,
+    editor_bar: Option<EditorBar>,
+    files_menu: Option<FilesMenu>,
+    files_clipboard: Option<FileClipboard>,
+    files: FilesState,
     focus: FocusHandle,
     _window_observers: Vec<Subscription>,
 }
@@ -408,7 +778,12 @@ impl Shell {
             tab_menu_open: false,
             selector_open: false,
             sidebar_collapsed: false,
+            sidebar_drag: None,
             pane_drag: None,
+            editor_bar: None,
+            files_menu: None,
+            files_clipboard: None,
+            files: FilesState::new(),
             focus,
             _window_observers: Vec::new(),
         };
@@ -717,13 +1092,17 @@ impl Shell {
 
     /// Starts the machine's own shell in a new tab of the active space.
     fn new_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.spawn_terminal(None, window, cx);
+    }
+
+    fn spawn_terminal(&mut self, cwd_override: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(core) = self.core.clone().filter(|_| self.can_create()) else { return };
         self.creating = true;
         self.notice = None;
         let display = crate::terminal::initial_display(window);
-        let cwd = self
-            .active_space_folder()
+        let cwd = cwd_override
             .filter(|folder| !folder.trim().is_empty())
+            .or_else(|| self.active_space_folder().filter(|folder| !folder.trim().is_empty()))
             .or_else(|| self.active_terminal().and_then(|address| self.store.position(&TerminalId::new(address)).and_then(|row| self.store.get(row)).map(|t| t.cwd.clone())).filter(|cwd| !cwd.trim().is_empty()))
             .or_else(|| std::env::home_dir().map(|home| home.to_string_lossy().into_owned()));
         let cwd_for_run = cwd.clone();
@@ -766,7 +1145,7 @@ impl Shell {
         cx.notify();
     }
 
-    fn split_active(&mut self, axis: SplitAxis, window: &mut Window, cx: &mut Context<Self>) {
+    fn split_active(&mut self, axis: SplitAxis, before: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(core) = self.core.clone().filter(|_| self.can_create()) else { return };
         let Some((space, tab)) = self.workspace.active_tab().map(|(space, tab)| (space.clone(), tab.clone())) else { return };
         let Some(target_pane) = tab.focused_pane_id() else { return };
@@ -789,7 +1168,12 @@ impl Shell {
                             if this.workspace.tab_for_terminal(&address).is_some() {
                                 this.workspace.forget_terminal(&address);
                             }
-                            if this.workspace.split_pane(&space_id, &tab_id, &target_pane, axis, &address).is_none() {
+                            let split = if before {
+                                this.workspace.split_pane_before(&space_id, &tab_id, &target_pane, axis, &address)
+                            } else {
+                                this.workspace.split_pane(&space_id, &tab_id, &target_pane, axis, &address)
+                            };
+                            if split.is_none() {
                                 this.workspace.add_terminal_tab(
                                     &Terminal {
                                         id: TerminalId::new(address.clone()),
@@ -1185,7 +1569,12 @@ impl Shell {
         Command::ALL
             .iter()
             .copied()
-            .filter(|command| query.is_empty() || command.label().to_lowercase().contains(&query) || command.shortcut().to_lowercase().contains(&query))
+            .filter(|command| {
+                query.is_empty()
+                    || command.label().to_lowercase().contains(&query)
+                    || command.shortcut().to_lowercase().contains(&query)
+                    || command.keywords().contains(&query)
+            })
             .collect()
     }
 
@@ -1297,7 +1686,15 @@ impl Shell {
     }
 
     fn close_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let discard_open = matches!(self.prompt, Some(Prompt::DiscardFile { .. }));
         self.prompt = None;
+        if discard_open
+            && let Some(OpenFileView::Ready(file)) = &self.files.open_file
+        {
+            file.editor.update(cx, |state, cx| state.focus(window, cx));
+            cx.notify();
+            return;
+        }
         self.focus_active_terminal(window, cx);
         if self.workspace.active_terminal().is_none() {
             self.restore_root_focus(window, cx);
@@ -1308,8 +1705,10 @@ impl Shell {
     fn run_command(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
         match command {
             Command::NewTerminal => self.new_terminal(window, cx),
-            Command::SplitRight => self.split_active(SplitAxis::Row, window, cx),
-            Command::SplitDown => self.split_active(SplitAxis::Column, window, cx),
+            Command::SplitRight => self.split_active(SplitAxis::Row, false, window, cx),
+            Command::SplitDown => self.split_active(SplitAxis::Column, false, window, cx),
+            Command::SplitLeft => self.split_active(SplitAxis::Row, true, window, cx),
+            Command::SplitUp => self.split_active(SplitAxis::Column, true, window, cx),
             Command::ClosePane => self.request_close_pane(window, cx),
             Command::CloseTab => self.request_close_tab(window, cx),
             Command::ToggleZoom => self.toggle_zoom(window, cx),
@@ -1319,6 +1718,14 @@ impl Shell {
             Command::PrevTab => self.cycle_tab(false, window, cx),
             Command::AddProject => self.open_project_prompt(window, cx),
             Command::ToggleFiles => self.toggle_files(window, cx),
+            Command::SearchFiles => self.open_search(window, cx),
+            Command::SaveFile => self.save_open_file(window, cx),
+            Command::OpenFile => self.choose_file_in_editor(window, cx),
+            Command::EditorFind => self.open_editor_find(window, cx),
+            Command::EditorGoToLine => self.open_editor_go_to_line(window, cx),
+            Command::EditorReload => self.request_reload_open_file(window, cx),
+            Command::CloseEditor => self.close_open_file(window, cx),
+            Command::NewScratchFile => self.create_scratch_file(window, cx),
             Command::Refresh => self.refresh_after_activation(window, cx),
         }
     }
@@ -1329,12 +1736,20 @@ impl Shell {
             "terminal.new" => self.new_terminal(window, cx),
             "palette.open" => self.open_palette(window, cx),
             "pane.close" => self.request_close_pane(window, cx),
-            "pane.split_right" => self.split_active(SplitAxis::Row, window, cx),
-            "pane.split_down" => self.split_active(SplitAxis::Column, window, cx),
+            "pane.split_right" => self.split_active(SplitAxis::Row, false, window, cx),
+            "pane.split_down" => self.split_active(SplitAxis::Column, false, window, cx),
+            "pane.split_left" => self.split_active(SplitAxis::Row, true, window, cx),
+            "pane.split_up" => self.split_active(SplitAxis::Column, true, window, cx),
             "pane.zoom" => self.toggle_zoom(window, cx),
             "pane.focus_next" => self.focus_adjacent(true, window, cx),
             "pane.focus_prev" => self.focus_adjacent(false, window, cx),
             "pane.files_toggle" => self.toggle_files(window, cx),
+            "files.search" => self.open_search(window, cx),
+            "files.save" => self.save_open_file(window, cx),
+            "editor.find" => self.open_editor_find(window, cx),
+            "editor.go_to_line" => self.open_editor_go_to_line(window, cx),
+            "editor.reload" => self.request_reload_open_file(window, cx),
+            "editor.close" => self.close_open_file(window, cx),
             "pane.resize_left" => self.resize_focused_pane(-0.05, window, cx),
             "pane.resize_right" => self.resize_focused_pane(0.05, window, cx),
             "tab.next" => self.cycle_tab(true, window, cx),
@@ -1365,8 +1780,34 @@ impl Shell {
         }
     }
 
-    fn root_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn root_mouse_move(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
         if event.pressed_button != Some(MouseButton::Left) {
+            return;
+        }
+        if let Some(SidebarDrag { edge, last }) = self.sidebar_drag {
+            let delta = f32::from(event.position.x - last.x);
+            if let Some(drag) = self.sidebar_drag.as_mut() {
+                drag.last = event.position;
+            }
+            let viewport = window.viewport_size().width.as_f32();
+            match edge {
+                SidebarEdge::Left => {
+                    let next = clamp_sidebar_width(self.sidebar_width(viewport) + delta, viewport);
+                    self.workspace.sidebar_width = next;
+                }
+                SidebarEdge::Right => {
+                    let sidebar = if self.sidebar_collapsed { 0.0 } else { self.sidebar_width(viewport) };
+                    let next = clamp_inspector_width(self.inspector_width(viewport) - delta, viewport, sidebar);
+                    self.set_inspector_width(next);
+                }
+                SidebarEdge::Editor => {
+                    let sidebar = if self.sidebar_collapsed { 0.0 } else { self.sidebar_width(viewport) };
+                    let inspector = if self.files_panel_visible(viewport) { self.inspector_width(viewport) } else { 0.0 };
+                    let next = clamp_editor_width(self.editor_panel_width(viewport) - delta, viewport, sidebar, inspector);
+                    self.workspace.editor_width = next;
+                }
+            }
+            cx.notify();
             return;
         }
         let Some(drag) = self.pane_drag.as_mut() else { return };
@@ -1382,7 +1823,9 @@ impl Shell {
     }
 
     fn root_mouse_up(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if event.button == MouseButton::Left && self.pane_drag.take().is_some() {
+        let sidebar_drag = self.sidebar_drag.take().is_some();
+        let pane_drag = event.button == MouseButton::Left && self.pane_drag.take().is_some();
+        if sidebar_drag || pane_drag {
             self.persist_workspace(window, cx);
             cx.notify();
         }
@@ -1402,6 +1845,13 @@ impl Shell {
                 cx.stop_propagation();
             } else if self.tab_menu_open {
                 self.tab_menu_open = false;
+                cx.notify();
+                cx.stop_propagation();
+            } else if self.editor_bar.is_some() {
+                self.close_editor_bar(window, cx);
+                cx.stop_propagation();
+            } else if self.files_menu.is_some() {
+                self.files_menu = None;
                 cx.notify();
                 cx.stop_propagation();
             }
@@ -1461,64 +1911,2674 @@ impl Shell {
         )
     }
 
-    fn files_panel(&self, cx: &mut Context<Self>) -> Option<Div> {
-        if !self.workspace.files_visible {
-            return None;
+    fn sidebar_width(&self, viewport: f32) -> f32 {
+        let stored = self.workspace.sidebar_width;
+        let stored = if stored.is_finite() && stored > 0.0 { stored } else { DEFAULT_SIDEBAR_WIDTH };
+        clamp_sidebar_width(stored, viewport)
+    }
+
+    fn files_panel_visible(&self, viewport: f32) -> bool {
+        self.workspace.files_visible
+            && viewport >= NARROW_VIEWPORT
+            && (self.files.open_file.is_none() || viewport >= EDITOR_SPLIT_VIEWPORT)
+    }
+
+    fn editor_panel_visible(&self, viewport: f32) -> bool {
+        self.files.open_file.is_some() && viewport >= NARROW_VIEWPORT
+    }
+
+    fn inspector_width(&self, viewport: f32) -> f32 {
+        let (stored, default) = match self.files.mode {
+            InspectorMode::Search => (self.workspace.search_width, DEFAULT_SEARCH_WIDTH),
+            InspectorMode::Files => (self.workspace.files_width, DEFAULT_FILES_WIDTH),
+        };
+        let stored = if stored.is_finite() && stored > 0.0 { stored } else { default };
+        let sidebar = if self.sidebar_collapsed { 0.0 } else { self.sidebar_width(viewport) };
+        clamp_inspector_width(stored, viewport, sidebar)
+    }
+
+    fn set_inspector_width(&mut self, width: f32) {
+        match self.files.mode {
+            InspectorMode::Search => self.workspace.search_width = width,
+            InspectorMode::Files => self.workspace.files_width = width,
         }
-        let space = self.workspace.active_space_ref();
-        let folder = space.map(|space| space.folder.clone()).unwrap_or_default();
-        let name = self
+    }
+
+    fn files_panel_width(&self) -> f32 {
+        match self.files.mode {
+            InspectorMode::Search => {
+                let stored = self.workspace.search_width;
+                if stored.is_finite() && stored > 0.0 { stored } else { DEFAULT_SEARCH_WIDTH }
+            }
+            InspectorMode::Files => {
+                let stored = self.workspace.files_width;
+                if stored.is_finite() && stored > 0.0 { stored } else { DEFAULT_FILES_WIDTH }
+            }
+        }
+    }
+
+    fn editor_panel_width(&self, viewport: f32) -> f32 {
+        let stored = self.workspace.editor_width;
+        let stored = if stored.is_finite() && stored > 0.0 { stored } else { DEFAULT_EDITOR_WIDTH };
+        let sidebar = if self.sidebar_collapsed { 0.0 } else { self.sidebar_width(viewport) };
+        let inspector = if self.files_panel_visible(viewport) { self.inspector_width(viewport) } else { 0.0 };
+        clamp_editor_width(stored, viewport, sidebar, inspector)
+    }
+
+    fn resize_handle(&mut self, edge: SidebarEdge, cx: &mut Context<Self>) -> Stateful<Div> {
+        let active = self.sidebar_drag.is_some_and(|drag| drag.edge == edge);
+        let (id, selector) = match edge {
+            SidebarEdge::Left => ("sidebar-resize", "sidebar-resize"),
+            SidebarEdge::Right => ("inspector-resize", "inspector-resize"),
+            SidebarEdge::Editor => ("editor-resize", "editor-resize"),
+        };
+        let mut handle = div()
+            .id(id)
+            .debug_selector(move || selector.to_owned())
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .w(px(7.0))
+            .cursor_col_resize()
+            .hover(|style| style.bg(color(observed::RESIZE_HANDLE)))
+            .when(active, |style| style.bg(color(observed::RESIZE_HANDLE)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.pane_drag = None;
+                    this.sidebar_drag = Some(SidebarDrag { edge, last: event.position });
+                    cx.notify();
+                }),
+            );
+        handle = match edge {
+            SidebarEdge::Left => handle.right(px(-3.0)),
+            SidebarEdge::Right | SidebarEdge::Editor => handle.left(px(-3.0)),
+        };
+        handle
+    }
+
+    fn files_root_for_active(&self) -> Option<String> {
+        let space = self.workspace.active_space_ref()?;
+        if !space.folder.trim().is_empty() {
+            return Some(space.folder.clone());
+        }
+        space
+            .project_id
+            .as_deref()
+            .and_then(|id| self.workspace.project(id))
+            .map(|project| project.path.clone())
+            .filter(|path| !path.trim().is_empty())
+    }
+
+    fn files_project_name(&self) -> String {
+        let project = self
             .workspace
             .active_space_ref()
             .and_then(|space| space.project_id.as_deref())
             .and_then(|id| self.workspace.project(id))
             .map(|project| project.name.clone())
-            .or_else(|| folder.rsplit(['/', '\\']).next().map(str::to_owned))
-            .filter(|name| !name.is_empty())
-            .unwrap_or_else(|| "Files".to_owned());
-        let branch = self
-            .workspace
-            .active_space_ref()
-            .and_then(|space| space.project_id.as_deref())
-            .and_then(|id| self.project_info.get(id))
-            .and_then(|info| info.branch.clone());
+            .filter(|name| !name.trim().is_empty());
+        project
+            .or_else(|| self.files.root.as_deref().map(path_basename).filter(|name| !name.is_empty()).map(str::to_owned))
+            .unwrap_or_else(|| "Files".to_owned())
+    }
+
+    fn sync_files_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let root = self.files_root_for_active();
+        if self.files.root != root {
+            self.reset_files_root(root, window, cx);
+        }
+        if self.files.mode == InspectorMode::Search && self.files.search_input.is_none() {
+            self.ensure_search_inputs(window, cx);
+        }
+    }
+
+    fn reset_files_root(&mut self, root: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.files.generation = self.files.generation.wrapping_add(1);
+        self.files.git_generation = self.files.git_generation.wrapping_add(1);
+        self.files.search_generation = self.files.search_generation.wrapping_add(1);
+        self.files.root = root;
+        self.files.nodes.clear();
+        self.files.expanded.clear();
+        self.files.rows.clear();
+        self.files.tree_list.reset(0);
+        self.files.git = RepoStatus::default();
+        self.files.search_status = SearchStatus::Idle;
+        self.files.search_rows.clear();
+        self.files.search_list.reset(0);
+        self.files.search_collapsed.clear();
+        self.files.watcher = None;
+        self.files.watched_dirs.clear();
+        self.files.watch_task = None;
+        let keep_dirty = matches!(self.files.open_file.as_ref(), Some(OpenFileView::Ready(file)) if file.dirty);
+        if !keep_dirty {
+            self.files.open_file = None;
+            self.dismiss_editor_bar(cx);
+        }
+        if self.files.root.is_some() {
+            self.files.nodes.insert(String::new(), TreeNode { loading: true, ..Default::default() });
+            self.load_dir("", window, cx);
+            self.load_git_status(window, cx);
+            self.ensure_watcher(window, cx);
+            if !self.files.query.trim().is_empty() {
+                self.start_search(0, window, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn load_dir(&mut self, rel: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.files.root.clone() else { return };
+        let rel = rel.to_owned();
+        let generation = self.files.generation;
+        let node = self.files.nodes.entry(rel.clone()).or_default();
+        node.loading = true;
+        node.error = None;
+        self.rebuild_tree_rows();
+        let background_rel = rel.clone();
+        let task = cx.background_executor().spawn(async move { files::list_dir(&root, &background_rel) });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.files.generation != generation {
+                    return;
+                }
+                {
+                    let node = this.files.nodes.entry(rel).or_default();
+                    node.loading = false;
+                    match result {
+                        Ok(entries) => {
+                            node.loaded = true;
+                            node.error = None;
+                            node.entries = entries;
+                        }
+                        Err(error) => node.error = Some(error),
+                    }
+                }
+                this.rebuild_tree_rows();
+                this.sync_file_watches(window, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn rebuild_tree_rows(&mut self) {
+        let mut rows = Vec::new();
+        if self.files.root.is_some() {
+            let mut budget = 20_000usize;
+            collect_tree_rows(&mut rows, &self.files.nodes, &self.files.expanded, &self.files.git, "", 0, &mut budget);
+        }
+        self.files.rows = rows;
+        self.files.tree_list.reset(self.files.rows.len());
+    }
+
+    fn activate_tree_row(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(row) = self.files.rows.get(index).cloned() else { return };
+        match row.kind {
+            TreeRowKind::Dir { linked, .. } => {
+                if linked {
+                    self.notice = Some("Linked folders are shown but not expanded to avoid loops.".into());
+                    cx.notify();
+                } else {
+                    self.toggle_dir(&row.rel, window, cx);
+                }
+            }
+            TreeRowKind::File => self.request_open_file(row.rel, None, window, cx),
+            TreeRowKind::Message { retry: Some(rel), .. } => self.load_dir(&rel, window, cx),
+            TreeRowKind::Message { retry: None, .. } => {}
+        }
+    }
+
+    fn toggle_dir(&mut self, rel: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.files.expanded.remove(rel) {
+            self.rebuild_tree_rows();
+            self.sync_file_watches(window, cx);
+            cx.notify();
+            return;
+        }
+        self.files.expanded.insert(rel.to_owned());
+        let needs_load = self.files.nodes.get(rel).is_none_or(|node| !node.loaded && !node.loading);
+        if needs_load {
+            self.load_dir(rel, window, cx);
+        } else {
+            self.rebuild_tree_rows();
+            self.sync_file_watches(window, cx);
+            cx.notify();
+        }
+    }
+
+    fn ensure_watcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.files.watcher.is_some() {
+            return;
+        }
+        match FsWatcher::new() {
+            Ok(watcher) => {
+                self.files.watcher = Some(watcher);
+                let timer = cx.background_executor().clone();
+                let task = cx.spawn_in(window, async move |this, cx| {
+                    loop {
+                        timer.timer(Duration::from_millis(150)).await;
+                        let alive = this.update_in(cx, |this, window, cx| {
+                            if this.files.watcher.as_ref().is_some_and(FsWatcher::take_event) {
+                                this.on_files_changed(window, cx);
+                            }
+                        });
+                        if alive.is_err() {
+                            break;
+                        }
+                    }
+                });
+                self.files.watch_task = Some(task);
+            }
+            Err(error) => tracing::warn!("file watcher unavailable: {error}"),
+        }
+    }
+
+    fn sync_file_watches(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.files.root.clone() else {
+            self.files.watcher = None;
+            self.files.watched_dirs.clear();
+            self.files.watch_task = None;
+            return;
+        };
+        let root_path = PathBuf::from(root);
+        let mut desired = HashSet::new();
+        desired.insert(root_path.clone());
+        for rel in &self.files.expanded {
+            if let Some(path) = files::safe_join(&root_path, rel) {
+                desired.insert(path);
+            }
+        }
+        if let Some(OpenFileView::Ready(file)) = &self.files.open_file
+            && let Some(parent) = file.path.parent()
+        {
+            desired.insert(parent.to_path_buf());
+        }
+        if self.files.watcher.is_none() {
+            self.ensure_watcher(window, cx);
+        }
+        let Some(watcher) = self.files.watcher.as_mut() else { return };
+        for path in self.files.watched_dirs.difference(&desired) {
+            watcher.unwatch_dir(path);
+        }
+        for path in desired.difference(&self.files.watched_dirs) {
+            watcher.watch_dir(path);
+        }
+        self.files.watched_dirs = desired;
+    }
+
+    fn on_files_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.refresh_open_dirs(window, cx);
+        self.load_git_status(window, cx);
+        self.check_open_file_disk(window, cx);
+    }
+
+    fn refresh_open_dirs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.files.root.clone() else { return };
+        let mut rels = vec![String::new()];
+        let mut extra: Vec<String> = self.files.expanded.iter().cloned().collect();
+        extra.sort();
+        rels.extend(extra);
+        let generation = self.files.generation;
+        let task = cx.background_executor().spawn(async move {
+            rels.into_iter()
+                .map(|rel| {
+                    let result = files::list_dir(&root, &rel);
+                    (rel, result)
+                })
+                .collect::<Vec<_>>()
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let results = task.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.files.generation != generation {
+                    return;
+                }
+                for (rel, result) in results {
+                    if !rel.is_empty() && !this.files.expanded.contains(&rel) {
+                        continue;
+                    }
+                    let node = this.files.nodes.entry(rel).or_default();
+                    match result {
+                        Ok(entries) => {
+                            node.loaded = true;
+                            node.loading = false;
+                            node.error = None;
+                            node.entries = entries;
+                        }
+                        Err(error) => {
+                            node.loading = false;
+                            node.error = Some(error);
+                        }
+                    }
+                }
+                this.rebuild_tree_rows();
+                this.sync_file_watches(window, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn load_git_status(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.files.git_generation = self.files.git_generation.wrapping_add(1);
+        let generation = self.files.git_generation;
+        let Some(root) = self.files.root.clone() else {
+            self.files.git = RepoStatus::default();
+            self.rebuild_tree_rows();
+            return;
+        };
+        let task = cx.background_executor().spawn(async move { files::git_status(&root) });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |this, _, cx| {
+                if this.files.git_generation != generation {
+                    return;
+                }
+                this.files.git = result.unwrap_or_default();
+                this.rebuild_tree_rows();
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn ensure_search_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.files.search_input.is_none() {
+            let input = cx.new(|cx| {
+                let mut state = InputState::new(window, cx).placeholder("Search in files");
+                state.set_editor_style(search_input_style());
+                state
+            });
+            cx.subscribe_in(&input, window, |this, input, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => {
+                    this.files.query = input.read(cx).value().to_string();
+                    this.start_search(200, window, cx);
+                }
+                InputEvent::PressEnter { .. } => this.start_search(0, window, cx),
+                _ => {}
+            })
+            .detach();
+            if !self.files.query.is_empty() {
+                let value = self.files.query.clone();
+                input.update(cx, |state, cx| state.set_value(value, window, cx));
+            }
+            self.files.search_input = Some(input);
+        }
+        if self.files.search_include_input.is_none() {
+            let input = cx.new(|cx| {
+                let mut state = InputState::new(window, cx).placeholder("Include folder or glob");
+                state.set_editor_style(search_input_style());
+                state
+            });
+            cx.subscribe_in(&input, window, |this, input, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.files.include = input.read(cx).value().to_string();
+                    this.start_search(200, window, cx);
+                }
+            })
+            .detach();
+            if !self.files.include.is_empty() {
+                let value = self.files.include.clone();
+                input.update(cx, |state, cx| state.set_value(value, window, cx));
+            }
+            self.files.search_include_input = Some(input);
+        }
+        if self.files.search_exclude_input.is_none() {
+            let input = cx.new(|cx| {
+                let mut state = InputState::new(window, cx).placeholder("Exclude globs, comma separated");
+                state.set_editor_style(search_input_style());
+                state
+            });
+            cx.subscribe_in(&input, window, |this, input, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.files.exclude = input.read(cx).value().to_string();
+                    this.start_search(200, window, cx);
+                }
+            })
+            .detach();
+            if !self.files.exclude.is_empty() {
+                let value = self.files.exclude.clone();
+                input.update(cx, |state, cx| state.set_value(value, window, cx));
+            }
+            self.files.search_exclude_input = Some(input);
+        }
+    }
+
+    fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.selector_open = false;
+        if !self.workspace.files_visible {
+            self.workspace.files_visible = true;
+            self.persist_workspace(window, cx);
+        }
+        self.files.mode = InspectorMode::Search;
+        self.ensure_search_inputs(window, cx);
+        if let Some(input) = self.files.search_input.clone() {
+            input.update(cx, |state, cx| state.focus(window, cx));
+        }
+        if self.files.search_input.is_some()
+            && !self.files.query.trim().is_empty()
+            && matches!(self.files.search_status, SearchStatus::Idle)
+        {
+            self.start_search(0, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn search_options(&self) -> SearchOptions {
+        SearchOptions {
+            query: self.files.query.clone(),
+            case_sensitive: self.files.case_sensitive,
+            regex: self.files.regex,
+            include: self.files.include.clone(),
+            exclude: self.files.exclude.clone(),
+        }
+    }
+
+    fn start_search(&mut self, delay_ms: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let options = self.search_options();
+        self.files.search_generation = self.files.search_generation.wrapping_add(1);
+        let generation = self.files.search_generation;
+        if options.query.trim().is_empty() {
+            self.files.search_status = SearchStatus::Idle;
+            self.rebuild_search_rows();
+            cx.notify();
+            return;
+        }
+        let Some(root) = self.files.root.clone() else {
+            self.files.search_status = SearchStatus::Error("No project folder in this space.".to_owned());
+            self.rebuild_search_rows();
+            cx.notify();
+            return;
+        };
+        self.files.search_status = SearchStatus::Loading;
+        self.rebuild_search_rows();
+        let executor = cx.background_executor().clone();
+        let timer = executor.clone();
+        let task = executor.spawn(async move {
+            if delay_ms > 0 {
+                timer.timer(Duration::from_millis(delay_ms)).await;
+            }
+            files::search_files(&root, &options)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |this, _, cx| {
+                if this.files.search_generation != generation {
+                    return;
+                }
+                match result {
+                    Ok(outcome) => this.files.search_status = SearchStatus::Ready(outcome),
+                    Err(error) => this.files.search_status = SearchStatus::Error(error),
+                }
+                this.rebuild_search_rows();
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn rebuild_search_rows(&mut self) {
+        let mut rows = Vec::new();
+        if let SearchStatus::Ready(outcome) = &self.files.search_status {
+            for (file_index, file) in outcome.files.iter().enumerate() {
+                let collapsed = self.files.search_collapsed.contains(&file.rel);
+                rows.push(SearchRow::File { index: file_index, collapsed });
+                if !collapsed {
+                    for match_index in 0..file.matches.len() {
+                        rows.push(SearchRow::Match { file: file_index, match_index });
+                    }
+                }
+            }
+        }
+        self.files.search_rows = rows;
+        self.files.search_list.reset(self.files.search_rows.len());
+    }
+
+    fn toggle_search_collapsed(&mut self, rel: &str, cx: &mut Context<Self>) {
+        if !self.files.search_collapsed.remove(rel) {
+            self.files.search_collapsed.insert(rel.to_owned());
+        }
+        self.rebuild_search_rows();
+        cx.notify();
+    }
+
+    fn toggle_search_case(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.files.case_sensitive = !self.files.case_sensitive;
+        self.start_search(0, window, cx);
+    }
+
+    fn toggle_search_regex(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.files.regex = !self.files.regex;
+        self.start_search(0, window, cx);
+    }
+
+    fn toggle_search_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.files.filters_open = !self.files.filters_open;
+        if self.files.filters_open {
+            self.ensure_search_inputs(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn request_open_file(&mut self, rel: String, line: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(OpenFileView::Ready(file)) = self.files.open_file.as_ref()
+            && file.rel == rel
+        {
+            let editor = file.editor.clone();
+            if let Some(line) = line
+                && line > 0
+            {
+                editor.update(cx, |state, cx| {
+                    state.set_cursor_position(
+                        gpui_base::input::Position::new(line.saturating_sub(1).min(u32::MAX as usize) as u32, 0),
+                        window,
+                        cx,
+                    );
+                });
+            }
+            editor.update(cx, |state, cx| state.focus(window, cx));
+            cx.notify();
+            return;
+        }
+        if let Some(OpenFileView::Ready(file)) = self.files.open_file.as_ref()
+            && file.dirty
+        {
+            self.prompt = Some(Prompt::DiscardFile { name: file.name.clone(), action: FileAction::Open { rel, line } });
+            self.restore_root_focus(window, cx);
+            cx.notify();
+            return;
+        }
+        self.open_file_now(rel, line, window, cx);
+    }
+
+    fn open_file_now(&mut self, rel: String, line: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.files.root.clone() else { return };
+        self.dismiss_editor_bar(cx);
+        let name = rel.rsplit('/').next().unwrap_or(&rel).to_owned();
+        self.files.open_file = Some(OpenFileView::Loading { rel: rel.clone(), name: name.clone() });
+        let generation = self.files.generation;
+        let root_path = PathBuf::from(root);
+        let background_rel = rel.clone();
+        let task = cx.background_executor().spawn(async move { files::read_file(&root_path, &background_rel) });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.files.generation != generation {
+                    return;
+                }
+                match result {
+                    Ok(loaded) => this.install_open_file(loaded, name, line, window, cx),
+                    Err(message) => {
+                        this.files.open_file = Some(OpenFileView::Error { rel, name, message });
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+        self.sync_file_watches(window, cx);
+        cx.notify();
+    }
+
+    fn install_open_file(&mut self, loaded: LoadedFile, name: String, line: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        let language = syntax::language_for_file(&name);
+        let text = loaded.text.clone();
+        let editor = cx.new(|cx| {
+            let mut state = EditorState::new(window, cx).language(language).default_value(text).folding(false).soft_wrap(false);
+            state.set_highlighter_factory(syntax::highlighter_factory(), cx);
+            state.set_editor_style(file_editor_style());
+            state
+        });
+        let subscription = cx.subscribe_in(&editor, window, |this, _, event: &InputEvent, window, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.on_editor_changed(window, cx);
+            }
+        });
+        let observer = cx.observe(&editor, |_, _, cx| cx.notify());
+        if let Some(line) = line
+            && line > 0
+        {
+            editor.update(cx, |state, cx| {
+                state.set_cursor_position(Position::new(line.saturating_sub(1).min(u32::MAX as usize) as u32, 0), window, cx);
+            });
+        }
+        editor.update(cx, |state, cx| state.focus(window, cx));
+        let rel = loaded.rel;
+        self.files.open_file = Some(OpenFileView::Ready(OpenFile {
+            rel: rel.clone(),
+            name,
+            path: loaded.path,
+            editor,
+            disk_bytes: loaded.disk_bytes,
+            saved_text: loaded.text,
+            crlf: loaded.crlf,
+            bom: loaded.bom,
+            dirty: false,
+            saving: false,
+            save_error: None,
+            external: None,
+            saved: false,
+            language,
+            _subscription: subscription,
+            _observer: observer,
+        }));
+        self.sync_file_watches(window, cx);
+        if let Some(line) = line
+            && line > 0
+        {
+            let target_rel = rel.clone();
+            cx.on_next_frame(window, move |this, window, cx| {
+                if let Some(OpenFileView::Ready(file)) = this.files.open_file.as_ref()
+                    && file.rel == target_rel
+                {
+                    file.editor.update(cx, |state, cx| {
+                        state.set_cursor_position(Position::new(line.saturating_sub(1).min(u32::MAX as usize) as u32, 0), window, cx);
+                    });
+                }
+            });
+        }
+        cx.notify();
+    }
+
+    fn on_editor_changed(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(OpenFileView::Ready(file)) = self.files.open_file.as_mut() {
+            let value = file.editor.read(cx).value().to_string();
+            file.dirty = value != file.saved_text;
+            file.saved = false;
+        }
+        cx.notify();
+    }
+
+    fn save_open_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (path, expected, text, crlf, bom, rel, saved_text) = {
+            let Some(OpenFileView::Ready(file)) = self.files.open_file.as_mut() else { return };
+            if file.saving {
+                return;
+            }
+            let text = file.editor.read(cx).value().to_string();
+            file.saving = true;
+            file.save_error = None;
+            file.saved = false;
+            (
+                file.path.clone(),
+                file.disk_bytes.clone(),
+                text.clone(),
+                file.crlf,
+                file.bom,
+                file.rel.clone(),
+                text,
+            )
+        };
+        self.files.save_generation = self.files.save_generation.wrapping_add(1);
+        let generation = self.files.save_generation;
+        let task = cx.background_executor().spawn(async move { files::save_file(&path, &expected, &text, crlf, bom) });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.files.save_generation != generation {
+                    return;
+                }
+                let mut saved_ok = false;
+                if let Some(OpenFileView::Ready(file)) = this.files.open_file.as_mut() {
+                    if file.rel != rel {
+                        return;
+                    }
+                    file.saving = false;
+                    match result {
+                        Ok(bytes) => {
+                            file.disk_bytes = bytes;
+                            file.saved_text = saved_text;
+                            let current = file.editor.read(cx).value().to_string();
+                            file.dirty = current != file.saved_text;
+                            file.saved = true;
+                            file.external = None;
+                            file.save_error = None;
+                            saved_ok = true;
+                        }
+                        Err(error) => {
+                            if matches!(error, SaveError::ExternalChange | SaveError::Deleted) {
+                                file.external = Some(error.to_string());
+                            }
+                            file.save_error = Some(error.to_string());
+                        }
+                    }
+                }
+                if saved_ok {
+                    this.load_git_status(window, cx);
+                    this.refresh_open_dirs(window, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn request_reload_open_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(OpenFileView::Ready(file)) = self.files.open_file.as_ref() {
+            let line = Some(file.editor.read(cx).cursor_position().line as usize + 1);
+            if file.dirty {
+                self.prompt = Some(Prompt::DiscardFile {
+                    name: file.name.clone(),
+                    action: FileAction::Reload { rel: file.rel.clone(), line },
+                });
+                self.restore_root_focus(window, cx);
+                cx.notify();
+                return;
+            }
+            let rel = file.rel.clone();
+            self.open_rel_or_absolute_now(rel, line, window, cx);
+        } else {
+            self.reload_open_file(window, cx);
+        }
+    }
+
+    fn choose_file_in_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.files.root.is_none() {
+            self.notice = Some("Add a project folder to open files.".into());
+            cx.notify();
+            return;
+        }
+        self.files.mode = InspectorMode::Files;
+        if !self.workspace.files_visible {
+            self.workspace.files_visible = true;
+            self.persist_workspace(window, cx);
+        }
+        self.selector_open = false;
+        self.tab_menu_open = false;
+        cx.notify();
+    }
+
+    fn reload_open_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (rel, line) = match self.files.open_file.as_ref() {
+            Some(OpenFileView::Loading { rel, .. }) | Some(OpenFileView::Error { rel, .. }) => (Some(rel.clone()), None),
+            Some(OpenFileView::Ready(file)) => {
+                let line = Some(file.editor.read(cx).cursor_position().line as usize + 1);
+                (Some(file.rel.clone()), line)
+            }
+            None => (None, None),
+        };
+        if let Some(rel) = rel {
+            self.open_rel_or_absolute_now(rel, line, window, cx);
+        }
+    }
+
+    fn close_open_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(OpenFileView::Ready(file)) = self.files.open_file.as_ref()
+            && file.dirty
+        {
+            self.prompt = Some(Prompt::DiscardFile { name: file.name.clone(), action: FileAction::Close });
+            self.restore_root_focus(window, cx);
+            cx.notify();
+            return;
+        }
+        self.close_open_file_now(window, cx);
+    }
+
+    fn close_open_file_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss_editor_bar(cx);
+        self.files.open_file = None;
+        self.sync_file_watches(window, cx);
+        self.focus_active_terminal(window, cx);
+        if self.workspace.active_terminal().is_none() {
+            self.restore_root_focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn confirm_discard_file(&mut self, action: FileAction, window: &mut Window, cx: &mut Context<Self>) {
+        self.prompt = None;
+        match action {
+            FileAction::Close => self.close_open_file_now(window, cx),
+            FileAction::Open { rel, line } | FileAction::Reload { rel, line } => self.open_rel_or_absolute_now(rel, line, window, cx),
+        }
+    }
+
+    fn check_open_file_disk(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(OpenFileView::Ready(file)) = self.files.open_file.as_ref() else { return };
+        if file.saving {
+            return;
+        }
+        let path = file.path.clone();
+        let rel = file.rel.clone();
+        let expected = file.disk_bytes.clone();
+        let generation = self.files.generation;
+        let task = cx.background_executor().spawn(async move { std::fs::read(&path) });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |this, _, cx| {
+                if this.files.generation != generation {
+                    return;
+                }
+                let Some(OpenFileView::Ready(file)) = this.files.open_file.as_mut() else { return };
+                if file.rel != rel {
+                    return;
+                }
+                let status = match result {
+                    Ok(bytes) if bytes != expected => Some("File changed on disk. Reload before saving.".to_owned()),
+                    Ok(_) => None,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some("File was deleted on disk.".to_owned()),
+                    Err(_) => None,
+                };
+                if file.external != status {
+                    file.external = status;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn open_external_file(&mut self) {
+        if let Some(OpenFileView::Ready(file)) = self.files.open_file.as_ref() {
+            files::open_externally(&file.path);
+        }
+    }
+
+    fn open_files_menu(&mut self, x: Pixels, y: Pixels, rel: String, name: String, is_dir: bool, cx: &mut Context<Self>) {
+        self.files_menu = Some(FilesMenu { x, y, rel, name, is_dir });
+        self.tab_menu_open = false;
+        self.selector_open = false;
+        cx.notify();
+    }
+
+    fn close_files_menu(&mut self, cx: &mut Context<Self>) {
+        if self.files_menu.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn files_menu_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let menu = self.files_menu.clone()?;
+        let root = self.files.root.clone()?;
+        let has_paste = self.files_clipboard.as_ref().is_some_and(|clip| clip.root == root);
+        let items: Vec<(FilesMenuAction, bool)> = if menu.rel.is_empty() {
+            vec![
+                (FilesMenuAction::NewFile, true),
+                (FilesMenuAction::NewFolder, true),
+                (FilesMenuAction::NewScratch, true),
+                (FilesMenuAction::Paste, has_paste),
+            ]
+        } else if menu.is_dir {
+            vec![
+                (FilesMenuAction::NewFile, true),
+                (FilesMenuAction::NewFolder, true),
+                (FilesMenuAction::NewScratch, true),
+                (FilesMenuAction::Paste, has_paste),
+                (FilesMenuAction::Rename, true),
+                (FilesMenuAction::Delete, true),
+                (FilesMenuAction::Cut, true),
+                (FilesMenuAction::Copy, true),
+                (FilesMenuAction::CopyPath, true),
+                (FilesMenuAction::Reveal, true),
+                (FilesMenuAction::OpenTerminal, true),
+            ]
+        } else {
+            vec![
+                (FilesMenuAction::Open, true),
+                (FilesMenuAction::Rename, true),
+                (FilesMenuAction::Delete, true),
+                (FilesMenuAction::Cut, true),
+                (FilesMenuAction::Copy, true),
+                (FilesMenuAction::CopyPath, true),
+                (FilesMenuAction::Reveal, true),
+                (FilesMenuAction::OpenTerminal, true),
+            ]
+        };
+        let viewport = window.viewport_size();
+        let menu_width = 210.0f32;
+        let menu_height = 8.0 + items.len() as f32 * 26.0;
+        let left = f32::from(menu.x).min((viewport.width.as_f32() - menu_width - 6.0).max(4.0)).max(4.0);
+        let top = f32::from(menu.y).min((viewport.height.as_f32() - menu_height - 6.0).max(4.0)).max(4.0);
+        let mut panel = div()
+            .id("files-context-menu")
+            .debug_selector(|| "files-context-menu".to_owned())
+            .absolute()
+            .left(px(left))
+            .top(px(top))
+            .w(px(menu_width))
+            .flex()
+            .flex_col()
+            .p(px(4.0))
+            .rounded(px(declared::RADIUS_CONTROL))
+            .border_1()
+            .border_color(color(observed::BORDER))
+            .bg(color(observed::SURFACE_STATUS))
+            .shadow_lg()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation());
+        for (action, enabled) in items {
+            let debug = format!("files-menu-{}", action.id());
+            let selector = debug.clone();
+            let mut row = div()
+                .id(SharedString::from(debug))
+                .debug_selector(move || selector.clone())
+                .flex()
+                .items_center()
+                .h(px(26.0))
+                .px(px(8.0))
+                .rounded(px(4.0))
+                .text_size(px(12.0))
+                .text_color(color(if enabled { observed::FILES_TITLE } else { observed::TEXT_MUTED }))
+                .child(action.label());
+            if enabled {
+                row = row
+                    .cursor_pointer()
+                    .hover(|style| style.bg(color(observed::SURFACE_SELECTED)))
+                    .on_click(cx.listener(move |this, _, window, cx| this.run_files_menu_action(action, window, cx)));
+            }
+            panel = panel.child(row);
+        }
         Some(
             div()
+                .id("files-context-overlay")
+                .absolute()
+                .size_full()
+                .top_0()
+                .left_0()
+                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.close_files_menu(cx)))
+                .on_mouse_down(MouseButton::Right, cx.listener(|this, _, _, cx| this.close_files_menu(cx)))
+                .child(panel)
+                .into_any_element(),
+        )
+    }
+
+    fn run_files_menu_action(&mut self, action: FilesMenuAction, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(menu) = self.files_menu.take() else { return };
+        let Some(root) = self.files.root.clone() else {
+            self.notice = Some("No project folder in this space.".into());
+            cx.notify();
+            return;
+        };
+        let root_path = PathBuf::from(&root);
+        let target_dir = if menu.is_dir { menu.rel.clone() } else { rel_parent(&menu.rel) };
+        match action {
+            FilesMenuAction::Open => {
+                self.request_open_file(menu.rel, None, window, cx);
+            }
+            FilesMenuAction::NewFile => {
+                self.open_files_name_prompt(FilesNameKind::NewFile { dir: target_dir }, "", window, cx);
+                return;
+            }
+            FilesMenuAction::NewFolder => {
+                self.open_files_name_prompt(FilesNameKind::NewFolder { dir: target_dir }, "", window, cx);
+                return;
+            }
+            FilesMenuAction::NewScratch => {
+                self.create_scratch_file(window, cx);
+                return;
+            }
+            FilesMenuAction::Rename => {
+                if menu.rel.is_empty() {
+                    self.notice = Some("The project folder can't be renamed here.".into());
+                    cx.notify();
+                    return;
+                }
+                self.open_files_name_prompt(FilesNameKind::Rename { rel: menu.rel }, &menu.name, window, cx);
+                return;
+            }
+            FilesMenuAction::Delete => {
+                if menu.rel.is_empty() {
+                    self.notice = Some("The project folder can't be deleted here.".into());
+                    cx.notify();
+                    return;
+                }
+                self.prompt = Some(Prompt::DeleteFile { rel: menu.rel, name: menu.name, is_dir: menu.is_dir });
+                self.restore_root_focus(window, cx);
+                cx.notify();
+                return;
+            }
+            FilesMenuAction::Cut | FilesMenuAction::Copy => {
+                if menu.rel.is_empty() {
+                    self.notice = Some("The project folder can't be cut or copied here.".into());
+                    cx.notify();
+                    return;
+                }
+                let cut = action == FilesMenuAction::Cut;
+                self.files_clipboard = Some(FileClipboard {
+                    root,
+                    rel: menu.rel.clone(),
+                    name: menu.name.clone(),
+                    is_dir: menu.is_dir,
+                    mode: if cut { FilesClipMode::Cut } else { FilesClipMode::Copy },
+                });
+                self.notice = Some(format!("{} {}", if cut { "Cut" } else { "Copied" }, menu.name).into());
+                self.focus_active_terminal(window, cx);
+                if self.workspace.active_terminal().is_none() {
+                    self.restore_root_focus(window, cx);
+                }
+                cx.notify();
+                return;
+            }
+            FilesMenuAction::Paste => {
+                let Some(clip) = self.files_clipboard.clone().filter(|clip| clip.root == root) else {
+                    self.notice = Some("Nothing to paste in this project.".into());
+                    cx.notify();
+                    return;
+                };
+                let cut = clip.mode == FilesClipMode::Cut;
+                let generation = self.files.generation;
+                let background_root = root_path.clone();
+                let background_source = clip.rel.clone();
+                let background_dir = target_dir.clone();
+                let source_for_update = clip.rel.clone();
+                let dir_for_update = target_dir.clone();
+                let task = cx.background_executor().spawn(async move {
+                    files::paste_entry(&background_root, &background_source, &background_dir, cut)
+                });
+                cx.spawn_in(window, async move |this, cx| {
+                    let result = task.await;
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        if this.files.generation != generation {
+                            return;
+                        }
+                        match result {
+                            Ok(new_rel) => {
+                                if cut {
+                                    this.files_clipboard = None;
+                                    this.remap_paths_after_move(&source_for_update, &new_rel);
+                                }
+                                this.expand_ancestors(&dir_for_update);
+                                this.reload_files_tree(window, cx);
+                                this.load_git_status(window, cx);
+                                this.notice = Some(format!("Pasted {}", new_rel).into());
+                            }
+                            Err(error) => this.notice = Some(format!("Couldn't paste: {error}").into()),
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+                cx.notify();
+            }
+            FilesMenuAction::CopyPath => {
+                let path = files::safe_join(&root_path, &menu.rel).unwrap_or(root_path.clone());
+                let text = path.to_string_lossy().into_owned();
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                self.notice = Some("Copied path".into());
+                cx.notify();
+            }
+            FilesMenuAction::Reveal => {
+                let path = files::safe_join(&root_path, &menu.rel).unwrap_or(root_path.clone());
+                files::reveal_in_explorer(&path);
+                cx.notify();
+            }
+            FilesMenuAction::OpenTerminal => {
+                let path = files::safe_join(&root_path, &menu.rel).unwrap_or(root_path.clone());
+                let directory = if menu.is_dir { path.clone() } else { path.parent().map(std::path::Path::to_path_buf).unwrap_or(path) };
+                self.open_in_terminal(directory, window, cx);
+            }
+        }
+    }
+
+    fn open_files_name_prompt(&mut self, kind: FilesNameKind, initial: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.prompt.is_some() {
+            return;
+        }
+        let placeholder = match &kind {
+            FilesNameKind::NewFile { .. } => "File name",
+            FilesNameKind::NewFolder { .. } => "Folder name",
+            FilesNameKind::Rename { .. } => "New name",
+        };
+        let input = cx.new(|cx| {
+            let mut state = InputState::new(window, cx).placeholder(placeholder);
+            state.set_editor_style(search_input_style());
+            if !initial.is_empty() {
+                state.set_value(initial.to_owned(), window, cx);
+            }
+            state
+        });
+        cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                this.submit_files_name_prompt(window, cx);
+            }
+        })
+        .detach();
+        input.update(cx, |state, cx| {
+            state.focus(window, cx);
+            if !initial.is_empty() {
+                state.select_all(window, cx);
+            }
+        });
+        self.prompt = Some(Prompt::FilesName(FilesNamePrompt { kind, input, error: None }));
+        self.files_menu = None;
+        self.tab_menu_open = false;
+        self.selector_open = false;
+        cx.notify();
+    }
+
+    fn submit_files_name_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Prompt::FilesName(prompt)) = self.prompt.as_ref() else { return };
+        let kind = prompt.kind.clone();
+        let value = prompt.input.read(cx).value().to_string();
+        let name = match files::validate_name(&value) {
+            Ok(name) => name,
+            Err(error) => {
+                if let Some(Prompt::FilesName(prompt)) = self.prompt.as_mut() {
+                    prompt.error = Some(error.into());
+                }
+                cx.notify();
+                return;
+            }
+        };
+        let Some(root) = self.files.root.clone() else {
+            self.prompt = None;
+            self.notice = Some("No project folder in this space.".into());
+            cx.notify();
+            return;
+        };
+        self.prompt = None;
+        let generation = self.files.generation;
+        let root_path = PathBuf::from(root);
+        let task = cx.background_executor().spawn(async move {
+            match kind {
+                FilesNameKind::NewFile { dir } => files::create_file(&root_path, &dir, &name).map(FilesOpDone::NewFile),
+                FilesNameKind::NewFolder { dir } => files::create_folder(&root_path, &dir, &name).map(FilesOpDone::NewFolder),
+                FilesNameKind::Rename { rel } => {
+                    let old_rel = rel.clone();
+                    files::rename_entry(&root_path, &rel, &name).map(|new_rel| FilesOpDone::Renamed { old_rel, new_rel })
+                }
+            }
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.files.generation != generation {
+                    return;
+                }
+                match result {
+                    Ok(FilesOpDone::NewFile(rel)) => {
+                        this.expand_ancestors(&rel_parent(&rel));
+                        this.reload_files_tree(window, cx);
+                        this.load_git_status(window, cx);
+                        this.request_open_file(rel, None, window, cx);
+                    }
+                    Ok(FilesOpDone::NewFolder(rel)) => {
+                        this.expand_ancestors(&rel);
+                        this.reload_files_tree(window, cx);
+                        this.load_git_status(window, cx);
+                    }
+                    Ok(FilesOpDone::Renamed { old_rel, new_rel }) => {
+                        this.remap_paths_after_move(&old_rel, &new_rel);
+                        this.reload_files_tree(window, cx);
+                        this.load_git_status(window, cx);
+                    }
+                    Err(error) => this.notice = Some(format!("Couldn't complete file operation: {error}").into()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn confirm_delete_file(&mut self, rel: String, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.prompt = None;
+        let Some(root) = self.files.root.clone() else { return };
+        let generation = self.files.generation;
+        let root_path = PathBuf::from(root);
+        let rel_for_update = rel.clone();
+        let name_for_update = name.clone();
+        let task = cx.background_executor().spawn(async move { files::delete_entry(&root_path, &rel) });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.files.generation != generation {
+                    return;
+                }
+                match result {
+                    Ok(()) => {
+                        this.close_open_file_if_under(&rel_for_update, window, cx);
+                        let removed: Vec<String> = this
+                            .files
+                            .expanded
+                            .iter()
+                            .filter(|expanded| *expanded == &rel_for_update || expanded.starts_with(&format!("{rel_for_update}/")))
+                            .cloned()
+                            .collect();
+                        for expanded in removed {
+                            this.files.expanded.remove(&expanded);
+                        }
+                        this.reload_files_tree(window, cx);
+                        this.load_git_status(window, cx);
+                        this.notice = Some(format!("Deleted {name_for_update}").into());
+                    }
+                    Err(error) => this.notice = Some(format!("Couldn't delete {name_for_update}: {error}").into()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn close_open_file_if_under(&mut self, rel: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let matches = match self.files.open_file.as_ref() {
+            Some(OpenFileView::Ready(file)) => file.rel == rel || file.rel.starts_with(&format!("{rel}/")),
+            Some(OpenFileView::Loading { rel: open_rel, .. }) | Some(OpenFileView::Error { rel: open_rel, .. }) => {
+                open_rel == rel || open_rel.starts_with(&format!("{rel}/"))
+            }
+            None => false,
+        };
+        if matches {
+            self.close_open_file_now(window, cx);
+        }
+    }
+
+    fn expand_ancestors(&mut self, rel: &str) {
+        let mut current = rel.trim_matches('/').to_owned();
+        while !current.is_empty() {
+            self.files.expanded.insert(current.clone());
+            current = rel_parent(&current);
+        }
+    }
+
+    fn reload_files_tree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.files.root.clone() else { return };
+        self.files.generation = self.files.generation.wrapping_add(1);
+        let generation = self.files.generation;
+        self.files.nodes.clear();
+        self.files.rows.clear();
+        self.files.tree_list.reset(0);
+        self.files.nodes.insert(String::new(), TreeNode { loading: true, ..Default::default() });
+        let mut rels = vec![String::new()];
+        let mut extra: Vec<String> = self.files.expanded.iter().filter(|rel| !rel.is_empty()).cloned().collect();
+        extra.sort();
+        rels.extend(extra);
+        let task = cx.background_executor().spawn(async move {
+            rels.into_iter()
+                .map(|rel| {
+                    let result = files::list_dir(&root, &rel);
+                    (rel, result)
+                })
+                .collect::<Vec<_>>()
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let results = task.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.files.generation != generation {
+                    return;
+                }
+                for (rel, result) in results {
+                    let node = this.files.nodes.entry(rel).or_default();
+                    node.loading = false;
+                    match result {
+                        Ok(entries) => {
+                            node.loaded = true;
+                            node.error = None;
+                            node.entries = entries;
+                        }
+                        Err(error) => node.error = Some(error),
+                    }
+                }
+                this.rebuild_tree_rows();
+                this.sync_file_watches(window, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn remap_paths_after_move(&mut self, old_rel: &str, new_rel: &str) {
+        let expanded: Vec<String> = self
+            .files
+            .expanded
+            .iter()
+            .filter_map(|rel| replace_rel_prefix(rel, old_rel, new_rel))
+            .collect();
+        self.files.expanded.retain(|rel| replace_rel_prefix(rel, old_rel, new_rel).is_none());
+        self.files.expanded.extend(expanded);
+        if let Some(clip) = self.files_clipboard.as_mut()
+            && let Some(updated) = replace_rel_prefix(&clip.rel, old_rel, new_rel)
+        {
+            clip.rel = updated;
+        }
+        let root = self.files.root.as_ref().map(PathBuf::from);
+        if let Some(OpenFileView::Ready(file)) = self.files.open_file.as_mut()
+            && let Some(updated) = replace_rel_prefix(&file.rel, old_rel, new_rel)
+        {
+            file.rel = updated;
+            if let Some(name) = file.rel.rsplit('/').next() {
+                file.name = name.to_owned();
+            }
+            if let Some(root) = root
+                && let Some(path) = files::safe_join(&root, &file.rel)
+            {
+                file.path = path;
+            }
+        }
+        if let Some(view) = self.files.open_file.as_mut() {
+            let updated = match view {
+                OpenFileView::Loading { rel, name } | OpenFileView::Error { rel, name, .. } => replace_rel_prefix(rel, old_rel, new_rel).map(|updated| (updated, name)),
+                OpenFileView::Ready(_) => None,
+            };
+            if let Some((updated, name)) = updated {
+                if let Some(new_name) = updated.rsplit('/').next() {
+                    *name = new_name.to_owned();
+                }
+                match view {
+                    OpenFileView::Loading { rel, .. } => *rel = updated,
+                    OpenFileView::Error { rel, .. } => *rel = updated,
+                    OpenFileView::Ready(_) => {}
+                }
+            }
+        }
+    }
+
+    fn open_rel_or_absolute_now(&mut self, rel: String, line: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        if std::path::Path::new(&rel).is_absolute() {
+            self.open_absolute_file_now(PathBuf::from(rel), line, window, cx);
+        } else {
+            self.open_file_now(rel, line, window, cx);
+        }
+    }
+
+    fn open_absolute_file_now(&mut self, path: PathBuf, line: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss_editor_bar(cx);
+        let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| "untitled".to_owned());
+        let rel = path.to_string_lossy().replace('\\', "/");
+        self.files.open_file = Some(OpenFileView::Loading { rel, name: name.clone() });
+        let generation = self.files.generation;
+        let task = cx.background_executor().spawn(async move { files::read_path(&path) });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.files.generation != generation {
+                    return;
+                }
+                match result {
+                    Ok(loaded) => this.install_open_file(loaded, name, line, window, cx),
+                    Err(message) => {
+                        let rel = this
+                            .files
+                            .open_file
+                            .as_ref()
+                            .and_then(|view| match view {
+                                OpenFileView::Loading { rel, .. } => Some(rel.clone()),
+                                _ => None,
+                            })
+                            .unwrap_or_default();
+                        this.files.open_file = Some(OpenFileView::Error { rel, name, message });
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+        self.sync_file_watches(window, cx);
+        cx.notify();
+    }
+
+    fn create_scratch_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.files_menu = None;
+        let task = cx.background_executor().spawn(async move { files::create_scratch_file() });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                match result {
+                    Ok(path) => this.open_absolute_file_now(path, None, window, cx),
+                    Err(error) => this.notice = Some(format!("Couldn't create scratch file: {error}").into()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn open_in_terminal(&mut self, directory: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(address) = self.active_terminal()
+            && let Some(view) = self.view_for(&address)
+        {
+            self.focus_active_terminal(window, cx);
+            view.update(cx, |view, cx| view.change_directory(&directory, window, cx));
+            cx.notify();
+            return;
+        }
+        self.spawn_terminal(Some(directory.to_string_lossy().into_owned()), window, cx);
+    }
+
+    fn dismiss_editor_bar(&mut self, cx: &mut Context<Self>) {
+        if let Some(bar) = self.editor_bar.take()
+            && bar.mode == EditorBarMode::Find
+            && let Some(OpenFileView::Ready(file)) = &self.files.open_file
+        {
+            file.editor.update(cx, |state, cx| state.close_search(cx));
+        }
+    }
+
+    fn close_editor_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss_editor_bar(cx);
+        if let Some(OpenFileView::Ready(file)) = &self.files.open_file {
+            file.editor.update(cx, |state, cx| state.focus(window, cx));
+        }
+        cx.notify();
+    }
+
+    fn open_editor_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(OpenFileView::Ready(file)) = &self.files.open_file else {
+            self.notice = Some("Open a file in the editor to search inside it.".into());
+            cx.notify();
+            return;
+        };
+        if let Some(bar) = &self.editor_bar
+            && bar.mode == EditorBarMode::Find
+        {
+            bar.input.update(cx, |state, cx| state.focus(window, cx));
+            cx.notify();
+            return;
+        }
+        let previous = file.editor.read(cx).search_session().query.clone();
+        let editor = file.editor.clone();
+        self.dismiss_editor_bar(cx);
+        let input = cx.new(|cx| {
+            let mut state = InputState::new(window, cx).placeholder("Find in file");
+            state.set_editor_style(search_input_style());
+            if !previous.is_empty() {
+                state.set_value(previous.clone(), window, cx);
+            }
+            state
+        });
+        cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| match event {
+            InputEvent::Change => this.on_editor_find_changed(cx),
+            InputEvent::PressEnter { shift, .. } => this.editor_find_step(if *shift { -1 } else { 1 }, window, cx),
+            _ => {}
+        })
+        .detach();
+        input.update(cx, |state, cx| state.focus(window, cx));
+        self.editor_bar = Some(EditorBar { mode: EditorBarMode::Find, input, error: None });
+        if !previous.is_empty() {
+            editor.update(cx, |state, cx| state.set_search_query(previous, true, cx));
+        }
+        cx.notify();
+    }
+
+    fn on_editor_find_changed(&mut self, cx: &mut Context<Self>) {
+        let query = self
+            .editor_bar
+            .as_ref()
+            .filter(|bar| bar.mode == EditorBarMode::Find)
+            .map(|bar| bar.input.read(cx).value().to_string())
+            .unwrap_or_default();
+        if let Some(OpenFileView::Ready(file)) = &self.files.open_file {
+            file.editor.update(cx, |state, cx| {
+                if query.is_empty() {
+                    state.close_search(cx);
+                } else {
+                    state.set_search_query(query, true, cx);
+                }
+            });
+        }
+        cx.notify();
+    }
+
+    fn editor_find_step(&mut self, direction: i8, _window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(OpenFileView::Ready(file)) = &self.files.open_file {
+            file.editor.update(cx, |state, cx| {
+                let range = if direction >= 0 {
+                    state.next_search_match(cx)
+                } else {
+                    state.previous_search_match(cx)
+                };
+                if let Some(range) = range {
+                    state.set_selected_range(range, cx);
+                }
+            });
+        }
+        cx.notify();
+    }
+
+    fn open_editor_go_to_line(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.files.open_file, Some(OpenFileView::Ready(_))) {
+            self.notice = Some("Open a file in the editor to go to a line.".into());
+            cx.notify();
+            return;
+        }
+        if let Some(bar) = &self.editor_bar
+            && bar.mode == EditorBarMode::GoToLine
+        {
+            bar.input.update(cx, |state, cx| state.focus(window, cx));
+            cx.notify();
+            return;
+        }
+        self.dismiss_editor_bar(cx);
+        let input = cx.new(|cx| {
+            let mut state = InputState::new(window, cx).placeholder("Go to line (1-based)");
+            state.set_editor_style(search_input_style());
+            state
+        });
+        cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| match event {
+            InputEvent::Change => {
+                if let Some(bar) = this.editor_bar.as_mut() {
+                    bar.error = None;
+                }
+                cx.notify();
+            }
+            InputEvent::PressEnter { .. } => this.submit_go_to_line(window, cx),
+            _ => {}
+        })
+        .detach();
+        input.update(cx, |state, cx| state.focus(window, cx));
+        self.editor_bar = Some(EditorBar { mode: EditorBarMode::GoToLine, input, error: None });
+        cx.notify();
+    }
+
+    fn submit_go_to_line(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let value = self
+            .editor_bar
+            .as_ref()
+            .filter(|bar| bar.mode == EditorBarMode::GoToLine)
+            .map(|bar| bar.input.read(cx).value().trim().to_string())
+            .unwrap_or_default();
+        let Some(line) = value.parse::<usize>().ok().filter(|line| *line > 0) else {
+            if let Some(bar) = self.editor_bar.as_mut() {
+                bar.error = Some("Enter a positive line number".into());
+            }
+            cx.notify();
+            return;
+        };
+        let total_lines = match &self.files.open_file {
+            Some(OpenFileView::Ready(file)) => file.editor.read(cx).text().lines_len().max(1),
+            _ => 1,
+        };
+        let line = line.min(total_lines);
+        if let Some(OpenFileView::Ready(file)) = &self.files.open_file {
+            file.editor.update(cx, |state, cx| {
+                state.set_cursor_position(Position::new((line - 1) as u32, 0), window, cx);
+            });
+        }
+        self.close_editor_bar(window, cx);
+    }
+
+    fn editor_bar_panel(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let bar = self.editor_bar.as_ref()?;
+        let mode = bar.mode;
+        let input = bar.input.clone();
+        let error = bar.error.clone();
+        let Some(OpenFileView::Ready(file)) = &self.files.open_file else { return None };
+        let background = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(6.0))
+            .h(px(36.0))
+            .px(px(8.0))
+            .border_b_1()
+            .border_color(color(observed::BORDER))
+            .bg(color(observed::FILES_NAV_BG));
+        let input_frame = |border: u32| {
+            div()
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .h(px(26.0))
+                .px(px(8.0))
+                .rounded(px(4.0))
+                .bg(color(observed::SEARCH_INPUT_BG))
+                .border_1()
+                .border_color(color(border))
+                .child(Input::new(&input))
+        };
+        let close = div()
+            .id("editor-bar-close")
+            .debug_selector(|| "editor-bar-close".to_owned())
+            .flex_none()
+            .size(px(22.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(4.0))
+            .cursor_pointer()
+            .hover(|style| style.bg(color(observed::FILES_ROW_HOVER)))
+            .text_size(px(14.0))
+            .line_height(relative(1.0))
+            .text_color(color(observed::FILES_NAV_ICON))
+            .on_click(cx.listener(|this, _, window, cx| this.close_editor_bar(window, cx)))
+            .child("×");
+        match mode {
+            EditorBarMode::Find => {
+                let count = file.editor.read(cx).search_session().matcher.label();
+                let nav = |id: &'static str, label: &'static str, direction: i8| {
+                    div()
+                        .id(id)
+                        .debug_selector(move || id.to_owned())
+                        .flex_none()
+                        .px(px(6.0))
+                        .py(px(2.0))
+                        .rounded(px(4.0))
+                        .cursor_pointer()
+                        .hover(|style| style.bg(color(observed::FILES_ROW_HOVER)))
+                        .text_size(px(11.0))
+                        .line_height(relative(1.2))
+                        .text_color(color(observed::FILES_NAV_ICON))
+                        .on_click(cx.listener(move |this, _, window, cx| this.editor_find_step(direction, window, cx)))
+                        .child(label)
+                };
+                Some(
+                    background
+                        .child(input_frame(observed::SEARCH_INPUT_BORDER))
+                        .child(
+                            div()
+                                .id("editor-find-count")
+                                .debug_selector(|| "editor-find-count".to_owned())
+                                .flex_none()
+                                .min_w(px(30.0))
+                                .text_size(px(11.0))
+                                .text_color(color(observed::SEARCH_MUTED))
+                                .child(count),
+                        )
+                        .child(nav("editor-find-prev", "Prev", -1))
+                        .child(nav("editor-find-next", "Next", 1))
+                        .child(close),
+                )
+            }
+            EditorBarMode::GoToLine => {
+                let border = if error.is_some() { observed::FILES_ERROR } else { observed::BORDER };
+                Some(
+                    background
+                        .child(div().flex_none().text_size(px(11.0)).text_color(color(observed::SEARCH_MUTED)).child("Line"))
+                        .child(input_frame(border))
+                        .when(error.is_some(), |row| {
+                            row.child(div().flex_none().truncate().max_w(px(130.0)).text_size(px(11.0)).text_color(color(observed::FILES_ERROR)).child(error.clone().unwrap_or_default()))
+                        })
+                        .child(
+                            div()
+                                .id("editor-goto-submit")
+                                .debug_selector(|| "editor-goto-submit".to_owned())
+                                .flex_none()
+                                .px(px(6.0))
+                                .py(px(2.0))
+                                .rounded(px(4.0))
+                                .cursor_pointer()
+                                .hover(|style| style.bg(color(observed::FILES_ROW_HOVER)))
+                                .text_size(px(11.0))
+                                .line_height(relative(1.2))
+                                .text_color(color(observed::FILES_NAV_ICON))
+                                .on_click(cx.listener(|this, _, window, cx| this.submit_go_to_line(window, cx)))
+                                .child("Go"),
+                        )
+                        .child(close),
+                )
+            }
+        }
+    }
+
+    fn show_files_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .id("show-files")
+            .debug_selector(|| "show-files".to_owned())
+            .absolute()
+            .top(px(4.0))
+            .right(px(12.0))
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .h(px(30.0))
+            .px(px(10.0))
+            .rounded(px(4.0))
+            .bg(color(0x292B30))
+            .hover(|style| style.bg(color(observed::SIDEBAR_CARD)))
+            .cursor_pointer()
+            .text_size(px(12.0))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(color(0xE1E3E7))
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_files(window, cx)))
+            .child(icons::icon(icons::DOC, 12.0, 14.0, color(0xE1E3E7)))
+            .child("Files")
+            .into_any_element()
+    }
+
+    fn files_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
+        if !self.workspace.files_visible {
+            return None;
+        }
+        if self.files.mode == InspectorMode::Search {
+            self.ensure_search_inputs(window, cx);
+        }
+        let viewport = window.viewport_size().width.as_f32();
+        let width = self.inspector_width(viewport);
+        let content: AnyElement = match self.files.mode {
+            InspectorMode::Search => self.search_panel(window, cx).into_any_element(),
+            InspectorMode::Files => self.files_tree_panel(cx).into_any_element(),
+        };
+        let handle = self.resize_handle(SidebarEdge::Right, cx);
+        Some(
+            div()
+                .relative()
                 .flex()
                 .flex_col()
                 .flex_none()
-                .w(px(FILES_PANEL_WIDTH))
+                .w(px(width))
                 .h_full()
-                .bg(color(observed::SURFACE_SHELL))
+                .bg(color(observed::FILES_PANEL_BG))
                 .border_l_1()
                 .border_color(color(observed::BORDER))
-                .child(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .gap_2()
-                        .h(px(theme::HEADER_HEIGHT))
-                        .px_3()
-                        .border_b_1()
-                        .border_color(color(observed::BORDER))
-                        .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(name))
-                        .child(button("files-hide", "×", true, cx.listener(|this, _, window, cx| this.toggle_files(window, cx)))),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .p_3()
-                        
-                        .text_color(color(observed::TEXT_MUTED))
-                        .children(branch.map(|branch| div().truncate().child(branch)))
-                        .child(div().truncate().child(folder))
-                        .child(div().mt_2().child("Files tree (Corte 3)"))
-                        .child(div().child("The project folder is ready; the lazy tree and search arrive with Files.")),
-                ),
+                .child(div().flex().flex_col().flex_1().min_h_0().child(content))
+                .child(self.inspector_nav(cx))
+                .child(handle),
         )
+    }
+
+    fn files_tree_panel(&mut self, cx: &mut Context<Self>) -> Div {
+        let title = self.files_project_name();
+        let header = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(8.0))
+            .h(px(FILES_HEADER_HEIGHT))
+            .pl(px(12.0))
+            .pr(px(4.0))
+            .child(icons::icon(icons::FOLDER, 15.0, 15.0, color(observed::FILES_TREE_FOLDER)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(color(observed::FILES_TITLE))
+                    .child(title),
+            )
+            .child(
+                div()
+                    .id("files-close")
+                    .debug_selector(|| "files-close".to_owned())
+                    .flex_none()
+                    .size(px(22.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(4.0))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(color(observed::FILES_ROW_HOVER)))
+                    .text_size(px(15.0))
+                    .line_height(relative(1.0))
+                    .text_color(color(observed::FILES_NAV_ICON))
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_files(window, cx)))
+                    .child("×"),
+            );
+        let mut panel = div().flex().flex_col().flex_1().min_h_0().child(header);
+        if self.files.root.is_none() {
+            panel = panel.child(inspector_message("No project folder in this space.", Some("Add a folder with + to browse its files."), observed::TEXT_MUTED));
+            return panel;
+        }
+        let root_node = self.files.nodes.get("");
+        let first_load = root_node.is_some_and(|node| node.loading && node.entries.is_empty());
+        let root_error = root_node
+            .and_then(|node| node.error.clone())
+            .filter(|_| root_node.is_some_and(|node| node.entries.is_empty()));
+        if first_load {
+            panel = panel.child(inspector_message("Loading files…", None, observed::FILES_TREE_MUTED));
+        } else if let Some(error) = root_error {
+            panel = panel.child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap(px(8.0))
+                            .px(px(20.0))
+                            .child(div().text_color(color(observed::FILES_ERROR)).child(error))
+                            .child(button(
+                                "files-retry",
+                                "Retry",
+                                true,
+                                cx.listener(|this, _, window, cx| this.load_dir("", window, cx)),
+                            )),
+                    ),
+            );
+        } else if self.files.rows.is_empty() && root_node.is_some_and(|node| node.loaded) {
+            panel = panel.child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            let name = this.files_project_name();
+                            this.open_files_menu(event.position.x, event.position.y, String::new(), name, true, cx);
+                        }),
+                    )
+                    .child(inspector_message("No files in this folder.", None, observed::FILES_TREE_MUTED)),
+            );
+        } else {
+            panel = panel.child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            let name = this.files_project_name();
+                            this.open_files_menu(event.position.x, event.position.y, String::new(), name, true, cx);
+                        }),
+                    )
+                    .child(list(self.files.tree_list.clone(), cx.processor(|this, index, _, cx| this.tree_row_element(index, cx))).flex_1().min_h_0()),
+            );
+        }
+        panel
+    }
+
+    fn tree_row_element(&mut self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+        let Some(row) = self.files.rows.get(index).cloned() else { return div().into_any_element() };
+        let TreeRow { depth, name, rel, kind, status, ignored } = row;
+        let indent = 12.0 + depth as f32 * 12.0;
+        if let TreeRowKind::Message { text, retry, error } = kind {
+            let mut message = div()
+                .id(SharedString::from(format!("tree-message-{index}")))
+                .w_full()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(6.0))
+                .h(px(FILES_ROW_HEIGHT))
+                .pl(px(indent + 14.0 + 2.0 + 14.0 + 6.0))
+                .pr(px(8.0))
+                .text_size(px(12.0))
+                .text_color(color(if error { observed::FILES_ERROR } else { observed::FILES_TREE_MUTED }))
+                .child(div().flex_1().min_w_0().truncate().child(text));
+            if let Some(retry_rel) = retry {
+                message = message.child(
+                    div()
+                        .id(SharedString::from(format!("tree-retry-{index}")))
+                        .flex_none()
+                        .px(px(5.0))
+                        .py(px(1.0))
+                        .rounded(px(4.0))
+                        .cursor_pointer()
+                        .hover(|style| style.bg(color(observed::FILES_ROW_HOVER)))
+                        .text_color(color(observed::FILES_NAV_ICON))
+                        .on_click(cx.listener(move |this, _, window, cx| this.load_dir(&retry_rel, window, cx)))
+                        .child("Retry"),
+                );
+            }
+            return message.into_any_element();
+        }
+        let is_dir = matches!(kind, TreeRowKind::Dir { .. });
+        let expanded = matches!(kind, TreeRowKind::Dir { expanded: true, .. });
+        let linked = matches!(kind, TreeRowKind::Dir { linked: true, .. });
+        let dim = if ignored { 0.55 } else { 1.0 };
+        let chevron_color = if ignored { observed::FILES_TREE_IGNORED } else { observed::FILES_TREE_CHEVRON };
+        let chevron: AnyElement = if is_dir {
+            if expanded {
+                icons::icon(icons::CHEVRON_DOWN, 8.0, 5.0, color(chevron_color)).into_any_element()
+            } else {
+                icons::icon(icons::CHEVRON_RIGHT, 5.0, 8.0, color(chevron_color)).into_any_element()
+            }
+        } else {
+            div().into_any_element()
+        };
+        let icon: AnyElement = if is_dir {
+            let folder_color = if ignored { observed::FILES_TREE_IGNORED } else { observed::FILES_TREE_FOLDER };
+            icons::icon(icons::FOLDER, 14.0, 14.0, color(folder_color)).into_any_element()
+        } else {
+            file_icon(&name)
+        };
+        let label = if is_dir && linked { format!("{name} ↗") } else { name.clone() };
+        let text_color = if ignored { observed::FILES_TREE_IGNORED } else { observed::FILES_TREE_TEXT };
+        let marker = status.map(git_marker);
+        let active = match self.files.open_file.as_ref() {
+            Some(OpenFileView::Ready(file)) => file.rel == rel,
+            Some(OpenFileView::Loading { rel: active_rel, .. }) | Some(OpenFileView::Error { rel: active_rel, .. }) => *active_rel == rel,
+            None => false,
+        };
+        let selector = format!("file-row-{rel}");
+        let menu_rel = rel.clone();
+        let menu_name = name.clone();
+        let cut = self.files_clipboard.as_ref().is_some_and(|clip| clip.mode == FilesClipMode::Cut && clip.rel == rel);
+        div()
+            .id(SharedString::from(format!("tree-row-{rel}")))
+            .debug_selector(move || selector.clone())
+            .w_full()
+            .flex()
+            .flex_none()
+            .items_center()
+            .h(px(FILES_ROW_HEIGHT))
+            .pl(px(indent))
+            .pr(px(8.0))
+            .cursor_pointer()
+            .when(active, |row| row.bg(color(observed::FILES_NAV_ACTIVE)))
+            .when(cut, |row| row.opacity(0.55))
+            .hover(|style| style.bg(color(observed::FILES_ROW_HOVER)))
+            .on_click(cx.listener(move |this, _, window, cx| this.activate_tree_row(index, window, cx)))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.open_files_menu(event.position.x, event.position.y, menu_rel.clone(), menu_name.clone(), is_dir, cx);
+                }),
+            )
+            .child(div().size(px(14.0)).flex_none().flex().items_center().justify_center().child(chevron))
+            .child(div().ml(px(2.0)).size(px(14.0)).flex_none().flex().items_center().justify_center().opacity(dim).child(icon))
+            .child(
+                div()
+                    .ml(px(6.0))
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(color(text_color))
+                    .child(label),
+            )
+            .children(marker.map(|(label, tone)| {
+                div()
+                    .ml(px(6.0))
+                    .flex_none()
+                    .text_size(px(11.0))
+                    .line_height(relative(1.0))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(color(tone))
+                    .child(label)
+            }))
+            .into_any_element()
+    }
+
+    fn open_file_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        enum Snapshot {
+            Loading {
+                name: String,
+            },
+            Error {
+                name: String,
+                message: String,
+            },
+            Ready {
+                name: String,
+                rel: String,
+                editor: Entity<EditorState>,
+                dirty: bool,
+                saving: bool,
+                external: Option<String>,
+                save_error: Option<String>,
+                saved: bool,
+                crlf: bool,
+                language: &'static str,
+                cursor_line: usize,
+                cursor_col: usize,
+            },
+        }
+        let snapshot = match self.files.open_file.as_ref() {
+            Some(OpenFileView::Loading { name, .. }) => Snapshot::Loading { name: name.clone() },
+            Some(OpenFileView::Error { name, message, .. }) => Snapshot::Error { name: name.clone(), message: message.clone() },
+            Some(OpenFileView::Ready(file)) => {
+                let position = file.editor.read(cx).cursor_position();
+                Snapshot::Ready {
+                    name: file.name.clone(),
+                    rel: file.rel.clone(),
+                    editor: file.editor.clone(),
+                    dirty: file.dirty,
+                    saving: file.saving,
+                    external: file.external.clone(),
+                    save_error: file.save_error.clone(),
+                    saved: file.saved,
+                    crlf: file.crlf,
+                    language: file.language,
+                    cursor_line: position.line as usize + 1,
+                    cursor_col: position.character as usize + 1,
+                }
+            }
+            None => return div().into_any_element(),
+        };
+        let name = match &snapshot {
+            Snapshot::Loading { name } | Snapshot::Error { name, .. } | Snapshot::Ready { name, .. } => name.clone(),
+        };
+        let close = div()
+            .id("file-close")
+            .debug_selector(|| "file-close".to_owned())
+            .flex_none()
+            .size(px(22.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(4.0))
+            .cursor_pointer()
+            .hover(|style| style.bg(color(observed::FILES_ROW_HOVER)))
+            .text_size(px(15.0))
+            .line_height(relative(1.0))
+            .text_color(color(observed::FILES_NAV_ICON))
+            .on_click(cx.listener(|this, _, window, cx| this.close_open_file(window, cx)))
+            .child("×");
+        let mut header = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(6.0))
+            .h(px(theme::HEADER_HEIGHT))
+            .pl(px(10.0))
+            .pr(px(4.0))
+            .border_b_1()
+            .border_color(color(observed::BORDER))
+            .bg(color(observed::FILES_PANEL_BG))
+            .child(file_icon(&name))
+            .child(
+                div()
+                    .flex_none()
+                    .max_w(px(180.0))
+                    .truncate()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(color(observed::FILES_TITLE))
+                    .child(name.clone()),
+            );
+        if let Snapshot::Ready { language, .. } = &snapshot {
+            header = header.child(
+                div()
+                    .id("editor-language-header")
+                    .debug_selector(|| "editor-language-header".to_owned())
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(11.0))
+                    .text_color(color(observed::FILES_TREE_MUTED))
+                    .child(syntax::language_label(language)),
+            );
+        } else {
+            header = header.child(div().flex_1());
+        }
+        if let Snapshot::Ready { dirty, saving, .. } = &snapshot {
+            if *dirty {
+                header = header.child(div().flex_none().text_color(color(observed::TAB_ACTIVE_INDICATOR)).child("●"));
+            }
+            let can_save = *dirty && !*saving;
+            let save_label = if *saving { "Saving…" } else { "Save" };
+            header = header.child(
+                div()
+                    .id("file-save")
+                    .debug_selector(|| "file-save".to_owned())
+                    .flex_none()
+                    .px(px(7.0))
+                    .py(px(2.0))
+                    .rounded(px(4.0))
+                    .border_1()
+                    .border_color(color(observed::BORDER))
+                    .text_size(px(11.0))
+                    .line_height(relative(1.2))
+                    .text_color(color(if can_save { observed::FILES_TITLE } else { observed::FILES_TREE_MUTED }))
+                    .when(can_save, |button| {
+                        button
+                            .cursor_pointer()
+                            .hover(|style| style.bg(color(observed::FILES_ROW_HOVER)))
+                            .on_click(cx.listener(|this, _, window, cx| this.save_open_file(window, cx)))
+                    })
+                    .child(save_label),
+            );
+            header = header.child(
+                div()
+                    .id("file-reload-button")
+                    .debug_selector(|| "file-reload-button".to_owned())
+                    .flex_none()
+                    .px(px(7.0))
+                    .py(px(2.0))
+                    .rounded(px(4.0))
+                    .border_1()
+                    .border_color(color(observed::BORDER))
+                    .text_size(px(11.0))
+                    .line_height(relative(1.2))
+                    .text_color(color(observed::FILES_TITLE))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(color(observed::FILES_ROW_HOVER)))
+                    .on_click(cx.listener(|this, _, window, cx| this.request_reload_open_file(window, cx)))
+                    .child("Reload"),
+            );
+            header = header.child(
+                div()
+                    .id("file-external")
+                    .debug_selector(|| "file-external".to_owned())
+                    .flex_none()
+                    .size(px(22.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(4.0))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(color(observed::FILES_ROW_HOVER)))
+                    .on_click(cx.listener(|this, _, _, _| this.open_external_file()))
+                    .child(icons::icon(icons::EXTERNAL, 12.0, 12.0, color(observed::FILES_NAV_ICON))),
+            );
+        }
+        header = header.child(close);
+        let mut panel = div().flex().flex_col().flex_1().min_h_0().min_w_0().child(header);
+        if let Some(bar) = self.editor_bar_panel(cx) {
+            panel = panel.child(bar);
+        }
+        match snapshot {
+            Snapshot::Loading { .. } => {
+                panel = panel.child(inspector_message("Loading file…", None, observed::FILES_TREE_MUTED));
+            }
+            Snapshot::Error { message, .. } => {
+                panel = panel.child(
+                    div()
+                        .flex()
+                        .flex_1()
+                        .min_h_0()
+                        .min_w_0()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .gap(px(8.0))
+                                .w_full()
+                                .min_w_0()
+                                .px(px(20.0))
+                                .child(div().w_full().min_w_0().text_center().text_color(color(observed::FILES_ERROR)).child(message))
+                                .child(button(
+                                    "file-retry",
+                                    "Retry",
+                                    true,
+                                    cx.listener(|this, _, window, cx| this.reload_open_file(window, cx)),
+                                )),
+                        ),
+                );
+            }
+            Snapshot::Ready {
+                rel,
+                editor,
+                dirty,
+                saving,
+                external,
+                save_error,
+                saved,
+                crlf,
+                language,
+                cursor_line,
+                cursor_col,
+                ..
+            } => {
+                let _ = saving;
+                if let Some(text) = external.clone() {
+                    panel = panel.child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap(px(8.0))
+                            .px(px(10.0))
+                            .py(px(5.0))
+                            .bg(color(0x2A2520))
+                            .border_b_1()
+                            .border_color(color(observed::BORDER))
+                            .child(div().flex_1().min_w_0().text_size(px(11.0)).text_color(color(observed::FILES_WARNING)).child(text))
+                            .child(
+                                div()
+                                    .id("file-reload")
+                                    .debug_selector(|| "file-reload".to_owned())
+                                    .flex_none()
+                                    .px(px(7.0))
+                                    .py(px(2.0))
+                                    .rounded(px(4.0))
+                                    .border_1()
+                                    .border_color(color(observed::BORDER))
+                                    .cursor_pointer()
+                                    .hover(|style| style.bg(color(observed::FILES_ROW_HOVER)))
+                                    .text_size(px(11.0))
+                                    .text_color(color(observed::FILES_TITLE))
+                                    .on_click(cx.listener(|this, _, window, cx| this.reload_open_file(window, cx)))
+                                    .child("Reload"),
+                            ),
+                    );
+                }
+                if let Some(text) = save_error.clone()
+                    && external.as_deref() != Some(text.as_str())
+                {
+                    panel = panel.child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .px(px(10.0))
+                            .py(px(5.0))
+                            .bg(color(0x2A2022))
+                            .border_b_1()
+                            .border_color(color(observed::BORDER))
+                            .child(div().flex_1().min_w_0().text_size(px(11.0)).text_color(color(observed::FILES_ERROR)).child(text)),
+                    );
+                }
+                panel = panel
+                    .child(
+                        div()
+                            .flex()
+                            .flex_1()
+                            .min_h_0()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .bg(color(observed::FILES_EDITOR_BG))
+                            .child(div().size_full().child(Editor::new(&editor))),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap(px(8.0))
+                            .h(px(24.0))
+                            .px(px(10.0))
+                            .border_t_1()
+                            .border_color(color(observed::BORDER))
+                            .bg(color(observed::FILES_NAV_BG))
+                            .text_size(px(11.0))
+                            .text_color(color(observed::FILES_TREE_MUTED))
+                            .child(div().flex_1().min_w_0().truncate().child(rel))
+                            .child(
+                                div()
+                                    .id("editor-cursor")
+                                    .debug_selector(|| "editor-cursor".to_owned())
+                                    .flex_none()
+                                    .child(format!("Ln {cursor_line}, Col {cursor_col}")),
+                            )
+                            .child(div().id("editor-language").debug_selector(|| "editor-language".to_owned()).flex_none().child(syntax::language_label(language)))
+                            .child(div().flex_none().child("UTF-8"))
+                            .child(div().flex_none().child(if crlf { "CRLF" } else { "LF" }))
+                            .when(dirty, |footer| footer.child(div().flex_none().text_color(color(observed::TAB_ACTIVE_INDICATOR)).child("Modified")))
+                            .when(!dirty && saved, |footer| footer.child(div().flex_none().text_color(color(observed::FILES_SAVED)).child("Saved"))),
+                    );
+            }
+        }
+        let viewport = window.viewport_size().width.as_f32();
+        let width = self.editor_panel_width(viewport);
+        let handle = self.resize_handle(SidebarEdge::Editor, cx);
+        div()
+            .id("editor-panel")
+            .debug_selector(|| "editor-panel".to_owned())
+            .relative()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w(px(width))
+            .h_full()
+            .bg(color(observed::FILES_EDITOR_BG))
+            .border_l_1()
+            .border_color(color(observed::BORDER))
+            .child(panel)
+            .child(handle)
+            .into_any_element()
+    }
+
+    fn search_panel(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let Some(query_input) = self.files.search_input.clone() else { return div() };
+        let include_input = self.files.search_include_input.clone();
+        let exclude_input = self.files.search_exclude_input.clone();
+        let toggle_case = div()
+            .id("search-case")
+            .debug_selector(|| "search-case".to_owned())
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .h(px(22.0))
+            .px(px(4.0))
+            .rounded(px(3.0))
+            .cursor_pointer()
+            .text_size(px(11.0))
+            .line_height(relative(1.0))
+            .when(self.files.case_sensitive, |button| {
+                button.bg(color(observed::FILES_NAV_ACTIVE)).text_color(color(observed::FILES_TITLE))
+            })
+            .when(!self.files.case_sensitive, |button| {
+                button.text_color(color(observed::SEARCH_MUTED)).hover(|style| style.bg(color(observed::FILES_ROW_HOVER)))
+            })
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_search_case(window, cx)))
+            .child("Aa");
+        let toggle_regex = div()
+            .id("search-regex")
+            .debug_selector(|| "search-regex".to_owned())
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .h(px(22.0))
+            .px(px(4.0))
+            .rounded(px(3.0))
+            .cursor_pointer()
+            .text_size(px(11.0))
+            .line_height(relative(1.0))
+            .when(self.files.regex, |button| {
+                button.bg(color(observed::FILES_NAV_ACTIVE)).text_color(color(observed::FILES_TITLE))
+            })
+            .when(!self.files.regex, |button| {
+                button.text_color(color(observed::SEARCH_MUTED)).hover(|style| style.bg(color(observed::FILES_ROW_HOVER)))
+            })
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_search_regex(window, cx)))
+            .child(".*");
+        let query_row = div()
+            .flex()
+            .items_center()
+            .gap(px(4.0))
+            .h(px(32.0))
+            .px(px(8.0))
+            .rounded(px(4.0))
+            .bg(color(observed::SEARCH_INPUT_BG))
+            .border_1()
+            .border_color(color(observed::SEARCH_INPUT_BORDER))
+            .child(div().flex_1().min_w_0().child(Input::new(&query_input)))
+            .child(toggle_case)
+            .child(toggle_regex);
+        let scope = if self.files.include.trim().is_empty() { ".".to_owned() } else { self.files.include.trim().to_owned() };
+        let options_chevron: AnyElement = icons::icon(icons::CHEVRON_DOWN, 8.0, 5.0, color(observed::FILES_TREE_CHEVRON)).into_any_element();
+        let options_row = div()
+            .id("search-options")
+            .debug_selector(|| "search-options".to_owned())
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(6.0))
+            .h(px(30.0))
+            .px(px(12.0))
+            .cursor_pointer()
+            .text_size(px(12.0))
+            .text_color(color(observed::SEARCH_OPTION))
+            .hover(|style| style.text_color(color(observed::FILES_TITLE)))
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_search_filters(window, cx)))
+            .child(options_chevron)
+            .child(div().flex_1().min_w_0().truncate().child(format!("Include: {scope}")));
+        let mut panel = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .flex_col()
+                    .pt(px(10.0))
+                    .child(div().px(px(12.0)).font_weight(FontWeight::SEMIBOLD).text_color(color(observed::SEARCH_TITLE)).child("SEARCH IN FILES"))
+                    .child(div().px(px(10.0)).pt(px(8.0)).child(query_row)),
+            )
+            .child(options_row);
+        if self.files.filters_open {
+            let mut filters = div().flex().flex_none().flex_col().gap(px(5.0)).px(px(12.0)).pb(px(6.0));
+            for (label, input, id, debug) in [
+                ("Include", include_input, "search-include-input", "search-include"),
+                ("Exclude", exclude_input, "search-exclude-input", "search-exclude"),
+            ] {
+                if let Some(input) = input {
+                    filters = filters.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(div().flex_none().w(px(52.0)).text_size(px(11.0)).text_color(color(observed::SEARCH_MUTED)).child(label))
+                            .child(
+                                div()
+                                    .id(id)
+                                    .debug_selector(move || debug.to_owned())
+                                    .flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .items_center()
+                                    .h(px(28.0))
+                                    .px(px(6.0))
+                                    .rounded(px(4.0))
+                                    .bg(color(observed::SEARCH_INPUT_BG))
+                                    .border_1()
+                                    .border_color(color(observed::BORDER))
+                                    .child(Input::new(&input)),
+                            ),
+                    );
+                }
+            }
+            panel = panel.child(filters);
+        }
+        let summary = match &self.files.search_status {
+            SearchStatus::Idle => None,
+            SearchStatus::Loading => Some("Searching…".to_owned()),
+            SearchStatus::Ready(outcome) if !self.files.query.trim().is_empty() => Some(search_summary(outcome)),
+            SearchStatus::Ready(_) => None,
+            SearchStatus::Error(_) => Some("Search failed".to_owned()),
+        };
+        if let Some(summary) = summary {
+            panel = panel.child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .px(px(12.0))
+                    .pt(px(10.0))
+                    .pb(px(8.0))
+                    .text_size(px(12.0))
+                    .text_color(color(observed::SEARCH_META))
+                    .child(summary),
+            );
+        }
+        panel = panel.child(div().flex().flex_none().h(px(1.0)).bg(color(observed::BORDER)));
+        let body: AnyElement = match &self.files.search_status {
+            SearchStatus::Idle => inspector_message(
+                "Search inside the workspace",
+                Some("Type to search file contents. Use Aa for case and .* for regex."),
+                observed::FILES_TREE_MUTED,
+            )
+            .into_any_element(),
+            SearchStatus::Loading => inspector_message("Searching…", Some("Scanning files that match Include and Exclude."), observed::SEARCH_META).into_any_element(),
+            SearchStatus::Error(error) => {
+                let error = error.clone();
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .w_full()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap(px(8.0))
+                            .w_full()
+                            .min_w_0()
+                            .px(px(16.0))
+                            .child(div().w_full().min_w_0().text_center().text_color(color(observed::FILES_ERROR)).child(error))
+                            .child(button(
+                                "search-retry",
+                                "Retry",
+                                true,
+                                cx.listener(|this, _, window, cx| this.start_search(0, window, cx)),
+                            )),
+                    )
+                    .into_any_element()
+            }
+            SearchStatus::Ready(outcome) if outcome.total == 0 => {
+                let query = self.files.query.trim().to_owned();
+                inspector_message(format!("No results for “{query}”"), Some("Try another query or adjust Include and Exclude."), observed::FILES_TREE_MUTED).into_any_element()
+            }
+            SearchStatus::Ready(_) => list(self.files.search_list.clone(), cx.processor(|this, index, _, cx| this.search_row_element(index, cx)))
+                .flex_1()
+                .min_h_0()
+                .into_any_element(),
+        };
+        panel.child(body)
+    }
+
+    fn search_row_element(&mut self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+        let Some(row) = self.files.search_rows.get(index).cloned() else { return div().into_any_element() };
+        let SearchStatus::Ready(outcome) = &self.files.search_status else { return div().into_any_element() };
+        match row {
+            SearchRow::File { index: file_index, collapsed } => {
+                let Some(file) = outcome.files.get(file_index) else { return div().into_any_element() };
+                let name = file.name.clone();
+                let rel = file.rel.clone();
+                let parent = rel.rsplit_once('/').map(|(parent, _)| parent.to_owned()).unwrap_or_default();
+                let toggle_rel = rel.clone();
+                let selector = format!("search-file-{rel}");
+                let chevron: AnyElement = if collapsed {
+                    icons::icon(icons::CHEVRON_RIGHT, 5.0, 8.0, color(observed::FILES_TREE_CHEVRON)).into_any_element()
+                } else {
+                    icons::icon(icons::CHEVRON_DOWN, 8.0, 5.0, color(observed::FILES_TREE_CHEVRON)).into_any_element()
+                };
+                div()
+                    .id(SharedString::from(format!("search-file-row-{index}")))
+                    .debug_selector(move || selector.clone())
+                    .w_full()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(6.0))
+                    .h(px(24.0))
+                    .pl(px(10.0))
+                    .pr(px(10.0))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(color(observed::FILES_ROW_HOVER)))
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_search_collapsed(&toggle_rel, cx)))
+                    .child(div().size(px(12.0)).flex_none().flex().items_center().justify_center().child(chevron))
+                    .child(file_icon(&name))
+                    .child(
+                        div()
+                            .flex_none()
+                            .max_w(px(150.0))
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(color(observed::SEARCH_RESULT_TITLE))
+                            .child(name),
+                    )
+                    .child(div().flex_1().min_w_0().truncate().text_size(px(11.0)).text_color(color(observed::SEARCH_MUTED)).child(parent))
+                    .into_any_element()
+            }
+            SearchRow::Match { file: file_index, match_index } => {
+                let Some(file) = outcome.files.get(file_index) else { return div().into_any_element() };
+                let Some(found) = file.matches.get(match_index) else { return div().into_any_element() };
+                let line = found.line;
+                let snippet = found.text.clone();
+                let rel = file.rel.clone();
+                let selector = format!("search-match-{rel}-{line}");
+                div()
+                    .id(SharedString::from(format!("search-match-row-{index}")))
+                    .debug_selector(move || selector.clone())
+                    .w_full()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(8.0))
+                    .h(px(FILES_ROW_HEIGHT))
+                    .pl(px(28.0))
+                    .pr(px(10.0))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(color(observed::FILES_ROW_HOVER)))
+                    .on_click(cx.listener(move |this, _, window, cx| this.request_open_file(rel.clone(), Some(line), window, cx)))
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(34.0))
+                            .flex()
+                            .justify_end()
+                            .text_size(px(11.0))
+                            .text_color(color(observed::SEARCH_LINE_NUMBER))
+                            .child(line.to_string()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(11.5))
+                            .line_height(relative(1.35))
+                            .text_color(color(observed::SEARCH_SNIPPET))
+                            .child(snippet),
+                    )
+                    .into_any_element()
+            }
+        }
+    }
+
+    fn inspector_nav(&self, cx: &mut Context<Self>) -> Div {
+        let files_selected = self.files.mode == InspectorMode::Files;
+        let search_selected = self.files.mode == InspectorMode::Search;
+        let changes = self.files.git.count;
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_end()
+            .gap(px(5.0))
+            .h(px(FILES_NAV_HEIGHT))
+            .px(px(10.0))
+            .bg(color(observed::FILES_NAV_BG))
+            .border_t_1()
+            .border_color(color(observed::BORDER))
+            .child(
+                div()
+                    .id("files-nav-files")
+                    .debug_selector(|| "files-nav-files".to_owned())
+                    .w(px(36.0))
+                    .h(px(28.0))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(4.0))
+                    .cursor_pointer()
+                    .when(files_selected, |button| button.bg(color(observed::FILES_NAV_ACTIVE)))
+                    .when(!files_selected, |button| button.hover(|style| style.bg(color(observed::FILES_ROW_HOVER))))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.files.mode = InspectorMode::Files;
+                        cx.notify();
+                    }))
+                    .child(icons::icon(
+                        icons::DOC,
+                        12.0,
+                        14.0,
+                        color(if files_selected { observed::FILES_NAV_ICON_ACTIVE } else { observed::FILES_NAV_ICON }),
+                    )),
+            )
+            .child(
+                div()
+                    .id("files-nav-changes")
+                    .debug_selector(|| "files-nav-changes".to_owned())
+                    .h(px(28.0))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(4.0))
+                    .px(px(4.0))
+                    .rounded(px(4.0))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(color(observed::FILES_ROW_HOVER)))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.notice = Some("Changes and diffs arrive with Corte 4.".into());
+                        cx.notify();
+                    }))
+                    .child(icons::icon(icons::BRANCH, 11.0, 13.0, color(observed::FILES_NAV_ICON)))
+                    .child(div().text_size(px(11.0)).line_height(relative(1.0)).text_color(color(observed::FILES_NAV_ICON)).child(changes.to_string())),
+            )
+            .child(
+                div()
+                    .id("files-nav-search")
+                    .debug_selector(|| "files-nav-search".to_owned())
+                    .w(px(34.0))
+                    .h(px(28.0))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(4.0))
+                    .cursor_pointer()
+                    .when(search_selected, |button| button.bg(color(observed::FILES_NAV_ACTIVE)))
+                    .when(!search_selected, |button| button.hover(|style| style.bg(color(observed::FILES_ROW_HOVER))))
+                    .on_click(cx.listener(|this, _, window, cx| this.open_search(window, cx)))
+                    .child(icons::icon(
+                        icons::SEARCH,
+                        12.0,
+                        12.0,
+                        color(if search_selected { observed::FILES_NAV_ICON_ACTIVE } else { observed::FILES_NAV_ICON }),
+                    )),
+            )
     }
 
     fn sidebar_toggle(&mut self, collapse: bool, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -1712,7 +4772,7 @@ impl Shell {
         Some(menu.into_any_element())
     }
 
-    fn sidebar(&mut self, cx: &mut Context<Self>) -> Div {
+    fn sidebar(&mut self, width: f32, cx: &mut Context<Self>) -> Div {
         let selector_label = self.selector_label();
         let titlebar = div()
             .id("workspace-selector")
@@ -1888,7 +4948,7 @@ impl Shell {
             .flex()
             .flex_col()
             .flex_none()
-            .w(px(theme::SIDEBAR_WIDTH))
+            .w(px(width))
             .h_full()
             .bg(color(observed::SURFACE_SHELL))
             .border_r_1()
@@ -2534,9 +5594,11 @@ impl Shell {
                 .child(add_tab(cx))
                 .child(Self::window_controls());
         }
-        let files_width = if self.workspace.files_visible && window.viewport_size().width.as_f32() >= NARROW_VIEWPORT { FILES_PANEL_WIDTH } else { 0.0 };
-        let sidebar_width = if self.sidebar_collapsed { 0.0 } else { theme::SIDEBAR_WIDTH };
-        let available = (window.viewport_size().width.as_f32() - sidebar_width - files_width - 138.0 - 32.0).max(160.0);
+        let viewport = window.viewport_size().width.as_f32();
+        let files_width = if self.files_panel_visible(viewport) { self.inspector_width(viewport) } else { 0.0 };
+        let editor_width = if self.editor_panel_visible(viewport) { self.editor_panel_width(viewport) } else { 0.0 };
+        let sidebar_width = if self.sidebar_collapsed { 0.0 } else { self.sidebar_width(viewport) };
+        let available = (viewport - sidebar_width - editor_width - files_width - 138.0 - 32.0).max(160.0);
         let capacity = ((available / 148.0).floor() as usize).max(1);
         let active_index = tabs.iter().find(|(_, _, _, active, _)| *active).map(|(index, _, _, _, _)| *index);
         let (visible, overflow) = tab_overflow_window(tabs.len(), active_index, capacity);
@@ -2656,7 +5718,7 @@ impl Shell {
             .id("tab-menu")
             .absolute()
             .top(px(TAB_BAR_HEIGHT + 2.0))
-            .right(px(FILES_PANEL_WIDTH + 8.0))
+            .right(px(self.files_panel_width() + 8.0))
             .w(px(230.0))
             .max_h(px(320.0))
             .overflow_y_scroll()
@@ -2803,7 +5865,7 @@ impl Shell {
                         control(format!("pane-split-right-{pane_id}"), icons::PANE_SPLIT, 12.0).on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
                             this.focus_pane(&space_r, &tab_r, &pane_r, window, cx);
-                            this.split_active(SplitAxis::Row, window, cx);
+                            this.split_active(SplitAxis::Row, false, window, cx);
                         })),
                     )
                     .child(
@@ -2852,10 +5914,52 @@ impl Shell {
                         };
                         let space_for_drag = space_id.to_owned();
                         let tab_for_drag = tab_id.to_owned();
-                        let mut divider = if is_row {
-                            div().id(("split-divider", index)).flex_none().w(px(3.0)).h_full().bg(color(observed::BORDER)).cursor_col_resize()
+                        // A 7 px hit area over a 3 px line, with 2 px overlapping each
+                        // neighbor so the visible layout keeps the 3 px divider.
+                        let group = SharedString::from(format!("split-divider-{space_id}-{tab_id}-{split_id}-{index}"));
+                        let line_group = group.clone();
+                        let line = if is_row {
+                            div()
+                                .flex_none()
+                                .w(px(3.0))
+                                .h_full()
+                                .mx_auto()
+                                .bg(color(observed::BORDER))
+                                .group_hover(line_group, |style| style.bg(color(observed::RESIZE_HANDLE)))
                         } else {
-                            div().id(("split-divider", index)).flex_none().h(px(3.0)).w_full().bg(color(observed::BORDER)).cursor_row_resize()
+                            div()
+                                .flex_none()
+                                .h(px(3.0))
+                                .w_full()
+                                .my_auto()
+                                .bg(color(observed::BORDER))
+                                .group_hover(line_group, |style| style.bg(color(observed::RESIZE_HANDLE)))
+                        };
+                        let mut divider = if is_row {
+                            div()
+                                .group(group)
+                                .id(("split-divider", index))
+                                .flex()
+                                .flex_none()
+                                .w(px(7.0))
+                                .h_full()
+                                .ml(px(-2.0))
+                                .mr(px(-2.0))
+                                .cursor_col_resize()
+                                .child(line)
+                        } else {
+                            div()
+                                .group(group)
+                                .id(("split-divider", index))
+                                .flex()
+                                .flex_col()
+                                .flex_none()
+                                .h(px(7.0))
+                                .w_full()
+                                .mt(px(-2.0))
+                                .mb(px(-2.0))
+                                .cursor_row_resize()
+                                .child(line)
                         };
                         divider = divider.debug_selector(|| "split-divider".to_owned());
                         divider = divider.on_mouse_down(
@@ -2912,13 +6016,22 @@ impl Shell {
                 .child(div().child("Add a project folder with + or start a terminal with Ctrl+Shift+T."))
                 .child(button("empty-new-terminal", "New terminal", self.can_create(), cx.listener(|this, _, window, cx| this.new_terminal(window, cx))))
         };
-        let wide = window.viewport_size().width.as_f32() >= NARROW_VIEWPORT;
-        let files_visible = self.workspace.files_visible && wide;
-        let mut body = div().flex().flex_1().min_h_0().min_w_0().relative().child(center);
+        let viewport = window.viewport_size().width.as_f32();
+        let editor_visible = self.editor_panel_visible(viewport);
+        let files_visible = self.files_panel_visible(viewport);
         if files_visible {
-            if let Some(panel) = self.files_panel(cx) {
+            self.sync_files_panel(window, cx);
+        }
+        let mut body = div().flex().flex_1().min_h_0().min_w_0().relative().child(center);
+        if editor_visible {
+            body = body.child(self.open_file_panel(window, cx));
+        }
+        if files_visible {
+            if let Some(panel) = self.files_panel(window, cx) {
                 body = body.child(panel);
             }
+        } else if !self.workspace.files_visible {
+            body = body.child(self.show_files_button(cx));
         }
         div()
             .flex()
@@ -3043,6 +6156,200 @@ impl Shell {
                                         .gap_2()
                                         .child(button("project-cancel", "Cancel", true, cx.listener(|this, _, window, cx| this.close_prompt(window, cx))))
                                         .child(button("project-add", "Add project", true, cx.listener(|this, _, window, cx| this.submit_project_prompt(window, cx)))),
+                                ),
+                        )
+                        .into_any_element(),
+                )
+            }
+            Prompt::FilesName(files_prompt) => {
+                let input = files_prompt.input.clone();
+                let error = files_prompt.error.clone();
+                let kind = files_prompt.kind.clone();
+                let (title, description, confirm_label) = match &kind {
+                    FilesNameKind::NewFile { dir } => (
+                        "New file",
+                        if dir.is_empty() { "Create an empty file in the project root.".to_owned() } else { format!("Create an empty file in {dir}.") },
+                        "Create",
+                    ),
+                    FilesNameKind::NewFolder { dir } => (
+                        "New folder",
+                        if dir.is_empty() { "Create a folder in the project root.".to_owned() } else { format!("Create a folder in {dir}.") },
+                        "Create",
+                    ),
+                    FilesNameKind::Rename { .. } => ("Rename", "Enter the new name for this item.".to_owned(), "Rename"),
+                };
+                Some(
+                    div()
+                        .id("files-name-overlay")
+                        .absolute()
+                        .size_full()
+                        .top_0()
+                        .left_0()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .pt(px(120.0))
+                        .bg(scrim())
+                        .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.close_prompt(window, cx)))
+                        .child(
+                            div()
+                                .id("files-name-prompt")
+                                .debug_selector(|| "files-name-prompt".to_owned())
+                                .w(px(420.0))
+                                .flex()
+                                .flex_col()
+                                .gap_2()
+                                .p_4()
+                                .rounded(px(8.0))
+                                .border_1()
+                                .border_color(color(observed::BORDER))
+                                .bg(color(observed::SURFACE_STATUS))
+                                .shadow_lg()
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                                .child(div().text_size(px(12.0)).text_color(color(observed::TEXT_MUTED)).child(description))
+                                .child(
+                                    div()
+                                        .id("files-name-input")
+                                        .debug_selector(|| "files-name-input".to_owned())
+                                        .flex()
+                                        .items_center()
+                                        .px_2()
+                                        .py_1()
+                                        .rounded(px(declared::RADIUS_CONTROL))
+                                        .border_1()
+                                        .border_color(color(if error.is_some() { observed::FILES_ERROR } else { observed::BORDER }))
+                                        .bg(color(observed::SURFACE_TERMINAL))
+                                        .child(Input::new(&input)),
+                                )
+                                .children(error.map(|error| div().text_color(color(declared::STATUS_ERROR)).child(error)))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_end()
+                                        .gap_2()
+                                        .child(button("files-name-cancel", "Cancel", true, cx.listener(|this, _, window, cx| this.close_prompt(window, cx))))
+                                        .child(button(
+                                            "files-name-confirm",
+                                            confirm_label,
+                                            true,
+                                            cx.listener(|this, _, window, cx| this.submit_files_name_prompt(window, cx)),
+                                        )),
+                                ),
+                        )
+                        .into_any_element(),
+                )
+            }
+            Prompt::DeleteFile { rel, name, is_dir } => {
+                let rel = rel.clone();
+                let name = name.clone();
+                let is_dir = *is_dir;
+                Some(
+                    div()
+                        .id("delete-overlay")
+                        .absolute()
+                        .size_full()
+                        .top_0()
+                        .left_0()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .pt(px(120.0))
+                        .bg(scrim())
+                        .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.close_prompt(window, cx)))
+                        .child(
+                            div()
+                                .id("delete-prompt")
+                                .debug_selector(|| "delete-prompt".to_owned())
+                                .w(px(420.0))
+                                .flex()
+                                .flex_col()
+                                .gap_3()
+                                .p_4()
+                                .rounded(px(8.0))
+                                .border_1()
+                                .border_color(color(observed::BORDER))
+                                .bg(color(observed::SURFACE_STATUS))
+                                .shadow_lg()
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .child(div().font_weight(FontWeight::SEMIBOLD).child(if is_dir { "Delete folder?" } else { "Delete file?" }))
+                                .child(
+                                    div()
+                                        .text_color(color(observed::TEXT_SECONDARY))
+                                        .child(if is_dir {
+                                            format!("Delete {name} and everything inside it? This can't be undone.")
+                                        } else {
+                                            format!("Delete {name}? This can't be undone.")
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_end()
+                                        .gap_2()
+                                        .child(button("delete-cancel", "Cancel", true, cx.listener(|this, _, window, cx| this.close_prompt(window, cx))))
+                                        .child(button(
+                                            "delete-confirm",
+                                            "Delete",
+                                            true,
+                                            cx.listener(move |this, _, window, cx| this.confirm_delete_file(rel.clone(), name.clone(), window, cx)),
+                                        )),
+                                ),
+                        )
+                        .into_any_element(),
+                )
+            }
+            Prompt::DiscardFile { name, action } => {
+                let name = name.clone();
+                let action = action.clone();
+                Some(
+                    div()
+                        .id("discard-prompt-overlay")
+                        .absolute()
+                        .size_full()
+                        .top_0()
+                        .left_0()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .pt(px(120.0))
+                        .bg(scrim())
+                        .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.close_prompt(window, cx)))
+                        .child(
+                            div()
+                                .id("discard-prompt")
+                                .w(px(420.0))
+                                .flex()
+                                .flex_col()
+                                .gap_3()
+                                .p_4()
+                                .rounded(px(8.0))
+                                .border_1()
+                                .border_color(color(observed::BORDER))
+                                .bg(color(observed::SURFACE_STATUS))
+                                .shadow_lg()
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .child(div().font_weight(FontWeight::SEMIBOLD).child("Discard unsaved changes?"))
+                                .child(
+                                    div()
+                                        .text_color(color(observed::TEXT_SECONDARY))
+                                        .child(format!("{name} has changes that haven't been saved.")),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_end()
+                                        .gap_2()
+                                        .child(button("discard-cancel", "Cancel", true, cx.listener(|this, _, window, cx| this.close_prompt(window, cx))))
+                                        .child(button(
+                                            "discard-confirm",
+                                            "Discard",
+                                            true,
+                                            cx.listener(move |this, _, window, cx| this.confirm_discard_file(action.clone(), window, cx)),
+                                        )),
                                 ),
                         )
                         .into_any_element(),
@@ -3189,15 +6496,219 @@ impl Shell {
     }
 }
 
+fn file_editor_style() -> InputEditorStyle {
+    InputEditorStyle {
+        foreground: color(observed::FILES_TREE_TEXT),
+        muted_foreground: color(observed::FILES_TREE_MUTED),
+        background: color(observed::FILES_EDITOR_BG),
+        border: color(observed::BORDER),
+        selection: rgba(0x383A3FCC).into(),
+        caret: color(declared::TEXT_PRIMARY),
+        editor_gutter_background: Some(color(observed::FILES_GUTTER_BG)),
+        editor_active_line: Some(color(observed::FILES_ACTIVE_LINE)),
+        highlight_styles: syntax::highlight_styles(),
+        ..InputEditorStyle::default()
+    }
+}
+
+fn search_input_style() -> InputEditorStyle {
+    InputEditorStyle {
+        foreground: color(observed::SEARCH_INPUT_TEXT),
+        muted_foreground: color(observed::SEARCH_MUTED),
+        selection: rgba(0x3A4050CC).into(),
+        caret: color(declared::TEXT_PRIMARY),
+        ..InputEditorStyle::default()
+    }
+}
+
+fn glyph(text: &'static str, tone: u32, size: f32, weight: FontWeight) -> AnyElement {
+    div()
+        .flex_none()
+        .size(px(14.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(size))
+        .line_height(relative(1.0))
+        .font_weight(weight)
+        .text_color(color(tone))
+        .child(text)
+        .into_any_element()
+}
+
+fn file_icon(name: &str) -> AnyElement {
+    let lower = name.to_ascii_lowercase();
+    if matches!(lower.as_str(), ".gitignore" | ".gitattributes" | ".dockerignore" | ".npmignore") {
+        return glyph("◆", observed::FILES_GITIGNORE, 11.0, FontWeight::NORMAL);
+    }
+    let extension = lower.rsplit_once('.').map(|(_, extension)| extension).unwrap_or("");
+    match extension {
+        "rs" => icons::icon(icons::RUST, 14.0, 14.0, color(observed::FILES_RUST)).into_any_element(),
+        "toml" => glyph("T", observed::FILES_TOML, 12.0, FontWeight::BOLD),
+        "lock" => {
+            if lower == "cargo.lock" {
+                icons::icon(icons::GEAR, 13.0, 13.0, color(observed::FILES_LOCK)).into_any_element()
+            } else {
+                glyph("⚙", observed::FILES_LOCK, 12.0, FontWeight::NORMAL)
+            }
+        }
+        "md" | "markdown" => glyph("M↓", observed::FILES_MARKDOWN, 9.5, FontWeight::BOLD),
+        "json" => glyph("{}", observed::FILES_JSON, 10.5, FontWeight::BOLD),
+        "yml" | "yaml" => glyph("Y", observed::FILES_JSON, 12.0, FontWeight::BOLD),
+        "js" | "mjs" | "cjs" | "jsx" => glyph("JS", observed::FILES_WEB, 9.5, FontWeight::BOLD),
+        "ts" | "tsx" => glyph("TS", observed::FILES_WEB, 9.5, FontWeight::BOLD),
+        "css" | "scss" | "less" => glyph("#", observed::FILES_WEB, 11.5, FontWeight::BOLD),
+        "html" | "htm" => glyph("<>", observed::FILES_WEB, 9.5, FontWeight::BOLD),
+        "xml" | "svg" => glyph("</>", observed::FILES_WEB, 8.0, FontWeight::BOLD),
+        "py" => glyph("py", observed::FILES_MARKDOWN, 11.0, FontWeight::BOLD),
+        "sh" | "bash" | "zsh" | "ps1" | "bat" | "cmd" => glyph("$_", observed::FILES_SHELL, 9.5, FontWeight::BOLD),
+        "png" | "jpg" | "jpeg" | "gif" | "ico" | "webp" => glyph("IMG", observed::FILES_CODE, 7.0, FontWeight::BOLD),
+        _ => icons::icon(icons::FILE, 12.0, 14.0, color(observed::FILES_TREE_MUTED)).into_any_element(),
+    }
+}
+
+fn git_marker(code: char) -> (String, u32) {
+    match code {
+        'A' => ("A".to_owned(), observed::FILES_GIT_ADDED),
+        'D' => ("D".to_owned(), observed::FILES_GIT_DELETED),
+        'R' | 'C' => (code.to_string(), observed::FILES_GIT_RENAMED),
+        'U' => ("U".to_owned(), observed::FILES_GIT_UNTRACKED),
+        '?' => ("U".to_owned(), observed::FILES_GIT_UNTRACKED),
+        _ => ("M".to_owned(), observed::FILES_GIT_MODIFIED),
+    }
+}
+
+fn collect_tree_rows(
+    rows: &mut Vec<TreeRow>,
+    nodes: &HashMap<String, TreeNode>,
+    expanded: &HashSet<String>,
+    git: &RepoStatus,
+    dir_rel: &str,
+    depth: usize,
+    budget: &mut usize,
+) {
+    let Some(node) = nodes.get(dir_rel) else { return };
+    for entry in &node.entries {
+        if *budget == 0 {
+            break;
+        }
+        *budget -= 1;
+        if entry.is_dir {
+            let is_expanded = expanded.contains(&entry.rel);
+            let child = nodes.get(&entry.rel);
+            let loading = child.is_some_and(|node| node.loading);
+            let error = child.and_then(|node| node.error.clone());
+            rows.push(TreeRow {
+                depth,
+                name: entry.name.clone(),
+                rel: entry.rel.clone(),
+                kind: TreeRowKind::Dir { expanded: is_expanded, linked: entry.is_link },
+                status: None,
+                ignored: entry.ignored,
+            });
+            if is_expanded && !entry.is_link {
+                match child {
+                    Some(child) if loading && child.entries.is_empty() => rows.push(TreeRow {
+                        depth: depth + 1,
+                        name: String::new(),
+                        rel: entry.rel.clone(),
+                        kind: TreeRowKind::Message { text: "Loading…".to_owned(), retry: None, error: false },
+                        status: None,
+                        ignored: false,
+                    }),
+                    Some(_child) if error.is_some() => rows.push(TreeRow {
+                        depth: depth + 1,
+                        name: String::new(),
+                        rel: entry.rel.clone(),
+                        kind: TreeRowKind::Message {
+                            text: error.unwrap_or_else(|| "Couldn't read folder.".to_owned()),
+                            retry: Some(entry.rel.clone()),
+                            error: true,
+                        },
+                        status: None,
+                        ignored: false,
+                    }),
+                    Some(child) if child.loaded && child.entries.is_empty() => rows.push(TreeRow {
+                        depth: depth + 1,
+                        name: String::new(),
+                        rel: entry.rel.clone(),
+                        kind: TreeRowKind::Message { text: "Empty folder".to_owned(), retry: None, error: false },
+                        status: None,
+                        ignored: false,
+                    }),
+                    Some(_) => collect_tree_rows(rows, nodes, expanded, git, &entry.rel, depth + 1, budget),
+                    None => rows.push(TreeRow {
+                        depth: depth + 1,
+                        name: String::new(),
+                        rel: entry.rel.clone(),
+                        kind: TreeRowKind::Message { text: "Loading…".to_owned(), retry: None, error: false },
+                        status: None,
+                        ignored: false,
+                    }),
+                }
+            }
+        } else {
+            rows.push(TreeRow {
+                depth,
+                name: entry.name.clone(),
+                rel: entry.rel.clone(),
+                kind: TreeRowKind::File,
+                status: files::change_code(git, &entry.rel),
+                ignored: entry.ignored,
+            });
+        }
+    }
+}
+
+fn inspector_message(title: impl Into<SharedString>, hint: Option<&str>, tone: u32) -> Div {
+    let title = title.into();
+    let mut content = div()
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(px(6.0))
+        .w_full()
+        .min_w_0()
+        .px(px(16.0))
+        .child(div().w_full().min_w_0().text_center().text_color(color(tone)).child(title));
+    if let Some(hint) = hint {
+        content = content.child(
+            div()
+                .w_full()
+                .min_w_0()
+                .text_center()
+                .text_size(px(12.0))
+                .line_height(relative(1.35))
+                .text_color(color(observed::FILES_TREE_MUTED))
+                .child(hint.to_owned()),
+        );
+    }
+    div().flex().flex_1().min_h_0().min_w_0().w_full().items_center().justify_center().child(content)
+}
+
+fn search_summary(outcome: &SearchOutcome) -> String {
+    let files = outcome.files.len();
+    let results = if outcome.total == 1 { "1 result".to_owned() } else { format!("{} results", outcome.total) };
+    let file_label = if files == 1 { "1 file".to_owned() } else { format!("{files} files") };
+    if outcome.truncated {
+        format!("{results} in {file_label} · showing the first {results}")
+    } else {
+        format!("{results} in {file_label}")
+    }
+}
+
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::bench::count(&crate::bench::WINDOW);
         let _timed = crate::bench::timed(&crate::bench::WINDOW_US);
         crate::bench::frame_start();
         crate::terminal::next_frame();
-        let sidebar = if self.sidebar_collapsed { None } else { Some(self.sidebar(cx)) };
+        let viewport = window.viewport_size().width.as_f32();
+        let sidebar = if self.sidebar_collapsed { None } else { Some(self.sidebar(self.sidebar_width(viewport), cx)) };
+        let sidebar_handle = if self.sidebar_collapsed { None } else { Some(self.resize_handle(SidebarEdge::Left, cx)) };
         let main = self.main_area(window, cx);
         let status = self.status_bar(cx);
+        let files_menu = self.files_menu_overlay(window, cx);
         let palette = self.palette_overlay(cx);
         let prompt = self.prompt_overlay(cx);
         div()
@@ -3215,12 +6726,45 @@ impl Render for Shell {
             .text_size(px(theme::UI_SIZE))
             .line_height(relative(theme::UI_LINE_HEIGHT))
             .text_color(color(declared::TEXT_PRIMARY))
-            .child(div().flex().flex_1().min_h_0().children(sidebar).child(main))
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .when_some(sidebar, |row, sidebar| {
+                        row.child(
+                            div()
+                                .relative()
+                                .flex_none()
+                                .h_full()
+                                .w(px(self.sidebar_width(viewport)))
+                                .child(sidebar)
+                                .children(sidebar_handle),
+                        )
+                    })
+                    .child(main),
+            )
             .child(status)
+            .children(files_menu)
             .children(palette)
             .children(prompt)
             .child(crate::bench::frame_end())
     }
+}
+
+fn clamp_sidebar_width(width: f32, viewport: f32) -> f32 {
+    let max = SIDEBAR_MAX_WIDTH.min((viewport - CENTER_MIN_WIDTH).max(SIDEBAR_MIN_WIDTH));
+    width.clamp(SIDEBAR_MIN_WIDTH, max)
+}
+
+fn clamp_inspector_width(width: f32, viewport: f32, sidebar: f32) -> f32 {
+    let max = INSPECTOR_MAX_WIDTH.min((viewport - sidebar - CENTER_MIN_WIDTH).max(INSPECTOR_MIN_WIDTH));
+    width.clamp(INSPECTOR_MIN_WIDTH, max)
+}
+
+fn clamp_editor_width(width: f32, viewport: f32, sidebar: f32, inspector: f32) -> f32 {
+    let max = EDITOR_MAX_WIDTH.min((viewport - sidebar - inspector - CENTER_MIN_WIDTH).max(EDITOR_MIN_WIDTH));
+    width.clamp(EDITOR_MIN_WIDTH, max)
 }
 
 fn tab_overflow_window(total: usize, active: Option<usize>, capacity: usize) -> (Vec<usize>, bool) {
@@ -3259,9 +6803,11 @@ fn parse_machines(value: &Value) -> Vec<MachineInfo> {
 #[cfg(test)]
 mod tests {
     use super::{
-        AgentIconKind, Command, ProjectInfo, Prompt, Shell, SidebarRow, WORKSPACE_DOC, agent_icon_kind, relative_activity,
-        space_title, tab_overflow_window,
+        AgentIconKind, Command, EditorBarMode, FilesClipMode, InspectorMode, OpenFileView, ProjectInfo, Prompt, Shell, SidebarRow,
+        SearchStatus, WORKSPACE_DOC, agent_icon_kind, clamp_inspector_width, clamp_sidebar_width, relative_activity, space_title,
+        tab_overflow_window,
     };
+    use crate::files::{GitChange, RepoStatus};
     use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px};
     use sasori_domain::{AgentState, AgentStatus, ConnectionState, SplitAxis, Terminal, TerminalId, Workspace};
     use sasori_protocol::SessionEvent;
@@ -3387,6 +6933,43 @@ mod tests {
     }
 
     #[gpui::test]
+    fn sidebar_and_inspector_handles_resize_both_sidebars(cx: &mut TestAppContext) {
+        let (shell, cx, dir) = files_shell(cx, "resize");
+        let sidebar = cx.debug_bounds("sidebar-resize").expect("left sidebar resize handle");
+        let start = sidebar.center();
+        cx.simulate_mouse_move(start, None::<MouseButton>, Modifiers::default());
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+        shell.read_with(cx, |shell, _| assert!(shell.sidebar_drag.is_some(), "dragging starts on the sidebar edge"));
+        let end = point(start.x + px(60.0), start.y);
+        cx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::default());
+        cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+        shell.read_with(cx, |shell, _| {
+            assert!(shell.sidebar_drag.is_none(), "mouse up ends the sidebar drag");
+            assert!((shell.workspace.sidebar_width - 288.0).abs() < 1.0, "sidebar width is {}", shell.workspace.sidebar_width);
+        });
+        draw(cx);
+        let inspector = cx.debug_bounds("inspector-resize").expect("right inspector resize handle");
+        let start = inspector.center();
+        cx.simulate_mouse_move(start, None::<MouseButton>, Modifiers::default());
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+        shell.read_with(cx, |shell, _| assert!(shell.sidebar_drag.is_some(), "dragging starts on the inspector edge"));
+        let end = point(start.x - px(80.0), start.y);
+        cx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::default());
+        cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+        shell.read_with(cx, |shell, _| {
+            assert!(shell.sidebar_drag.is_none());
+            assert_eq!(shell.files_panel_width(), 320.0, "Files panel grew to 320 px");
+            assert_eq!(shell.inspector_width(1440.0), 320.0);
+        });
+        assert_eq!(clamp_sidebar_width(50.0, 1440.0), 180.0);
+        assert_eq!(clamp_sidebar_width(900.0, 1440.0), 420.0);
+        assert_eq!(clamp_inspector_width(50.0, 1440.0, 288.0), 200.0);
+        assert_eq!(clamp_inspector_width(900.0, 1440.0, 288.0), 720.0);
+        assert_eq!(clamp_inspector_width(900.0, 1000.0, 288.0), 392.0, "the center keeps at least 320 px");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
     fn divider_drag_resizes_the_split(cx: &mut TestAppContext) {
         let (shell, cx) = loaded_shell(cx);
         let mut workspace = Workspace::default();
@@ -3460,6 +7043,14 @@ mod tests {
                 assert_eq!(shell.palette_commands(), vec![Command::ToggleZoom]);
                 shell.palette.as_mut().expect("palette open").query = "add project".into();
                 assert_eq!(shell.palette_commands(), vec![Command::AddProject]);
+                shell.palette.as_mut().expect("palette open").query = "split terminal".into();
+                assert_eq!(
+                    shell.palette_commands(),
+                    vec![Command::SplitRight, Command::SplitDown, Command::SplitLeft, Command::SplitUp],
+                    "all directions split inside the current tab"
+                );
+                shell.palette.as_mut().expect("palette open").query = "split up".into();
+                assert_eq!(shell.palette_commands(), vec![Command::SplitUp]);
                 shell.close_palette(window, cx);
             });
         });
@@ -3658,6 +7249,480 @@ mod tests {
         let (visible, overflow) = tab_overflow_window(4, Some(1), 1);
         assert!(overflow);
         assert_eq!(visible, vec![1]);
+    }
+
+    fn draw(cx: &mut VisualTestContext) {
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+    }
+
+    fn files_shell<'a>(cx: &'a mut TestAppContext, name: &str) -> (Entity<Shell>, &'a mut VisualTestContext, std::path::PathBuf) {
+        let dir = crate::test_tmp().join(format!("sasori-shell-files-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join(".gitignore"), "ignored.txt\n").unwrap();
+        std::fs::write(dir.join("README.md"), "# repo\n").unwrap();
+        std::fs::write(dir.join("ignored.txt"), "secret\n").unwrap();
+        std::fs::write(dir.join("src/main.rs"), "fn focus_pane() {}\nlet x = focus_pane();\n").unwrap();
+        let (shell, cx) = loaded_shell(cx);
+        let mut workspace = Workspace::default();
+        let (_, space_id) = workspace.add_project("repo", dir.to_str().unwrap(), None);
+        workspace.select_space(&space_id);
+        shell.update(cx, |shell, _| {
+            shell.workspace = workspace;
+            shell.workspace_loaded = true;
+        });
+        draw(cx);
+        cx.run_until_parked();
+        draw(cx);
+        cx.run_until_parked();
+        (shell, cx, dir)
+    }
+
+    fn click(cx: &mut VisualTestContext, debug: &'static str) {
+        draw(cx);
+        let bounds = cx.debug_bounds(debug).unwrap_or_else(|| panic!("missing bounds for {debug}"));
+        cx.simulate_mouse_move(bounds.center(), None::<MouseButton>, Modifiers::default());
+        cx.simulate_click(bounds.center(), Modifiers::default());
+    }
+
+    fn right_click(cx: &mut VisualTestContext, debug: &'static str) {
+        draw(cx);
+        let bounds = cx.debug_bounds(debug).unwrap_or_else(|| panic!("missing bounds for {debug}"));
+        cx.simulate_mouse_move(bounds.center(), None::<MouseButton>, Modifiers::default());
+        cx.simulate_mouse_down(bounds.center(), MouseButton::Right, Modifiers::default());
+        cx.simulate_mouse_up(bounds.center(), MouseButton::Right, Modifiers::default());
+    }
+
+    fn submit_name_prompt(cx: &mut VisualTestContext, shell: &Entity<Shell>, value: &str) {
+        draw(cx);
+        assert!(cx.debug_bounds("files-name-prompt").is_some(), "name prompt is shown");
+        cx.update(|window, app| {
+            shell.update(app, |shell, cx| {
+                if let Some(Prompt::FilesName(prompt)) = shell.prompt.as_ref() {
+                    prompt.input.update(cx, |state, cx| state.set_value(value, window, cx));
+                }
+                shell.submit_files_name_prompt(window, cx);
+            });
+        });
+        cx.run_until_parked();
+        draw(cx);
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn files_tree_loads_lazily_and_expands_folders(cx: &mut TestAppContext) {
+        let (shell, cx, dir) = files_shell(cx, "tree");
+        shell.read_with(cx, |shell, _| {
+            assert_eq!(shell.files.root.as_deref(), Some(dir.to_str().unwrap()));
+            let names: Vec<&str> = shell.files.rows.iter().map(|row| row.name.as_str()).collect();
+            assert!(names.contains(&"src"));
+            assert!(names.contains(&"README.md"));
+            let ignored = shell.files.rows.iter().find(|row| row.rel == "ignored.txt").expect("ignored files are shown dimmed");
+            assert!(ignored.ignored, ".gitignore entries are flagged instead of hidden");
+            let readme = shell.files.rows.iter().find(|row| row.rel == "README.md").unwrap();
+            assert!(!readme.ignored);
+            assert!(!shell.files.expanded.contains("src"));
+        });
+        shell.update(cx, |shell, _| {
+            shell.files.git = RepoStatus { changes: vec![GitChange { rel: "src/main.rs".into(), code: 'M' }], count: 1 };
+            shell.rebuild_tree_rows();
+        });
+        click(cx, "file-row-src");
+        cx.run_until_parked();
+        draw(cx);
+        cx.run_until_parked();
+        shell.read_with(cx, |shell, _| {
+            assert!(shell.files.expanded.contains("src"));
+            let file = shell.files.rows.iter().find(|row| row.rel == "src/main.rs").expect("src/main.rs is loaded on expand");
+            assert_eq!(file.status, Some('M'));
+        });
+        click(cx, "file-row-src/main.rs");
+        cx.run_until_parked();
+        draw(cx);
+        cx.run_until_parked();
+        shell.read_with(cx, |shell, _| {
+            assert!(matches!(shell.files.open_file, Some(OpenFileView::Ready(_))));
+            assert_eq!(shell.files_panel_width(), 240.0, "the Files tree keeps its own width");
+            assert_eq!(shell.files.mode, InspectorMode::Files);
+            let width = shell.editor_panel_width(1280.0);
+            assert!((400.0..=520.0).contains(&width), "editor dock width is {width}");
+        });
+        assert!(cx.debug_bounds("file-row-src").is_some(), "Files tree stays visible beside the editor");
+        assert!(cx.debug_bounds("editor-panel").is_some(), "editor opens in its own dock");
+        assert!(cx.debug_bounds("editor-cursor").is_some());
+        assert!(cx.debug_bounds("editor-language").is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    fn hiding_files_shows_a_reopen_button(cx: &mut TestAppContext) {
+        let (shell, cx, dir) = files_shell(cx, "hidden");
+        click(cx, "files-close");
+        draw(cx);
+        shell.read_with(cx, |shell, _| assert!(!shell.workspace.files_visible));
+        assert!(cx.debug_bounds("show-files").is_some(), "the Files reopen button is shown when hidden");
+        click(cx, "show-files");
+        draw(cx);
+        shell.read_with(cx, |shell, _| assert!(shell.workspace.files_visible));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    fn search_in_files_lists_matches_preserves_state_and_opens_result(cx: &mut TestAppContext) {
+        let (shell, cx, dir) = files_shell(cx, "search");
+        cx.update(|window, app| {
+            shell.update(app, |shell, cx| {
+                shell.open_search(window, cx);
+                shell.files.query = "focus_pane".into();
+                if let Some(input) = shell.files.search_input.clone() {
+                    input.update(cx, |state, cx| state.set_value("focus_pane", window, cx));
+                }
+                shell.start_search(0, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        draw(cx);
+        shell.read_with(cx, |shell, _| {
+            assert_eq!(shell.files.mode, InspectorMode::Search);
+            let SearchStatus::Ready(outcome) = &shell.files.search_status else { panic!("expected search results") };
+            assert_eq!(outcome.total, 2);
+            assert_eq!(outcome.files.len(), 1);
+            assert_eq!(outcome.files[0].rel, "src/main.rs");
+            assert_eq!(shell.files.search_rows.len(), 3);
+        });
+        assert!(cx.debug_bounds("search-match-src/main.rs-1").is_some());
+
+        click(cx, "files-nav-files");
+        draw(cx);
+        shell.read_with(cx, |shell, _| assert_eq!(shell.files.mode, InspectorMode::Files));
+        click(cx, "files-nav-search");
+        draw(cx);
+        shell.read_with(cx, |shell, _| {
+            assert_eq!(shell.files.mode, InspectorMode::Search);
+            assert_eq!(shell.files.query, "focus_pane");
+            assert!(matches!(&shell.files.search_status, SearchStatus::Ready(outcome) if outcome.total == 2));
+        });
+
+        click(cx, "search-match-src/main.rs-1");
+        cx.run_until_parked();
+        draw(cx);
+        cx.run_until_parked();
+        shell.read_with(cx, |shell, _| {
+            assert_eq!(shell.files.mode, InspectorMode::Search, "search results stay open beside the editor");
+            let Some(OpenFileView::Ready(file)) = &shell.files.open_file else { panic!("match click opens the file") };
+            assert_eq!(file.rel, "src/main.rs");
+            assert_eq!(file.name, "main.rs");
+        });
+        assert!(cx.debug_bounds("editor-panel").is_some(), "search result opens the editor dock");
+        assert!(cx.debug_bounds("search-match-src/main.rs-1").is_some(), "search results remain visible");
+
+        cx.update(|window, app| {
+            shell.update(app, |shell, cx| {
+                shell.open_search(window, cx);
+                shell.files.regex = true;
+                shell.files.query = "(".into();
+                if let Some(input) = shell.files.search_input.clone() {
+                    input.update(cx, |state, cx| state.set_value("(", window, cx));
+                }
+                shell.start_search(0, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        draw(cx);
+        shell.read_with(cx, |shell, _| {
+            let SearchStatus::Error(message) = &shell.files.search_status else { panic!("invalid regex is an error state") };
+            assert!(message.contains("Invalid regular expression"));
+        });
+        assert!(cx.debug_bounds("search-retry").is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    fn files_context_menu_creates_renames_copies_and_deletes(cx: &mut TestAppContext) {
+        let (shell, cx, dir) = files_shell(cx, "context-menu");
+        right_click(cx, "file-row-src");
+        draw(cx);
+        shell.read_with(cx, |shell, _| {
+            let menu = shell.files_menu.as_ref().expect("right-click opens the context menu");
+            assert_eq!(menu.rel, "src");
+            assert!(menu.is_dir);
+        });
+        for item in [
+            "files-menu-new-file",
+            "files-menu-new-folder",
+            "files-menu-new-scratch",
+            "files-menu-paste",
+            "files-menu-rename",
+            "files-menu-delete",
+            "files-menu-cut",
+            "files-menu-copy",
+            "files-menu-copy-path",
+            "files-menu-reveal",
+            "files-menu-open-terminal",
+        ] {
+            assert!(cx.debug_bounds(item).is_some(), "{item} is shown for a folder");
+        }
+        click(cx, "files-menu-new-file");
+        submit_name_prompt(cx, &shell, "new.txt");
+        assert!(dir.join("src/new.txt").is_file(), "new file is created inside the folder");
+        shell.read_with(cx, |shell, _| {
+            assert!(shell.files.expanded.contains("src"));
+            let Some(OpenFileView::Ready(file)) = &shell.files.open_file else { panic!("new file opens in the editor") };
+            assert_eq!(file.rel, "src/new.txt");
+        });
+
+        right_click(cx, "file-row-src/new.txt");
+        click(cx, "files-menu-rename");
+        submit_name_prompt(cx, &shell, "renamed.txt");
+        assert!(!dir.join("src/new.txt").exists());
+        assert!(dir.join("src/renamed.txt").is_file());
+        shell.read_with(cx, |shell, _| {
+            let Some(OpenFileView::Ready(file)) = &shell.files.open_file else { panic!("renamed file stays open") };
+            assert_eq!(file.rel, "src/renamed.txt");
+            assert_eq!(file.path, dir.join("src/renamed.txt"));
+        });
+
+        right_click(cx, "file-row-src");
+        click(cx, "files-menu-new-folder");
+        submit_name_prompt(cx, &shell, "nested");
+        assert!(dir.join("src/nested").is_dir());
+
+        right_click(cx, "file-row-src/renamed.txt");
+        click(cx, "files-menu-copy");
+        shell.read_with(cx, |shell, _| {
+            let clip = shell.files_clipboard.as_ref().expect("copy fills the file clipboard");
+            assert_eq!(clip.rel, "src/renamed.txt");
+            assert_eq!(clip.mode, FilesClipMode::Copy);
+        });
+        right_click(cx, "file-row-src");
+        click(cx, "files-menu-paste");
+        cx.run_until_parked();
+        draw(cx);
+        cx.run_until_parked();
+        assert!(dir.join("src/renamed copy.txt").is_file(), "paste creates a unique copy name");
+
+        right_click(cx, "file-row-src/renamed copy.txt");
+        click(cx, "files-menu-cut");
+        cx.update(|_, app| {
+            shell.update(app, |shell, cx| {
+                shell.open_files_menu(px(20.0), px(20.0), String::new(), "repo".into(), true, cx);
+            });
+        });
+        click(cx, "files-menu-paste");
+        cx.run_until_parked();
+        draw(cx);
+        cx.run_until_parked();
+        assert!(dir.join("renamed copy.txt").is_file(), "cut and paste moves the file");
+        assert!(!dir.join("src/renamed copy.txt").exists());
+        shell.read_with(cx, |shell, _| {
+            assert!(shell.files_clipboard.is_none(), "cut clears the clipboard after a successful paste");
+        });
+
+        right_click(cx, "file-row-renamed copy.txt");
+        click(cx, "files-menu-copy-path");
+        cx.update(|_, app| {
+            let clip = app.read_from_clipboard().and_then(|item| item.text()).expect("copy path writes text to the clipboard");
+            assert_eq!(clip, dir.join("renamed copy.txt").to_string_lossy());
+        });
+
+        right_click(cx, "file-row-renamed copy.txt");
+        click(cx, "files-menu-delete");
+        draw(cx);
+        assert!(cx.debug_bounds("delete-prompt").is_some());
+        click(cx, "delete-confirm");
+        cx.run_until_parked();
+        draw(cx);
+        cx.run_until_parked();
+        assert!(!dir.join("renamed copy.txt").exists(), "delete removes the file");
+
+        cx.update(|window, app| {
+            shell.update(app, |shell, cx| shell.run_command(Command::NewScratchFile, window, cx));
+        });
+        cx.run_until_parked();
+        draw(cx);
+        cx.run_until_parked();
+        let scratch_path = shell.read_with(cx, |shell, _| {
+            let Some(OpenFileView::Ready(file)) = &shell.files.open_file else { panic!("scratch file opens in the editor") };
+            assert!(file.path.starts_with(crate::app_home::dir().join("scratch")), "scratch lives in Sasori's home: {:?}", file.path);
+            file.path.clone()
+        });
+        let _ = std::fs::remove_file(&scratch_path);
+        cx.update(|window, app| shell.update(app, |shell, cx| shell.close_open_file_now(window, cx)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    fn editor_dock_keeps_tree_visible_and_handles_find_goto_and_resize(cx: &mut TestAppContext) {
+        let (shell, cx, dir) = files_shell(cx, "dock");
+        cx.update(|window, app| shell.update(app, |shell, cx| shell.open_file_now("src/main.rs".into(), None, window, cx)));
+        cx.run_until_parked();
+        draw(cx);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("file-row-src").is_some(), "tree remains beside the editor");
+        assert!(cx.debug_bounds("editor-panel").is_some());
+        assert!(cx.debug_bounds("editor-resize").is_some());
+        let before_width = shell.read_with(cx, |shell, cx| {
+            let Some(OpenFileView::Ready(file)) = &shell.files.open_file else { panic!("file opened") };
+            assert_eq!(file.language, "rust");
+            assert_eq!(file.editor.read(cx).language_name().as_ref(), "rust");
+            assert_eq!(shell.files_panel_width(), 240.0);
+            shell.editor_panel_width(1280.0)
+        });
+        cx.update(|_, app| crate::keys::install(app));
+        cx.simulate_keystrokes("ctrl-f");
+        cx.run_until_parked();
+        shell.read_with(cx, |shell, _| {
+            assert!(matches!(shell.editor_bar.as_ref().map(|bar| bar.mode), Some(EditorBarMode::Find)), "Ctrl+F opens the find bar in the editor");
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        shell.read_with(cx, |shell, _| assert!(shell.editor_bar.is_none(), "Escape closes the editor bar"));
+
+        cx.update(|window, app| {
+            shell.update(app, |shell, cx| {
+                shell.open_editor_find(window, cx);
+                if let Some(bar) = shell.editor_bar.as_ref() {
+                    bar.input.update(cx, |state, cx| state.set_value("focus_pane", window, cx));
+                }
+                shell.on_editor_find_changed(cx);
+            });
+        });
+        cx.run_until_parked();
+        draw(cx);
+        assert!(cx.debug_bounds("editor-find-next").is_some());
+        shell.read_with(cx, |shell, cx| {
+            let Some(OpenFileView::Ready(file)) = &shell.files.open_file else { panic!("file opened") };
+            let session = file.editor.read(cx).search_session();
+            assert!(session.is_active(), "find highlights matches in the editor");
+            assert_eq!(session.query, "focus_pane");
+            assert_eq!(session.matcher.len(), 2);
+        });
+        cx.update(|window, app| shell.update(app, |shell, cx| shell.editor_find_step(1, window, cx)));
+        shell.read_with(cx, |shell, cx| {
+            let Some(OpenFileView::Ready(file)) = &shell.files.open_file else { panic!("file opened") };
+            let editor = file.editor.read(cx);
+            assert_eq!(editor.search_session().matcher.label(), "2/2");
+            assert!(!editor.selected_range().is_empty(), "the active match is selected");
+        });
+
+        cx.update(|window, app| shell.update(app, |shell, cx| shell.close_editor_bar(window, cx)));
+        cx.simulate_keystrokes("ctrl-g");
+        cx.run_until_parked();
+        shell.read_with(cx, |shell, _| {
+            assert!(matches!(shell.editor_bar.as_ref().map(|bar| bar.mode), Some(EditorBarMode::GoToLine)), "Ctrl+G opens go-to-line");
+        });
+        cx.update(|window, app| {
+            shell.update(app, |shell, cx| {
+                if let Some(bar) = shell.editor_bar.as_ref() {
+                    bar.input.update(cx, |state, cx| state.set_value("2", window, cx));
+                }
+                shell.submit_go_to_line(window, cx);
+            });
+        });
+        shell.read_with(cx, |shell, cx| {
+            assert!(shell.editor_bar.is_none(), "go to line closes its bar");
+            let Some(OpenFileView::Ready(file)) = &shell.files.open_file else { panic!("file opened") };
+            assert_eq!(file.editor.read(cx).cursor_position().line, 1);
+        });
+
+        draw(cx);
+        let bounds = cx.debug_bounds("editor-resize").expect("editor resize handle");
+        let start = bounds.center();
+        let end = point(start.x + px(40.0), start.y);
+        cx.simulate_mouse_move(start, None::<MouseButton>, Modifiers::default());
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+        shell.read_with(cx, |shell, _| assert!(shell.sidebar_drag.is_some(), "dragging starts on the editor edge"));
+        cx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::default());
+        cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+        shell.read_with(cx, |shell, _| {
+            assert!(shell.sidebar_drag.is_none());
+            assert!(shell.editor_panel_width(1280.0) < before_width, "dragging right narrows the editor dock");
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    fn file_editor_saves_atomically_and_rejects_external_overwrite(cx: &mut TestAppContext) {
+        let (shell, cx, dir) = files_shell(cx, "editor");
+        let path = dir.join("src/main.rs");
+        cx.update(|window, app| shell.update(app, |shell, cx| shell.open_file_now("src/main.rs".into(), None, window, cx)));
+        cx.run_until_parked();
+        draw(cx);
+        cx.run_until_parked();
+        shell.read_with(cx, |shell, _| assert!(matches!(shell.files.open_file, Some(OpenFileView::Ready(_)))));
+
+        cx.update(|window, app| {
+            shell.update(app, |shell, cx| {
+                let Some(OpenFileView::Ready(file)) = shell.files.open_file.as_ref() else { panic!() };
+                file.editor.update(cx, |state, cx| state.set_value("changed\n", window, cx));
+                shell.on_editor_changed(window, cx);
+            });
+        });
+        shell.read_with(cx, |shell, _| {
+            let Some(OpenFileView::Ready(file)) = shell.files.open_file.as_ref() else { panic!() };
+            assert!(file.dirty);
+        });
+        click(cx, "file-save");
+        cx.run_until_parked();
+        draw(cx);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "changed\n");
+        shell.read_with(cx, |shell, _| {
+            let Some(OpenFileView::Ready(file)) = shell.files.open_file.as_ref() else { panic!() };
+            assert!(!file.dirty);
+            assert!(file.saved);
+        });
+
+        std::fs::write(&path, "external\n").unwrap();
+        cx.update(|window, app| {
+            shell.update(app, |shell, cx| {
+                let Some(OpenFileView::Ready(file)) = shell.files.open_file.as_ref() else { panic!() };
+                file.editor.update(cx, |state, cx| state.set_value("mine\n", window, cx));
+                shell.on_editor_changed(window, cx);
+                shell.save_open_file(window, cx);
+            });
+        });
+        cx.run_until_parked();
+        draw(cx);
+        shell.read_with(cx, |shell, _| {
+            let Some(OpenFileView::Ready(file)) = shell.files.open_file.as_ref() else { panic!() };
+            assert_eq!(file.save_error.as_deref(), Some("File changed on disk since it was opened. Reload before saving."));
+            assert!(file.external.is_some());
+            assert!(file.dirty);
+        });
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "external\n", "the external edit is never overwritten");
+        click(cx, "file-reload");
+        cx.run_until_parked();
+        draw(cx);
+        cx.run_until_parked();
+        shell.read_with(cx, |shell, cx| {
+            let Some(OpenFileView::Ready(file)) = shell.files.open_file.as_ref() else { panic!() };
+            assert_eq!(file.editor.read(cx).value().as_ref(), "external\n");
+            assert!(!file.dirty);
+            assert!(file.external.is_none());
+        });
+
+        cx.update(|window, app| {
+            shell.update(app, |shell, cx| {
+                let Some(OpenFileView::Ready(file)) = shell.files.open_file.as_ref() else { panic!() };
+                file.editor.update(cx, |state, cx| state.set_value("unsaved\n", window, cx));
+                shell.on_editor_changed(window, cx);
+                shell.close_open_file(window, cx);
+            });
+        });
+        shell.read_with(cx, |shell, _| assert!(matches!(shell.prompt, Some(Prompt::DiscardFile { .. }))));
+        draw(cx);
+        assert!(cx.debug_bounds("discard-cancel").is_some());
+        click(cx, "discard-cancel");
+        draw(cx);
+        shell.read_with(cx, |shell, _| {
+            assert!(shell.prompt.is_none());
+            assert!(matches!(shell.files.open_file, Some(OpenFileView::Ready(_))));
+        });
+        cx.update(|window, app| shell.update(app, |shell, cx| shell.close_open_file_now(window, cx)));
+        shell.read_with(cx, |shell, _| assert!(shell.files.open_file.is_none()));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
 }

@@ -9,9 +9,29 @@ use std::collections::{HashMap, HashSet};
 pub const WORKSPACE_DOC: &str = "sasori";
 pub const WORKSPACE_VERSION: u32 = 1;
 const MIN_WEIGHT: f32 = 0.1;
+pub const DEFAULT_SIDEBAR_WIDTH: f32 = 228.0;
+pub const DEFAULT_FILES_WIDTH: f32 = 240.0;
+pub const DEFAULT_SEARCH_WIDTH: f32 = 320.0;
+pub const DEFAULT_EDITOR_WIDTH: f32 = 520.0;
 
 fn yes() -> bool {
     true
+}
+
+fn sidebar_width() -> f32 {
+    DEFAULT_SIDEBAR_WIDTH
+}
+
+fn files_width() -> f32 {
+    DEFAULT_FILES_WIDTH
+}
+
+fn search_width() -> f32 {
+    DEFAULT_SEARCH_WIDTH
+}
+
+fn editor_width() -> f32 {
+    DEFAULT_EDITOR_WIDTH
 }
 
 fn version() -> u32 {
@@ -144,19 +164,15 @@ impl PaneNode {
         }
     }
 
-    fn split_pane(&mut self, target: &str, axis: SplitAxis, new_pane: PaneNode, new_split_id: &str) -> bool {
+    fn split_pane(&mut self, target: &str, axis: SplitAxis, new_pane: PaneNode, new_split_id: &str, before: bool) -> bool {
         match self {
             Self::Pane { id, .. } => {
                 if id != target {
                     return false;
                 }
                 let old = self.clone();
-                *self = Self::Split {
-                    id: new_split_id.to_owned(),
-                    axis,
-                    children: vec![old, new_pane],
-                    weights: vec![0.5, 0.5],
-                };
+                let children = if before { vec![new_pane, old] } else { vec![old, new_pane] };
+                *self = Self::Split { id: new_split_id.to_owned(), axis, children, weights: vec![0.5, 0.5] };
                 true
             }
             Self::Split { axis: current_axis, children, weights, .. } => {
@@ -165,15 +181,21 @@ impl PaneNode {
                 if *current_axis == axis
                     && let Some(position) = children.iter().position(|child| child.pane_id() == Some(target))
                 {
-                    let weight = normalize_weights(weights, children.len())[position];
-                    children.insert(position + 1, new_pane);
-                    let mut next = normalize_weights(weights, children.len() - 1);
+                    let mut next = normalize_weights(weights, children.len());
+                    let weight = next[position];
                     next[position] = weight / 2.0;
-                    next.insert(position + 1, weight / 2.0);
+                    let insert_at = if before {
+                        next.insert(position, weight / 2.0);
+                        position
+                    } else {
+                        next.insert(position + 1, weight / 2.0);
+                        position + 1
+                    };
+                    children.insert(insert_at, new_pane);
                     *weights = next;
                     return true;
                 }
-                children.iter_mut().any(|child| child.split_pane(target, axis, new_pane.clone(), new_split_id))
+                children.iter_mut().any(|child| child.split_pane(target, axis, new_pane.clone(), new_split_id, before))
             }
         }
     }
@@ -333,11 +355,34 @@ pub struct Workspace {
     pub active_space: Option<String>,
     #[serde(default = "yes")]
     pub files_visible: bool,
+    /// Left sidebar width in logical pixels.
+    #[serde(default = "sidebar_width")]
+    pub sidebar_width: f32,
+    /// Right inspector width for the Files tree.
+    #[serde(default = "files_width")]
+    pub files_width: f32,
+    /// Right inspector width for Search in files.
+    #[serde(default = "search_width")]
+    pub search_width: f32,
+    /// Right inspector width for the file viewer/editor.
+    #[serde(default = "editor_width")]
+    pub editor_width: f32,
 }
 
 impl Default for Workspace {
     fn default() -> Self {
-        Self { version: WORKSPACE_VERSION, next_id: 1, projects: Vec::new(), spaces: Vec::new(), active_space: None, files_visible: true }
+        Self {
+            version: WORKSPACE_VERSION,
+            next_id: 1,
+            projects: Vec::new(),
+            spaces: Vec::new(),
+            active_space: None,
+            files_visible: true,
+            sidebar_width: DEFAULT_SIDEBAR_WIDTH,
+            files_width: DEFAULT_FILES_WIDTH,
+            search_width: DEFAULT_SEARCH_WIDTH,
+            editor_width: DEFAULT_EDITOR_WIDTH,
+        }
     }
 }
 
@@ -670,11 +715,28 @@ impl Workspace {
     }
 
     pub fn split_pane(&mut self, space_id: &str, tab_id: &str, target_pane: &str, axis: SplitAxis, terminal: &str) -> Option<String> {
+        self.split_pane_with_placement(space_id, tab_id, target_pane, axis, terminal, false)
+    }
+
+    /// Splits `target_pane` inserting the new terminal before it (left or up).
+    pub fn split_pane_before(&mut self, space_id: &str, tab_id: &str, target_pane: &str, axis: SplitAxis, terminal: &str) -> Option<String> {
+        self.split_pane_with_placement(space_id, tab_id, target_pane, axis, terminal, true)
+    }
+
+    fn split_pane_with_placement(
+        &mut self,
+        space_id: &str,
+        tab_id: &str,
+        target_pane: &str,
+        axis: SplitAxis,
+        terminal: &str,
+        before: bool,
+    ) -> Option<String> {
         let pane_id = self.fresh_id("pn");
         let split_id = self.fresh_id("s");
         let space = self.space_mut(space_id)?;
         let tab = space.tabs.iter_mut().find(|tab| tab.id == tab_id)?;
-        if !tab.root.split_pane(target_pane, axis, PaneNode::pane(pane_id.clone(), terminal), &split_id) {
+        if !tab.root.split_pane(target_pane, axis, PaneNode::pane(pane_id.clone(), terminal), &split_id, before) {
             return None;
         }
         tab.focused = Some(pane_id.clone());
@@ -828,6 +890,41 @@ mod tests {
     }
 
     #[test]
+    fn split_before_inserts_left_or_up_and_keeps_even_weights() {
+        let (mut ws, space, tab) = sheet(1);
+        let first = ws.active_tab().unwrap().1.focused_pane_id().unwrap();
+        let left = ws.split_pane_before(&space, &tab, &first, SplitAxis::Row, "t2").unwrap();
+        let current = ws.active_tab().unwrap().1.clone();
+        assert_eq!(current.terminals(), ["t2", "t1"], "the new terminal is inserted before the target");
+        assert_eq!(current.focused_pane_id().as_deref(), Some(left.as_str()));
+        match &current.root {
+            PaneNode::Split { axis, weights, .. } => {
+                assert_eq!(*axis, SplitAxis::Row);
+                assert!((weights[0] - 0.5).abs() < 0.001 && (weights[1] - 0.5).abs() < 0.001);
+            }
+            other => panic!("expected a split, got {other:?}"),
+        }
+        let third = ws.split_pane_before(&space, &tab, &left, SplitAxis::Row, "t3").unwrap();
+        let current = ws.active_tab().unwrap().1.clone();
+        assert_eq!(current.terminals(), ["t3", "t2", "t1"], "same-axis split inserts a sibling before the target");
+        assert_eq!(current.pane_ids()[0], third);
+        assert_eq!(current.focused_pane_id().as_deref(), Some(third.as_str()));
+        if let PaneNode::Split { weights, .. } = &current.root {
+            assert_eq!(weights.len(), 3);
+            assert!((weights.iter().sum::<f32>() - 1.0).abs() < 0.001);
+            assert!((weights[0] - weights[1]).abs() < 0.001, "the new pane and the target share its weight");
+            assert!((weights[2] - 0.5).abs() < 0.001);
+        } else {
+            panic!("expected the root row split");
+        }
+        let up = ws.split_pane_before(&space, &tab, &first, SplitAxis::Column, "t4").unwrap();
+        let current = ws.active_tab().unwrap().1.clone();
+        assert_eq!(current.pane_count(), 4);
+        assert_eq!(current.terminals(), ["t3", "t2", "t4", "t1"], "the column split goes above its target");
+        assert_eq!(current.focused_pane_id().as_deref(), Some(up.as_str()));
+    }
+
+    #[test]
     fn zoom_only_applies_with_two_panes_and_follows_focus() {
         let (mut ws, space, tab) = sheet(1);
         assert!(!ws.toggle_zoom());
@@ -948,9 +1045,17 @@ mod tests {
         ws.toggle_zoom();
         ws.toggle_files_visible();
         ws.toggle_project_collapsed("p1");
+        ws.sidebar_width = 300.0;
+        ws.files_width = 280.0;
+        ws.search_width = 360.0;
+        ws.editor_width = 520.0;
         let json = serde_json::to_value(&ws).unwrap();
         let restored: Workspace = serde_json::from_value(json).unwrap();
         assert_eq!(restored, ws);
+        assert_eq!(restored.sidebar_width, 300.0);
+        assert_eq!(restored.files_width, 280.0);
+        assert_eq!(restored.search_width, 360.0);
+        assert_eq!(restored.editor_width, 520.0);
         assert_eq!(restored.active_tab().unwrap().1.terminals(), ["t1", "t4", "t3", "t2"]);
         assert_eq!(restored.active_terminal().as_deref(), Some("t3"));
         assert!(!restored.files_visible);

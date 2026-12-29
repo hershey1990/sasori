@@ -76,12 +76,72 @@ pub mod observed {
     pub const SIDEBAR_FOOTER_TEXT: u32 = 0xA6AAB2;
     pub const CLAUDE_ACCENT: u32 = 0xD97757;
     pub const BRANCH_ICON: u32 = 0x8FB3D9;
+    // Files inspector and search observed in screens 01, 03 and 09.
+    pub const FILES_PANEL_BG: u32 = 0x18191C;
+    pub const FILES_NAV_BG: u32 = 0x151619;
+    pub const FILES_NAV_ACTIVE: u32 = 0x30343A;
+    pub const FILES_NAV_ICON: u32 = 0xAEB6C2;
+    pub const FILES_NAV_ICON_ACTIVE: u32 = 0xDCE0E3;
+    pub const FILES_TITLE: u32 = 0xDCE0E3;
+    pub const FILES_TREE_TEXT: u32 = 0xC3C7CD;
+    pub const FILES_TREE_IGNORED: u32 = 0x6E737B;
+    pub const FILES_TREE_CHEVRON: u32 = 0x898F98;
+    pub const FILES_TREE_FOLDER: u32 = 0x88A2B0;
+    pub const FILES_TREE_MUTED: u32 = 0x8B9099;
+    pub const FILES_ROW_HOVER: u32 = 0x202227;
+    pub const FILES_RUST: u32 = 0xFF7043;
+    pub const FILES_TOML: u32 = 0xE68E81;
+    pub const FILES_GITIGNORE: u32 = 0xE67648;
+    pub const FILES_LOCK: u32 = 0xC9A57C;
+    pub const FILES_MARKDOWN: u32 = 0x71B5E5;
+    pub const FILES_JSON: u32 = 0xE5C07B;
+    pub const FILES_CODE: u32 = 0xC3A6E8;
+    pub const FILES_WEB: u32 = 0xE5B65B;
+    pub const FILES_SHELL: u32 = 0xA6BD91;
+    pub const FILES_GIT_ADDED: u32 = 0xA7C9A6;
+    pub const FILES_GIT_MODIFIED: u32 = 0xD8BE87;
+    pub const FILES_GIT_DELETED: u32 = 0xDC8C95;
+    pub const FILES_GIT_RENAMED: u32 = 0x96B2D7;
+    pub const FILES_GIT_UNTRACKED: u32 = 0xA2A6AD;
+    pub const SEARCH_TITLE: u32 = 0xCBD2DD;
+    pub const SEARCH_INPUT_BG: u32 = 0x23262D;
+    pub const SEARCH_INPUT_BORDER: u32 = 0x7186A2;
+    pub const SEARCH_INPUT_TEXT: u32 = 0xE3E7ED;
+    pub const SEARCH_MUTED: u32 = 0x9EA8B6;
+    pub const SEARCH_OPTION: u32 = 0xAEB8C6;
+    pub const SEARCH_META: u32 = 0xAAB5C3;
+    pub const SEARCH_RESULT_TITLE: u32 = 0xDCE0E7;
+    pub const SEARCH_SNIPPET: u32 = 0xAAB4C2;
+    pub const SEARCH_LINE_NUMBER: u32 = 0x7F8794;
+    pub const FILES_ERROR: u32 = 0xFF9B9B;
+    pub const FILES_EDITOR_BG: u32 = 0x18191C;
+    pub const FILES_GUTTER_BG: u32 = 0x151619;
+    pub const FILES_ACTIVE_LINE: u32 = 0x1E2024;
+    pub const FILES_SAVED: u32 = 0x55BC8E;
+    pub const FILES_WARNING: u32 = 0xE5B980;
+    /// Highlight for sidebar and split drag handles while hovered or dragged.
+    pub const RESIZE_HANDLE: u32 = 0x4A4D52;
+    // Syntax tokens for the native code editor, aligned with the dark palette.
+    pub const SYNTAX_COMMENT: u32 = 0x707883;
+    pub const SYNTAX_STRING: u32 = 0xA6BD91;
+    pub const SYNTAX_ESCAPE: u32 = 0xD8BE87;
+    pub const SYNTAX_NUMBER: u32 = 0xE5B65B;
+    pub const SYNTAX_KEYWORD: u32 = 0xC3A6E8;
+    pub const SYNTAX_FUNCTION: u32 = 0x71B5E5;
+    pub const SYNTAX_TYPE: u32 = 0xE5C07B;
+    pub const SYNTAX_CONSTANT: u32 = 0xE68E81;
+    pub const SYNTAX_VARIABLE: u32 = 0xC3C7CD;
+    pub const SYNTAX_OPERATOR: u32 = 0xA3A8B1;
+    pub const SYNTAX_PUNCTUATION: u32 = 0x8B9099;
+    pub const SYNTAX_ATTRIBUTE: u32 = 0xE5B980;
+    pub const SYNTAX_TAG: u32 = 0xE67648;
+    pub const SYNTAX_HEADING: u32 = 0x71B5E5;
+    pub const SYNTAX_INVALID: u32 = 0xFF9B9B;
 }
 
 /// The row height of lists in the sidebar, as in screen 01.
 #[allow(dead_code)]
 pub const ROW_HEIGHT: f32 = 40.0;
-pub const SIDEBAR_WIDTH: f32 = 228.0;
 pub const HEADER_HEIGHT: f32 = 34.0;
 pub const STATUS_HEIGHT: f32 = 26.0;
 /// Bundled JetBrains Mono is the default UI and terminal face.

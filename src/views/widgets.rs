@@ -55,6 +55,7 @@ pub fn button(
     let label = label.into();
     div()
         .id(id)
+        .debug_selector(move || id.to_owned())
         .flex_none()
         .px(px(10.0))
         .py(px(3.0))
