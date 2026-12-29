@@ -10,6 +10,6 @@ pub use connection::ConnectionState;
 pub use store::{Change, TerminalStore};
 pub use terminal::{AgentState, AgentStatus, Terminal, TerminalId};
 pub use workspace::{
-    DEFAULT_EDITOR_WIDTH, DEFAULT_FILES_WIDTH, DEFAULT_SEARCH_WIDTH, DEFAULT_SIDEBAR_WIDTH, PaneNode, Project, Space, SplitAxis, Tab,
-    Workspace, WORKSPACE_DOC, WORKSPACE_VERSION,
+    DEFAULT_CHANGES_WIDTH, DEFAULT_EDITOR_WIDTH, DEFAULT_FILES_WIDTH, DEFAULT_SEARCH_WIDTH, DEFAULT_SIDEBAR_WIDTH, PaneNode, Project,
+    Space, SplitAxis, Tab, Workspace, WORKSPACE_DOC, WORKSPACE_VERSION,
 };

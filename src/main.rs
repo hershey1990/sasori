@@ -8,6 +8,7 @@ mod core_bin;
 mod editors;
 mod files;
 mod folder_picker;
+mod git;
 mod keys;
 // Inherited from herdr-app. The parts only its mods used stay, so upstream
 // fixes still apply (docs/upstream.md).

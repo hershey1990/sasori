@@ -12,6 +12,7 @@ const MIN_WEIGHT: f32 = 0.1;
 pub const DEFAULT_SIDEBAR_WIDTH: f32 = 228.0;
 pub const DEFAULT_FILES_WIDTH: f32 = 240.0;
 pub const DEFAULT_SEARCH_WIDTH: f32 = 320.0;
+pub const DEFAULT_CHANGES_WIDTH: f32 = 320.0;
 pub const DEFAULT_EDITOR_WIDTH: f32 = 520.0;
 
 fn yes() -> bool {
@@ -28,6 +29,10 @@ fn files_width() -> f32 {
 
 fn search_width() -> f32 {
     DEFAULT_SEARCH_WIDTH
+}
+
+fn changes_width() -> f32 {
+    DEFAULT_CHANGES_WIDTH
 }
 
 fn editor_width() -> f32 {
@@ -364,6 +369,9 @@ pub struct Workspace {
     /// Right inspector width for Search in files.
     #[serde(default = "search_width")]
     pub search_width: f32,
+    /// Right inspector width for the Changes panel.
+    #[serde(default = "changes_width")]
+    pub changes_width: f32,
     /// Right inspector width for the file viewer/editor.
     #[serde(default = "editor_width")]
     pub editor_width: f32,
@@ -381,6 +389,7 @@ impl Default for Workspace {
             sidebar_width: DEFAULT_SIDEBAR_WIDTH,
             files_width: DEFAULT_FILES_WIDTH,
             search_width: DEFAULT_SEARCH_WIDTH,
+            changes_width: DEFAULT_CHANGES_WIDTH,
             editor_width: DEFAULT_EDITOR_WIDTH,
         }
     }
@@ -1048,6 +1057,7 @@ mod tests {
         ws.sidebar_width = 300.0;
         ws.files_width = 280.0;
         ws.search_width = 360.0;
+        ws.changes_width = 340.0;
         ws.editor_width = 520.0;
         let json = serde_json::to_value(&ws).unwrap();
         let restored: Workspace = serde_json::from_value(json).unwrap();
@@ -1055,6 +1065,7 @@ mod tests {
         assert_eq!(restored.sidebar_width, 300.0);
         assert_eq!(restored.files_width, 280.0);
         assert_eq!(restored.search_width, 360.0);
+        assert_eq!(restored.changes_width, 340.0);
         assert_eq!(restored.editor_width, 520.0);
         assert_eq!(restored.active_tab().unwrap().1.terminals(), ["t1", "t4", "t3", "t2"]);
         assert_eq!(restored.active_terminal().as_deref(), Some("t3"));
@@ -1065,6 +1076,12 @@ mod tests {
         assert!(restored.active_tab().unwrap().1.pane_ids().contains(&third));
         assert!(restored.active_tab().unwrap().1.pane_ids().contains(&second));
         assert_eq!(restored.active_tab().unwrap().1.shown_root().terminal(), Some("t3"));
+    }
+
+    #[test]
+    fn documents_without_changes_width_default_it() {
+        let ws: Workspace = serde_json::from_value(serde_json::json!({ "version": 1 })).unwrap();
+        assert_eq!(ws.changes_width, crate::DEFAULT_CHANGES_WIDTH);
     }
 
     #[test]

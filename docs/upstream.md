@@ -31,11 +31,12 @@ Revisar al sincronizar con upstream:
 | `justfile` | Recetas aisladas, `install`, `notices` y captura de esquema sin corromper UTF-8 |
 | `crates/sasori-domain/src/workspace.rs` | Modelo propio de proyectos, spaces, tabs, splits, foco y reconciliación con el documento `sasori` |
 | `crates/sasori-protocol/src/client.rs`, `session.rs`, `mapping.rs` | `doc.get`/`doc.set`, `terminal.kill`, eventos de documento y `parent` para subagentes |
-| `src/views/shell.rs` | Shell del workspace: sidebar, tabs, panes, Files/Search, dock de editor, paleta, diálogos y persistencia |
+| `src/views/shell.rs` | Shell del workspace: sidebar, tabs, panes, Files/Search, Changes y diff, dock de editor, paleta, diálogos y persistencia |
 | `src/syntax.rs` | Adaptador de syntect y paleta para el resaltado del editor nativo |
 | `src/files.rs` | Árbol, búsqueda, guardado atómico y watcher de archivos |
 | `src/folder_picker.rs` | Selector de carpetas nativo del sistema para agregar proyectos |
 | `src/editors.rs` | Detección de editores instalados (VS Code, Zed, Cursor, Windsurf) y apertura del proyecto en el elegido |
+| `src/git.rs` | Git por CLI en segundo plano: estado staged/unstaged, stage, commit, push, historial, diffs y borrador de mensaje |
 | `src/keys.rs` | Atajos globales del workspace y del editor |
 | `src/services.rs` | Consulta de rama/worktree de git en segundo plano |
 
