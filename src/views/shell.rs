@@ -79,6 +79,51 @@ struct FolderMenu {
 }
 
 #[derive(Clone, Debug)]
+struct ProjectDrag {
+    project_id: String,
+    label: String,
+}
+
+#[derive(Clone, Debug)]
+struct FolderDrag {
+    folder_id: String,
+    label: String,
+}
+
+struct SidebarDragPreview {
+    label: String,
+    offset: Point<Pixels>,
+    folder: bool,
+}
+
+impl Render for SidebarDragPreview {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let icon = if self.folder { icons::FOLDER } else { icons::DOC };
+        div()
+            .pl(self.offset.x - px(92.0))
+            .pt(self.offset.y - px(13.0))
+            .child(
+                div()
+                    .w(px(184.0))
+                    .h(px(26.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .px(px(8.0))
+                    .rounded(px(5.0))
+                    .bg(color(observed::SIDEBAR_CARD))
+                    .border_1()
+                    .border_color(color(observed::TAB_ACTIVE_INDICATOR))
+                    .shadow_md()
+                    .text_size(px(12.0))
+                    .text_color(color(observed::TITLEBAR_TEXT))
+                    .child(icons::icon(icon, 13.0, 13.0, color(observed::SIDEBAR_ICON)))
+                    .child(div().flex_1().min_w_0().truncate().child(self.label.clone())),
+            )
+    }
+}
+
+#[derive(Clone, Debug)]
 struct ProjectMenu {
     project_id: String,
     x: Pixels,
@@ -4885,6 +4930,56 @@ impl Shell {
         }
     }
 
+    fn assign_project_folder(&mut self, project_id: &str, folder_id: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(project_name) = self.workspace.project(project_id).map(|project| project.name.clone()) else { return };
+        let folder_name = folder_id.and_then(|id| self.workspace.folders.iter().find(|folder| folder.id == id).map(|folder| folder.name.clone()));
+        if self.workspace.set_project_folder(project_id, folder_id) {
+            if let Some(folder_id) = folder_id
+                && let Some(folder) = self.workspace.folders.iter_mut().find(|folder| folder.id == folder_id)
+            {
+                folder.collapsed = false;
+            }
+            self.project_menu = None;
+            self.rebuild_sidebar();
+            self.persist_workspace(window, cx);
+            self.notice = Some(match folder_name {
+                Some(folder) => format!("Added {project_name} to folder {folder}"),
+                None => format!("Removed {project_name} from its folder"),
+            }.into());
+            cx.notify();
+        }
+    }
+
+    fn drag_project_into_folder(&mut self, project_id: &str, folder_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(folder_name) = self.workspace.folders.iter().find(|folder| folder.id == folder_id).map(|folder| folder.name.clone()) else { return };
+        let Some(project_name) = self.workspace.project(project_id).map(|project| project.name.clone()) else { return };
+        if self.workspace.move_project_into_folder(project_id, Some(folder_id)) {
+            if let Some(folder) = self.workspace.folders.iter_mut().find(|folder| folder.id == folder_id) {
+                folder.collapsed = false;
+            }
+            self.rebuild_sidebar();
+            self.persist_workspace(window, cx);
+            self.notice = Some(format!("Added {project_name} to folder {folder_name}").into());
+            cx.notify();
+        }
+    }
+
+    fn drag_project_onto_project(&mut self, project_id: &str, target_project_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.workspace.move_project_to(project_id, target_project_id) {
+            self.rebuild_sidebar();
+            self.persist_workspace(window, cx);
+            cx.notify();
+        }
+    }
+
+    fn drag_folder_onto_folder(&mut self, folder_id: &str, target_folder_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.workspace.move_folder_to(folder_id, target_folder_id) {
+            self.rebuild_sidebar();
+            self.persist_workspace(window, cx);
+            cx.notify();
+        }
+    }
+
     fn end_terminals_in_background(&mut self, terminals: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
         if terminals.is_empty() {
             return;
@@ -5049,15 +5144,16 @@ impl Shell {
 
     fn project_menu_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let menu = self.project_menu.clone()?;
-        if self.workspace.project(&menu.project_id).is_none() {
-            return None;
-        }
+        let project = self.workspace.project(&menu.project_id).cloned()?;
         let agents = self.agents.clone();
+        let folders = self.workspace.folders.clone();
+        let folder_entries = folders.len() + usize::from(project.folder_id.is_some());
         let viewport = window.viewport_size();
         let menu_width = 236.0f32;
         let row_height = 26.0f32;
         let agent_block = if agents.is_empty() { row_height + 4.0 } else { 20.0 + agents.len() as f32 * row_height };
-        let menu_height = 8.0 + row_height + agent_block + 9.0 + row_height + row_height;
+        let folder_block = if folder_entries > 0 { 9.0 + 20.0 + folder_entries as f32 * row_height } else { 0.0 };
+        let menu_height = 8.0 + row_height + agent_block + folder_block + 9.0 + row_height + row_height;
         let left = f32::from(menu.x).min((viewport.width.as_f32() - menu_width - 6.0).max(4.0)).max(4.0);
         let top = f32::from(menu.y).min((viewport.height.as_f32() - menu_height - 6.0).max(4.0)).max(4.0);
         let project_for_worktree = menu.project_id.clone();
@@ -5156,6 +5252,81 @@ impl Shell {
                                 .child(agent_icon_element(agent_icon_kind_for_id(&agent.id))),
                         )
                         .child(format!("New {} session", agent.label)),
+                );
+            }
+        }
+        if folder_entries > 0 {
+            panel = panel.child(div().flex_none().h(px(1.0)).mx(px(4.0)).my(px(4.0)).bg(color(observed::BORDER)));
+            panel = panel.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .h(px(20.0))
+                    .px(px(8.0))
+                    .text_size(px(9.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(color(observed::TEXT_MUTED))
+                    .child("ADD TO FOLDER"),
+            );
+            for folder in &folders {
+                let current = project.folder_id.as_deref() == Some(folder.id.as_str());
+                let project_id = menu.project_id.clone();
+                let folder_id = folder.id.clone();
+                let selector = format!("project-menu-folder-{}", folder.id);
+                let id = SharedString::from(selector.clone());
+                let mut row = div()
+                    .id(id)
+                    .debug_selector(move || selector.clone())
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .h(px(row_height))
+                    .px(px(8.0))
+                    .rounded(px(4.0))
+                    .text_size(px(12.0))
+                    .text_color(color(if current { observed::TEXT_MUTED } else { observed::FILES_TITLE }))
+                    .child(icons::icon(icons::FOLDER, 12.0, 12.0, color(observed::SIDEBAR_ICON)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(format!("Add to folder ({})", folder.name)),
+                    );
+                if current {
+                    row = row.child(div().flex_none().text_color(color(observed::STATUS_DONE)).child("\u{2713}"));
+                } else {
+                    row = row
+                        .cursor_pointer()
+                        .hover(|style| style.bg(color(observed::SURFACE_SELECTED)))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.assign_project_folder(&project_id, Some(&folder_id), window, cx);
+                        }));
+                }
+                panel = panel.child(row);
+            }
+            if let Some(current_folder) = project.folder_id.as_deref().and_then(|id| folders.iter().find(|folder| folder.id == id)) {
+                let project_id = menu.project_id.clone();
+                let label = format!("Remove from folder ({})", current_folder.name);
+                panel = panel.child(
+                    div()
+                        .id("project-menu-ungroup")
+                        .debug_selector(|| "project-menu-ungroup".to_owned())
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .h(px(row_height))
+                        .px(px(8.0))
+                        .rounded(px(4.0))
+                        .cursor_pointer()
+                        .hover(|style| style.bg(color(observed::SURFACE_SELECTED)))
+                        .text_size(px(12.0))
+                        .text_color(color(observed::FILES_TITLE))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.assign_project_folder(&project_id, None, window, cx);
+                        }))
+                        .child(div().flex_none().w(px(12.0)).text_align(TextAlign::Center).child("\u{2212}"))
+                        .child(div().flex_1().min_w_0().truncate().child(label)),
                 );
             }
         }
@@ -8687,6 +8858,11 @@ impl Shell {
                 let menu_folder_id = folder_id.clone();
                 let menu_folder_name = name.clone();
                 let chevron = if collapsed { icons::CHEVRON_RIGHT } else { icons::CHEVRON_DOWN };
+                let drag_folder_id = folder_id.clone();
+                let drag_label = name.clone();
+                let drop_folder_id = folder_id.clone();
+                let can_drop_folder_id = folder_id.clone();
+                let folder_drop_id = folder_id.clone();
                 div()
                     .id(SharedString::from(format!("folder-row-{folder_id}")))
                     .debug_selector(move || format!("folder-{folder_id}"))
@@ -8713,6 +8889,33 @@ impl Shell {
                             this.open_folder_menu(&menu_folder_id, &menu_folder_name, event.position.x, event.position.y, cx);
                         }),
                     )
+                    .on_drag(FolderDrag { folder_id: drag_folder_id, label: drag_label }, |drag: &FolderDrag, offset, _, cx| {
+                        cx.new(|_| SidebarDragPreview {
+                            label: drag.label.clone(),
+                            offset,
+                            folder: true,
+                        })
+                    })
+                    .can_drop(move |drag, _, _| match drag.downcast_ref::<ProjectDrag>() {
+                        Some(_) => true,
+                        None => drag
+                            .downcast_ref::<FolderDrag>()
+                            .is_some_and(|folder| folder.folder_id != can_drop_folder_id),
+                    })
+                    .drag_over::<ProjectDrag>(|style, _, _, _| style.bg(color(observed::SURFACE_SELECTED)))
+                    .drag_over::<FolderDrag>(|style, _, _, _| style.bg(color(observed::SURFACE_SELECTED)))
+                    .on_drop::<ProjectDrag>({
+                        let folder_id = drop_folder_id.clone();
+                        cx.listener(move |this, drag: &ProjectDrag, window, cx| {
+                            this.drag_project_into_folder(&drag.project_id, &folder_id, window, cx);
+                        })
+                    })
+                    .on_drop::<FolderDrag>({
+                        let folder_id = folder_drop_id.clone();
+                        cx.listener(move |this, drag: &FolderDrag, window, cx| {
+                            this.drag_folder_onto_folder(&drag.folder_id, &folder_id, window, cx);
+                        })
+                    })
                     .child(if collapsed {
                         icons::icon(chevron, 5.0, 8.0, color(observed::SIDEBAR_ICON)).into_any_element()
                     } else {
@@ -8858,6 +9061,10 @@ impl Shell {
                 let hover_sleeping = sleeping;
                 let menu_project = project_id.clone();
                 let row_selector = format!("project-row-{project_id}");
+                let drag_project_id = project.id.clone();
+                let drag_label = project.name.clone();
+                let can_drop_project_id = project.id.clone();
+                let drop_target_id = project.id.clone();
                 let row = row
                     .debug_selector(move || row_selector.clone())
                     .on_mouse_down(
@@ -8866,8 +9073,22 @@ impl Shell {
                             cx.stop_propagation();
                             this.open_project_menu(&menu_project, event.position.x, event.position.y, cx);
                         }),
-                    );
-                if self.project_menu.is_some() {
+                    )
+                    .on_drag(ProjectDrag { project_id: drag_project_id, label: drag_label }, |drag: &ProjectDrag, offset, _, cx| {
+                        cx.new(|_| SidebarDragPreview {
+                            label: drag.label.clone(),
+                            offset,
+                            folder: false,
+                        })
+                    })
+                    .can_drop(move |drag, _, _| drag
+                        .downcast_ref::<ProjectDrag>()
+                        .is_some_and(|project| project.project_id != can_drop_project_id))
+                    .drag_over::<ProjectDrag>(|style, _, _, _| style.bg(color(observed::SURFACE_SELECTED)))
+                    .on_drop::<ProjectDrag>(cx.listener(move |this, drag: &ProjectDrag, window, cx| {
+                        this.drag_project_onto_project(&drag.project_id, &drop_target_id, window, cx);
+                    }));
+                if self.project_menu.is_some() || cx.has_active_drag() {
                     return row.into_any_element();
                 }
                 HoverCard::new(SharedString::from(format!("project-hover-{project_id}")))
@@ -13462,6 +13683,113 @@ mod tests {
             assert!(shell.workspace.space(&space_a).is_none());
             assert!(shell.workspace.space(&space_b).is_none());
             assert!(shell.sidebar_rows.iter().all(|row| !matches!(row, SidebarRow::Project { .. })));
+        });
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[gpui::test]
+    fn project_context_menu_adds_and_removes_folder(cx: &mut TestAppContext) {
+        let (shell, cx) = loaded_shell(cx);
+        let mut workspace = Workspace::default();
+        let (project, space) = workspace.add_project("repo", r"C:\repo", None);
+        let folder = workspace.add_folder("Clients");
+        workspace.select_space(&space);
+        shell.update(cx, |shell, _| {
+            shell.workspace = workspace;
+            shell.workspace_loaded = true;
+            shell.rebuild_sidebar();
+        });
+        let row_selector: &'static str = Box::leak(format!("project-row-{project}").into_boxed_str());
+        let folder_action: &'static str = Box::leak(format!("project-menu-folder-{folder}").into_boxed_str());
+        right_click(cx, row_selector);
+        draw(cx);
+        assert!(cx.debug_bounds(folder_action).is_some(), "each folder is listed in the project context menu");
+        click(cx, folder_action);
+        shell.read_with(cx, |shell, _| {
+            assert_eq!(shell.workspace.project(&project).unwrap().folder_id.as_deref(), Some(folder.as_str()));
+            assert!(shell.project_menu.is_none());
+        });
+        right_click(cx, row_selector);
+        draw(cx);
+        assert!(cx.debug_bounds("project-menu-ungroup").is_some());
+        click(cx, "project-menu-ungroup");
+        shell.read_with(cx, |shell, _| assert!(shell.workspace.project(&project).unwrap().folder_id.is_none()));
+    }
+
+    fn drag(cx: &mut VisualTestContext, from: gpui::Point<gpui::Pixels>, to: gpui::Point<gpui::Pixels>) {
+        cx.simulate_mouse_move(from, None::<MouseButton>, Modifiers::default());
+        cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_mouse_move(point(from.x + px(12.0), from.y + px(8.0)), Some(MouseButton::Left), Modifiers::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn drag_projects_into_folders_reorders_and_reorders_folders(cx: &mut TestAppContext) {
+        let root = crate::test_tmp().join(format!("sasori-drag-sidebar-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::create_dir_all(root.join("a"));
+        let _ = std::fs::create_dir_all(root.join("b"));
+        let (shell, cx) = loaded_shell(cx);
+        let mut workspace = Workspace::default();
+        let (project_a, space_a) = workspace.add_project("a", root.join("a").to_str().unwrap(), None);
+        let (project_b, _space_b) = workspace.add_project("b", root.join("b").to_str().unwrap(), None);
+        let folder_clients = workspace.add_folder("Clients");
+        let folder_internal = workspace.add_folder("Internal");
+        workspace.select_space(&space_a);
+        shell.update(cx, |shell, _| {
+            shell.workspace = workspace;
+            shell.workspace_loaded = true;
+            shell.rebuild_sidebar();
+        });
+        draw(cx);
+        let row_a: &'static str = Box::leak(format!("project-row-{project_a}").into_boxed_str());
+        let row_b: &'static str = Box::leak(format!("project-row-{project_b}").into_boxed_str());
+        let clients: &'static str = Box::leak(format!("folder-{folder_clients}").into_boxed_str());
+        let internal: &'static str = Box::leak(format!("folder-{folder_internal}").into_boxed_str());
+        let from = cx.debug_bounds(row_a).expect("project a").center();
+        let to = cx.debug_bounds(clients).expect("Clients folder").center();
+        drag(cx, from, to);
+        shell.update(cx, |shell, _| {
+            let order: Vec<&str> = shell
+                .workspace
+                .projects
+                .iter()
+                .filter(|project| project.folder_id.as_deref() == Some(folder_clients.as_str()))
+                .map(|project| project.name.as_str())
+                .collect();
+            assert_eq!(order, ["a"], "dragging a project onto a folder assigns it");
+        });
+        draw(cx);
+        let from = cx.debug_bounds(row_b).expect("project b").center();
+        let to = cx.debug_bounds(row_a).expect("project a").center();
+        drag(cx, from, to);
+        draw(cx);
+        let from = cx.debug_bounds(row_a).expect("project a").center();
+        let to = cx.debug_bounds(row_b).expect("project b").center();
+        drag(cx, from, to);
+        shell.update(cx, |shell, _| {
+            let order: Vec<&str> = shell
+                .workspace
+                .projects
+                .iter()
+                .filter(|project| project.folder_id.as_deref() == Some(folder_clients.as_str()))
+                .map(|project| project.name.as_str())
+                .collect();
+            assert_eq!(order, ["b", "a"], "dropping a project on another reorders it inside the folder");
+        });
+        draw(cx);
+        let from = cx.debug_bounds(internal).expect("Internal folder").center();
+        let to = cx.debug_bounds(clients).expect("Clients folder").center();
+        drag(cx, from, to);
+        shell.update(cx, |shell, _| {
+            let names: Vec<&str> = shell.workspace.folders.iter().map(|folder| folder.name.as_str()).collect();
+            assert_eq!(names, ["Internal", "Clients"], "dropping a folder on another reorders folders");
         });
         let _ = std::fs::remove_dir_all(&root);
     }

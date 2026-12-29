@@ -658,6 +658,18 @@ impl Workspace {
         true
     }
 
+    pub fn move_folder_to(&mut self, folder_id: &str, target_folder_id: &str) -> bool {
+        if folder_id == target_folder_id {
+            return false;
+        }
+        let Some(from) = self.folders.iter().position(|folder| folder.id == folder_id) else { return false };
+        let Some(target) = self.folders.iter().position(|folder| folder.id == target_folder_id) else { return false };
+        let folder = self.folders.remove(from);
+        let insert_at = target.min(self.folders.len());
+        self.folders.insert(insert_at, folder);
+        true
+    }
+
     pub fn set_project_folder(&mut self, project_id: &str, folder_id: Option<&str>) -> bool {
         if let Some(folder_id) = folder_id
             && !self.folders.iter().any(|folder| folder.id == folder_id)
@@ -674,6 +686,43 @@ impl Workspace {
         let next = if up { index.checked_sub(1) } else { (index + 1 < self.projects.len()).then_some(index + 1) };
         let Some(next) = next else { return false };
         self.projects.swap(index, next);
+        true
+    }
+
+    /// Moves a project to the target project's slot (before it when moving up,
+    /// after it when moving down) and adopts the target's folder.
+    pub fn move_project_to(&mut self, project_id: &str, target_project_id: &str) -> bool {
+        if project_id == target_project_id {
+            return false;
+        }
+        let Some(from) = self.projects.iter().position(|project| project.id == project_id) else { return false };
+        let Some(target) = self.projects.iter().position(|project| project.id == target_project_id) else { return false };
+        let target_folder = self.projects[target].folder_id.clone();
+        let mut project = self.projects.remove(from);
+        project.folder_id = target_folder;
+        let insert_at = target.min(self.projects.len());
+        self.projects.insert(insert_at, project);
+        true
+    }
+
+    /// Moves a project into a folder (or to the ungrouped section when None)
+    /// and appends it after the existing projects of that group.
+    pub fn move_project_into_folder(&mut self, project_id: &str, folder_id: Option<&str>) -> bool {
+        if let Some(folder_id) = folder_id
+            && !self.folders.iter().any(|folder| folder.id == folder_id)
+        {
+            return false;
+        }
+        let Some(index) = self.projects.iter().position(|project| project.id == project_id) else { return false };
+        let mut project = self.projects.remove(index);
+        project.folder_id = folder_id.map(str::to_owned);
+        let insert_at = self
+            .projects
+            .iter()
+            .rposition(|project| project.folder_id.as_deref() == folder_id)
+            .map(|position| position + 1)
+            .unwrap_or(self.projects.len());
+        self.projects.insert(insert_at, project);
         true
     }
 
@@ -1342,6 +1391,38 @@ mod tests {
         assert!(restored.project(&other_project).is_none());
         assert!(restored.space(&other_space).is_none());
         assert_eq!(restored.remove_project(&other_project), None);
+    }
+
+    #[test]
+    fn drag_moves_reorder_projects_across_folders_and_reorder_folders() {
+        let mut ws = Workspace::default();
+        let (a, _) = ws.add_project("a", r"C:\a", None);
+        let (b, _) = ws.add_project("b", r"C:\b", None);
+        let (c, _) = ws.add_project("c", r"C:\c", None);
+        let f1 = ws.add_folder("Clients");
+        let f2 = ws.add_folder("Internal");
+        assert!(ws.move_project_into_folder(&b, Some(&f1)));
+        assert!(ws.move_project_into_folder(&a, Some(&f1)));
+        let folder_order = |ws: &Workspace, folder: &str| -> Vec<String> {
+            ws.projects
+                .iter()
+                .filter(|project| project.folder_id.as_deref() == Some(folder))
+                .map(|project| project.name.clone())
+                .collect()
+        };
+        assert_eq!(folder_order(&ws, &f1), ["b", "a"], "dropping into a folder appends in drop order");
+        assert_eq!(ws.projects.iter().find(|project| project.id == c).map(|project| project.folder_id.clone()), Some(None));
+        assert!(ws.move_project_to(&c, &a));
+        assert_eq!(folder_order(&ws, &f1), ["b", "a", "c"], "dropping below a project adopts its folder and slot");
+        assert!(!ws.move_project_to(&a, &a));
+        assert!(ws.move_project_to(&b, &a));
+        assert_eq!(folder_order(&ws, &f1), ["a", "b", "c"], "moving down onto the next project lands after it");
+        assert!(ws.move_folder_to(&f2, &f1));
+        assert_eq!(ws.folders.iter().map(|folder| folder.name.as_str()).collect::<Vec<_>>(), ["Internal", "Clients"]);
+        assert!(!ws.move_folder_to(&f1, &f1));
+        assert!(ws.move_project_into_folder(&a, None));
+        assert_eq!(ws.projects.iter().find(|project| project.id == a).unwrap().folder_id, None);
+        assert!(ws.move_project_into_folder(&a, Some("missing")) == false);
     }
 
     #[test]
