@@ -41,3 +41,12 @@ pub fn opencode_image() -> Arc<Image> {
         .get_or_init(|| Arc::new(Image::from_bytes(ImageFormat::Png, include_bytes!("../../assets/icons/sidebar/opencode.png").to_vec())))
         .clone()
 }
+
+static SASORI_MARK: OnceLock<Arc<Image>> = OnceLock::new();
+
+/// The Sasori mark used in place of the old title text.
+pub fn sasori_mark() -> Arc<Image> {
+    SASORI_MARK
+        .get_or_init(|| Arc::new(Image::from_bytes(ImageFormat::Png, include_bytes!("../../assets/icons/sasori-mark.png").to_vec())))
+        .clone()
+}

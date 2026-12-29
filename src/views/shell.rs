@@ -71,6 +71,14 @@ struct PaletteState {
 }
 
 #[derive(Clone, Debug)]
+struct FolderMenu {
+    folder_id: String,
+    folder_name: String,
+    x: Pixels,
+    y: Pixels,
+}
+
+#[derive(Clone, Debug)]
 struct ProjectMenu {
     project_id: String,
     x: Pixels,
@@ -497,7 +505,16 @@ enum Prompt {
     Text(TextPrompt),
     DeleteFile { rel: String, name: String, is_dir: bool },
     Close(ConfirmClose),
+    CloseFolder(ConfirmCloseFolder),
     DiscardFile { name: String, action: FileAction },
+}
+
+#[derive(Clone, Debug)]
+struct ConfirmCloseFolder {
+    folder_id: String,
+    folder_name: String,
+    project_ids: Vec<String>,
+    project_names: Vec<String>,
 }
 
 struct TextPrompt {
@@ -1084,6 +1101,7 @@ pub struct Shell {
     palette: Option<PaletteState>,
     prompt: Option<Prompt>,
     project_menu: Option<ProjectMenu>,
+    folder_menu: Option<FolderMenu>,
     tab_menu_open: bool,
     selector_open: bool,
     branch_selector: Option<BranchSelectorState>,
@@ -1154,6 +1172,7 @@ impl Shell {
             palette: None,
             prompt: None,
             project_menu: None,
+            folder_menu: None,
             tab_menu_open: false,
             selector_open: false,
             branch_selector: None,
@@ -2170,6 +2189,7 @@ impl Shell {
         self.selector_open = false;
         self.branch_selector = None;
         self.project_menu = None;
+        self.folder_menu = None;
         if self.palette.is_some() {
             self.close_palette(window, cx);
             return;
@@ -2476,6 +2496,7 @@ impl Shell {
         self.palette = None;
         self.prompt = None;
         self.project_menu = None;
+        self.folder_menu = None;
         self.selector_open = false;
         self.branch_selector = None;
         self.tab_menu_open = false;
@@ -3443,6 +3464,9 @@ impl Shell {
                 cx.stop_propagation();
             } else if self.project_menu.is_some() {
                 self.close_project_menu(cx);
+                cx.stop_propagation();
+            } else if self.folder_menu.is_some() {
+                self.close_folder_menu(cx);
                 cx.stop_propagation();
             }
             return;
@@ -4807,6 +4831,7 @@ impl Shell {
     fn open_files_menu(&mut self, x: Pixels, y: Pixels, rel: String, name: String, is_dir: bool, cx: &mut Context<Self>) {
         self.files_menu = Some(FilesMenu { x, y, rel, name, is_dir });
         self.project_menu = None;
+        self.folder_menu = None;
         self.tab_menu_open = false;
         self.selector_open = false;
         self.branch_selector = None;
@@ -4821,6 +4846,7 @@ impl Shell {
 
     fn open_project_menu(&mut self, project_id: &str, x: Pixels, y: Pixels, cx: &mut Context<Self>) {
         self.project_menu = Some(ProjectMenu { project_id: project_id.to_owned(), x, y });
+        self.folder_menu = None;
         self.files_menu = None;
         self.tab_menu_open = false;
         self.selector_open = false;
@@ -4836,42 +4862,189 @@ impl Shell {
         }
     }
 
-    fn close_project(&mut self, project_id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(terminals) = self.workspace.remove_project(project_id) else { return };
+    fn open_folder_menu(&mut self, folder_id: &str, folder_name: &str, x: Pixels, y: Pixels, cx: &mut Context<Self>) {
+        self.folder_menu = Some(FolderMenu {
+            folder_id: folder_id.to_owned(),
+            folder_name: folder_name.to_owned(),
+            x,
+            y,
+        });
         self.project_menu = None;
-        self.project_info.remove(project_id);
-        let spaces: HashSet<String> = self.workspace.spaces.iter().map(|space| space.id.clone()).collect();
-        self.space_info.retain(|id, _| spaces.contains(id));
-        self.last_focused_terminal = None;
-        self.rebuild_sidebar();
-        self.persist_workspace(window, cx);
-        self.sync_views(window, cx);
-        self.restore_root_focus(window, cx);
-        self.notice = Some("Closed project.".into());
-        if !terminals.is_empty()
-            && let Some(core) = self.core.clone().filter(|_| self.connection.can_act())
-        {
-            let run = cx.background_executor().spawn(async move {
-                let mut errors = Vec::new();
-                for terminal in terminals {
-                    if let Err(error) = core.kill(terminal.as_str()) {
-                        errors.push(format!("{}: {error:#}", terminal.as_str()));
+        self.files_menu = None;
+        self.tab_menu_open = false;
+        self.selector_open = false;
+        self.branch_selector = None;
+        self.palette = None;
+        self.editor_menu_open = false;
+        cx.notify();
+    }
+
+    fn close_folder_menu(&mut self, cx: &mut Context<Self>) {
+        if self.folder_menu.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn end_terminals_in_background(&mut self, terminals: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+        if terminals.is_empty() {
+            return;
+        }
+        let Some(core) = self.core.clone().filter(|_| self.connection.can_act()) else { return };
+        let run = cx.background_executor().spawn(async move {
+            let mut errors = Vec::new();
+            for terminal in terminals {
+                if let Err(error) = core.kill(terminal.as_str()) {
+                    errors.push(format!("{}: {error:#}", terminal.as_str()));
+                }
+            }
+            errors
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let errors = run.await;
+            let _ = this.update_in(cx, |this, _, cx| {
+                if !errors.is_empty() {
+                    this.notice = Some(format!("Couldn't end terminal: {}", errors.join("; ")).into());
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn close_projects(&mut self, project_ids: &[String], window: &mut Window, cx: &mut Context<Self>) -> usize {
+        let mut terminals = Vec::new();
+        let mut closed = 0usize;
+        for project_id in project_ids {
+            if let Some(ids) = self.workspace.remove_project(project_id) {
+                closed += 1;
+                self.project_info.remove(project_id);
+                for terminal in ids {
+                    if !terminals.contains(&terminal) {
+                        terminals.push(terminal);
                     }
                 }
-                errors
-            });
-            cx.spawn_in(window, async move |this, cx| {
-                let errors = run.await;
-                let _ = this.update_in(cx, |this, _, cx| {
-                    if !errors.is_empty() {
-                        this.notice = Some(format!("Couldn't end terminal: {}", errors.join("; ")).into());
-                        cx.notify();
-                    }
-                });
-            })
-            .detach();
+            }
         }
+        if closed > 0 {
+            let spaces: HashSet<String> = self.workspace.spaces.iter().map(|space| space.id.clone()).collect();
+            self.space_info.retain(|id, _| spaces.contains(id));
+            self.last_focused_terminal = None;
+            self.rebuild_sidebar();
+            self.persist_workspace(window, cx);
+            self.sync_views(window, cx);
+            self.restore_root_focus(window, cx);
+            self.end_terminals_in_background(terminals, window, cx);
+        }
+        closed
+    }
+
+    fn close_project(&mut self, project_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.project_menu = None;
+        self.folder_menu = None;
+        let ids = [project_id.to_owned()];
+        if self.close_projects(&ids, window, cx) > 0 {
+            self.notice = Some("Closed project.".into());
+            cx.notify();
+        }
+    }
+
+    fn begin_close_folder(&mut self, menu: FolderMenu, window: &mut Window, cx: &mut Context<Self>) {
+        self.folder_menu = None;
+        let projects: Vec<&sasori_domain::Project> = self
+            .workspace
+            .projects
+            .iter()
+            .filter(|project| project.folder_id.as_deref() == Some(menu.folder_id.as_str()))
+            .collect();
+        let project_ids = projects.iter().map(|project| project.id.clone()).collect();
+        let project_names = projects.iter().map(|project| project.name.clone()).collect();
+        self.prompt = Some(Prompt::CloseFolder(ConfirmCloseFolder {
+            folder_id: menu.folder_id,
+            folder_name: menu.folder_name,
+            project_ids,
+            project_names,
+        }));
+        self.restore_root_focus(window, cx);
         cx.notify();
+    }
+
+    fn confirm_close_folder(&mut self, confirm: ConfirmCloseFolder, window: &mut Window, cx: &mut Context<Self>) {
+        self.prompt = None;
+        let closed = self.close_projects(&confirm.project_ids, window, cx);
+        if self.workspace.delete_folder(&confirm.folder_id) {
+            self.rebuild_sidebar();
+            self.persist_workspace(window, cx);
+        }
+        self.restore_root_focus(window, cx);
+        let projects = match closed {
+            0 => String::new(),
+            1 => " and 1 project".to_owned(),
+            count => format!(" and {count} projects"),
+        };
+        self.notice = Some(format!("Closed folder {}{projects}.", confirm.folder_name).into());
+        cx.notify();
+    }
+
+    fn folder_menu_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let menu = self.folder_menu.clone()?;
+        if !self.workspace.folders.iter().any(|folder| folder.id == menu.folder_id) {
+            return None;
+        }
+        let viewport = window.viewport_size();
+        let menu_width = 220.0f32;
+        let menu_height = 34.0f32;
+        let left = f32::from(menu.x).min((viewport.width.as_f32() - menu_width - 6.0).max(4.0)).max(4.0);
+        let top = f32::from(menu.y).min((viewport.height.as_f32() - menu_height - 6.0).max(4.0)).max(4.0);
+        let menu_for_click = menu.clone();
+        let panel = div()
+            .id("folder-context-menu")
+            .debug_selector(|| "folder-menu".to_owned())
+            .absolute()
+            .left(px(left))
+            .top(px(top))
+            .w(px(menu_width))
+            .flex()
+            .flex_col()
+            .p(px(4.0))
+            .rounded(px(declared::RADIUS_CONTROL))
+            .border_1()
+            .border_color(color(observed::BORDER))
+            .bg(color(observed::SURFACE_STATUS))
+            .shadow_lg()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .id("folder-menu-close")
+                    .debug_selector(|| "folder-menu-close".to_owned())
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .h(px(26.0))
+                    .px(px(8.0))
+                    .rounded(px(4.0))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(color(observed::SURFACE_SELECTED)))
+                    .text_size(px(12.0))
+                    .text_color(color(declared::STATUS_ERROR))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.begin_close_folder(menu_for_click.clone(), window, cx);
+                    }))
+                    .child(div().flex_none().w(px(13.0)).text_align(TextAlign::Center).child("x"))
+                    .child("Close folder"),
+            );
+        Some(
+            div()
+                .id("folder-context-overlay")
+                .absolute()
+                .size_full()
+                .top_0()
+                .left_0()
+                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.close_folder_menu(cx)))
+                .on_mouse_down(MouseButton::Right, cx.listener(|this, _, _, cx| this.close_folder_menu(cx)))
+                .child(panel)
+                .into_any_element(),
+        )
     }
 
     fn project_menu_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -7911,6 +8084,7 @@ impl Shell {
         self.palette = None;
         self.prompt = None;
         self.project_menu = None;
+        self.folder_menu = None;
         self.tab_menu_open = false;
         self.tool = None;
         cx.notify();
@@ -8250,11 +8424,11 @@ impl Shell {
             .child(
                 div()
                     .flex_none()
-                    .w(px(54.0))
-                    
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(color(observed::TITLEBAR_TEXT))
-                    .child("Sasori"),
+                    .w(px(22.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(img(icons::sasori_mark()).w(px(20.0)).h(px(20.0)).rounded(px(4.0))),
             )
             .child(
                 div()
@@ -8332,6 +8506,49 @@ impl Shell {
                     .flex()
                     .items_center()
                     .gap(px(8.0))
+                    .child(
+                        div()
+                            .id("new-folder")
+                            .debug_selector(|| "new-folder".to_owned())
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .w(px(22.0))
+                            .h(px(20.0))
+                            .rounded(px(4.0))
+                            .cursor_pointer()
+                            .hover(|style| style.bg(color(observed::SIDEBAR_CARD)))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_text_prompt(
+                                    TextPromptAction::NewFolder,
+                                    "New folder",
+                                    "Group projects in the sidebar under a folder.".to_owned(),
+                                    "",
+                                    window,
+                                    cx,
+                                );
+                            }))
+                            .child(
+                                div()
+                                    .relative()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .size(px(16.0))
+                                    .child(icons::icon(icons::FOLDER, 13.0, 13.0, color(observed::SIDEBAR_ICON)))
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .right(px(0.0))
+                                            .bottom(px(-1.0))
+                                            .text_size(px(10.0))
+                                            .line_height(relative(1.0))
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(color(observed::SIDEBAR_ICON))
+                                            .child("+"),
+                                    ),
+                            ),
+                    )
                     .child(
                         div()
                             .id("organize-projects")
@@ -8467,6 +8684,8 @@ impl Shell {
                 .into_any_element(),
             SidebarRow::Folder { folder_id, name, collapsed, projects } => {
                 let toggle = folder_id.clone();
+                let menu_folder_id = folder_id.clone();
+                let menu_folder_name = name.clone();
                 let chevron = if collapsed { icons::CHEVRON_RIGHT } else { icons::CHEVRON_DOWN };
                 div()
                     .id(SharedString::from(format!("folder-row-{folder_id}")))
@@ -8487,6 +8706,13 @@ impl Shell {
                             cx.notify();
                         }
                     }))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.open_folder_menu(&menu_folder_id, &menu_folder_name, event.position.x, event.position.y, cx);
+                        }),
+                    )
                     .child(if collapsed {
                         icons::icon(chevron, 5.0, 8.0, color(observed::SIDEBAR_ICON)).into_any_element()
                     } else {
@@ -10001,6 +10227,70 @@ impl Shell {
                                             "Delete",
                                             true,
                                             cx.listener(move |this, _, window, cx| this.confirm_delete_file(rel.clone(), name.clone(), window, cx)),
+                                        )),
+                                ),
+                        )
+                        .into_any_element(),
+                )
+            }
+            Prompt::CloseFolder(confirm) => {
+                let confirm = confirm.clone();
+                let count = confirm.project_ids.len();
+                let description = match count {
+                    0 => format!("Close folder {}? It has no projects inside.", confirm.folder_name),
+                    1 => format!("Close folder {} and its 1 project? This ends its terminal in herdr-core:", confirm.folder_name),
+                    count => format!("Close folder {} and its {count} projects? This ends their terminals in herdr-core:", confirm.folder_name),
+                };
+                Some(
+                    div()
+                        .id("close-folder-overlay")
+                        .absolute()
+                        .size_full()
+                        .top_0()
+                        .left_0()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .pt(px(120.0))
+                        .bg(scrim())
+                        .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.close_prompt(window, cx)))
+                        .child(
+                            div()
+                                .id("close-folder-prompt")
+                                .debug_selector(|| "close-folder-prompt".to_owned())
+                                .w(px(440.0))
+                                .flex()
+                                .flex_col()
+                                .gap_3()
+                                .p_4()
+                                .rounded(px(8.0))
+                                .border_1()
+                                .border_color(color(observed::BORDER))
+                                .bg(color(observed::SURFACE_STATUS))
+                                .shadow_lg()
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .child(div().font_weight(FontWeight::SEMIBOLD).child("Close folder?"))
+                                .child(div().text_color(color(observed::TEXT_SECONDARY)).child(description))
+                                .children((!confirm.project_names.is_empty()).then(|| {
+                                    div().flex().flex_col().gap_1().children(
+                                        confirm
+                                            .project_names
+                                            .iter()
+                                            .map(|name| div().text_color(color(declared::TEXT_PRIMARY)).child(format!("\u{2022} {name}"))),
+                                    )
+                                }))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_end()
+                                        .gap_2()
+                                        .child(button("close-folder-cancel", "Cancel", true, cx.listener(|this, _, window, cx| this.close_prompt(window, cx))))
+                                        .child(button(
+                                            "close-folder-confirm",
+                                            "Close folder",
+                                            true,
+                                            cx.listener(move |this, _, window, cx| this.confirm_close_folder(confirm.clone(), window, cx)),
                                         )),
                                 ),
                         )
@@ -11536,6 +11826,7 @@ impl Render for Shell {
         let status = self.status_bar(cx);
         let branch_menu = self.selector_menu(cx);
         let project_menu = self.project_menu_overlay(window, cx);
+        let folder_menu = self.folder_menu_overlay(window, cx);
         let files_menu = self.files_menu_overlay(window, cx);
         let tool = self.tool_overlay(cx);
         let palette = self.palette_overlay(cx);
@@ -11576,6 +11867,7 @@ impl Render for Shell {
             .child(status)
             .children(branch_menu)
             .children(project_menu)
+            .children(folder_menu)
             .children(files_menu)
             .children(tool)
             .children(palette)
@@ -13101,7 +13393,81 @@ mod tests {
     }
 
     #[gpui::test]
-    fn organize_modal_creates_folder_assigns_project_and_sleeps(cx: &mut TestAppContext) {
+    fn new_folder_button_and_folder_context_menu_close_projects_with_confirmation(cx: &mut TestAppContext) {
+        let root = crate::test_tmp().join(format!("sasori-folder-close-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::create_dir_all(root.join("a"));
+        let _ = std::fs::create_dir_all(root.join("b"));
+        let (shell, cx) = loaded_shell(cx);
+        let mut workspace = Workspace::default();
+        let (project_a, space_a) = workspace.add_project("a", root.join("a").to_str().unwrap(), None);
+        let (project_b, space_b) = workspace.add_project("b", root.join("b").to_str().unwrap(), None);
+        workspace.add_tab(&space_a, "work-a", "t1").unwrap();
+        workspace.add_tab(&space_b, "work-b", "t2").unwrap();
+        workspace.select_space(&space_a);
+        shell.update(cx, |shell, _| {
+            shell.workspace = workspace;
+            shell.workspace_loaded = true;
+            shell.rebuild_sidebar();
+        });
+        click(cx, "new-folder");
+        draw(cx);
+        assert!(cx.debug_bounds("text-prompt").is_some());
+        cx.update(|window, app| {
+            shell.update(app, |shell, cx| {
+                if let Some(Prompt::Text(prompt)) = shell.prompt.as_ref() {
+                    prompt.input.update(cx, |state, cx| state.set_value("Clients", window, cx));
+                }
+                shell.submit_text_prompt(window, cx);
+            });
+        });
+        let folder_id = shell.read_with(cx, |shell, _| {
+            shell.workspace.folders.iter().find(|folder| folder.name == "Clients").expect("folder created").id.clone()
+        });
+        shell.update(cx, |shell, _| {
+            shell.workspace.set_project_folder(&project_a, Some(&folder_id));
+            shell.workspace.set_project_folder(&project_b, Some(&folder_id));
+            shell.rebuild_sidebar();
+        });
+        draw(cx);
+        assert!(shell.read_with(cx, |shell, _| shell.workspace.project(&project_a).unwrap().folder_id.as_deref() == Some(folder_id.as_str())));
+        let folder_selector: &'static str = Box::leak(format!("folder-{folder_id}").into_boxed_str());
+        right_click(cx, folder_selector);
+        shell.read_with(cx, |shell, _| assert!(shell.folder_menu.is_some(), "right-clicking a folder opens its menu"));
+        draw(cx);
+        assert!(cx.debug_bounds("folder-menu").is_some());
+        click(cx, "folder-menu-close");
+        draw(cx);
+        assert!(cx.debug_bounds("close-folder-prompt").is_some());
+        shell.read_with(cx, |shell, _| {
+            let Some(Prompt::CloseFolder(confirm)) = shell.prompt.as_ref() else { panic!("confirmation opens") };
+            assert_eq!(confirm.project_names.len(), 2);
+        });
+        click(cx, "close-folder-cancel");
+        draw(cx);
+        shell.read_with(cx, |shell, _| {
+            assert!(shell.prompt.is_none());
+            assert!(shell.workspace.project(&project_a).is_some());
+            assert!(shell.workspace.folders.iter().any(|folder| folder.id == folder_id));
+        });
+        right_click(cx, folder_selector);
+        click(cx, "folder-menu-close");
+        click(cx, "close-folder-confirm");
+        draw(cx);
+        shell.read_with(cx, |shell, _| {
+            assert!(shell.prompt.is_none());
+            assert!(!shell.workspace.folders.iter().any(|folder| folder.id == folder_id));
+            assert!(shell.workspace.project(&project_a).is_none());
+            assert!(shell.workspace.project(&project_b).is_none());
+            assert!(shell.workspace.space(&space_a).is_none());
+            assert!(shell.workspace.space(&space_b).is_none());
+            assert!(shell.sidebar_rows.iter().all(|row| !matches!(row, SidebarRow::Project { .. })));
+        });
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[gpui::test]
+    fn organizer_modal_creates_folder_assigns_project_and_sleeps(cx: &mut TestAppContext) {
         let dir = crate::test_tmp().join(format!("sasori-organize-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
