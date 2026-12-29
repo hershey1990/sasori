@@ -9,14 +9,18 @@ use crate::action::ShellAction;
 use crate::editors::EditorInfo;
 use crate::files::{self, FsWatcher, LoadedFile, RepoStatus, SaveError, SearchOptions, SearchOutcome, TreeEntry};
 use crate::git::{self, CommitAiProvider, DiffCell, DiffFile, DiffKind, DiffRow, HistoryEntry, RepoChanges};
+use crate::github::GithubItem;
+use crate::insights::PortInfo;
+use crate::notes::Note;
 use crate::syntax;
 use crate::terminal::{TerminalEvent, TerminalView};
 use crate::theme::{self, declared, observed};
+use crate::worktrees::{WorktreeRequest, WorktreeSource};
 use gpui::{prelude::FluentBuilder as _, *};
 use gpui_base::input::{
     Editor, EditorState, Input, InputEditorStyle, InputEvent, InputState, Position, RopeExt as _, Textarea, TextareaState,
 };
-use gpui_base::{Scrollbar, ScrollbarMode};
+use gpui_base::{HoverCard, Scrollbar, ScrollbarMode};
 use sasori_domain::{
     AgentState, AgentStatus, Change, ConnectionState, DEFAULT_CHANGES_WIDTH, DEFAULT_EDITOR_WIDTH, DEFAULT_FILES_WIDTH,
     DEFAULT_SEARCH_WIDTH, DEFAULT_SIDEBAR_WIDTH, PaneNode, SplitAxis, Tab, Terminal, TerminalId, TerminalStore, Workspace,
@@ -482,9 +486,126 @@ impl ChangesState {
 
 enum Prompt {
     FilesName(FilesNamePrompt),
+    Text(TextPrompt),
     DeleteFile { rel: String, name: String, is_dir: bool },
     Close(ConfirmClose),
     DiscardFile { name: String, action: FileAction },
+}
+
+struct TextPrompt {
+    title: &'static str,
+    description: String,
+    input: Entity<InputState>,
+    error: Option<SharedString>,
+    action: TextPromptAction,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum TextPromptAction {
+    NewFolder,
+    RenameFolder(String),
+    RenameMachine(String),
+}
+
+#[derive(Clone, Debug)]
+struct BranchSelectorState {
+    input: Entity<InputState>,
+    query: String,
+    selected: usize,
+    path: String,
+    branches: Vec<String>,
+    current: Option<String>,
+    pending: Option<String>,
+    confirm: Option<String>,
+    error: Option<String>,
+}
+
+#[derive(Clone)]
+enum ToolOverlay {
+    Worktree(WorktreeDialog),
+    Notes(NotesDialog),
+    Github(GithubDialog),
+    Machines(MachinesDialog),
+    Organize,
+    Settings(SettingsDialog),
+    Insights(InsightsDialog),
+    Notifications,
+    Help,
+}
+
+#[derive(Clone)]
+struct WorktreeDialog {
+    source: WorktreeSource,
+    input: Entity<InputState>,
+    value: String,
+    error: Option<String>,
+    busy: bool,
+}
+
+#[derive(Clone)]
+struct NotesDialog {
+    title_input: Entity<InputState>,
+    body_input: Entity<TextareaState>,
+    selected: Option<String>,
+    error: Option<String>,
+    busy: bool,
+}
+
+#[derive(Clone)]
+struct GithubDialog {
+    filter_input: Entity<InputState>,
+    query: String,
+    items: Vec<GithubItem>,
+    loading: bool,
+    error: Option<String>,
+}
+
+#[derive(Clone)]
+struct MachinesDialog {
+    name_input: Entity<InputState>,
+    target_input: Entity<InputState>,
+    error: Option<String>,
+    busy: bool,
+}
+
+#[derive(Clone)]
+struct SettingsDialog {
+    font_size_input: Entity<InputState>,
+    scroll_input: Entity<InputState>,
+    opacity_input: Entity<InputState>,
+    copy_on_select: bool,
+    clipboard_write: bool,
+    pane_scrollbars: bool,
+    error: Option<String>,
+}
+
+#[derive(Clone)]
+struct InsightsDialog {
+    loading: bool,
+    ports: Vec<PortInfo>,
+    error: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+struct NotificationItem {
+    id: u64,
+    title: String,
+    body: String,
+    terminal: Option<String>,
+    time_ms: u64,
+    unread: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MachineAction {
+    Connect,
+    Remove,
+}
+
+#[derive(Clone, Debug)]
+enum FolderPickTarget {
+    Project,
+    Space { project_id: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -492,6 +613,29 @@ struct MachineInfo {
     name: String,
     target: String,
     version: String,
+    state: String,
+    host: String,
+    why: Option<String>,
+}
+
+impl MachineInfo {
+    fn detail(&self) -> String {
+        let mut detail = self.target.clone();
+        if !self.version.trim().is_empty() {
+            detail.push_str(&format!(" \u{b7} {}", self.version));
+        }
+        detail
+    }
+
+    fn state_tone(&self) -> u32 {
+        match self.state.as_str() {
+            "connected" => observed::STATUS_DONE,
+            "connecting" => observed::STATUS_WORKING,
+            "needs_login" => observed::STATUS_BLOCKED,
+            "unreachable" => declared::STATUS_ERROR,
+            _ => observed::SIDEBAR_MUTED,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -504,8 +648,9 @@ struct ProjectInfo {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum SidebarRow {
-    Machine { key: String, name: String, detail: String, projects: usize },
-    Project { project_id: String, active: bool, agent_count: usize },
+    Machine { key: String, name: String, detail: String, projects: usize, state: String },
+    Folder { folder_id: String, name: String, collapsed: bool, projects: usize },
+    Project { project_id: String, active: bool, agent_count: usize, sleeping: bool },
     CardTop { space_id: String, project_id: String, terminals: Vec<TerminalId> },
     Agent { terminal: TerminalId, depth: usize, in_card: bool },
     CardBottom,
@@ -639,12 +784,13 @@ fn path_basename(path: &str) -> &str {
 }
 
 fn space_title(space: Option<&sasori_domain::Space>, project: Option<&sasori_domain::Project>, info: Option<&ProjectInfo>) -> String {
-    if info.is_some_and(|info| info.worktree)
-        && let Some(project) = project
-    {
-        let name = path_basename(&project.path);
-        if !name.is_empty() {
-            return name.to_owned();
+    if info.is_some_and(|info| info.worktree) {
+        let path = space.map(|space| space.folder.as_str()).filter(|folder| !folder.trim().is_empty()).or_else(|| project.map(|project| project.path.as_str()));
+        if let Some(path) = path {
+            let name = path_basename(path);
+            if !name.is_empty() {
+                return name.to_owned();
+            }
         }
     }
     if let Some(branch) = info.and_then(|info| info.branch.as_deref()).map(str::trim).filter(|branch| !branch.is_empty()) {
@@ -676,6 +822,7 @@ enum Command {
     NextTab,
     PrevTab,
     AddProject,
+    AddSpace,
     ToggleFiles,
     SearchFiles,
     SaveFile,
@@ -686,6 +833,17 @@ enum Command {
     CloseEditor,
     NewScratchFile,
     ShowChanges,
+    SwitchBranch,
+    NewWorktree,
+    ShowNotes,
+    ShowGithub,
+    ManageMachines,
+    OrganizeSidebar,
+    ToggleSleepProject,
+    OpenSettings,
+    ShowInsights,
+    ShowNotifications,
+    ShowHelp,
     Refresh,
 }
 
@@ -704,6 +862,7 @@ impl Command {
         Command::NextTab,
         Command::PrevTab,
         Command::AddProject,
+        Command::AddSpace,
         Command::ToggleFiles,
         Command::SearchFiles,
         Command::SaveFile,
@@ -714,6 +873,17 @@ impl Command {
         Command::CloseEditor,
         Command::NewScratchFile,
         Command::ShowChanges,
+        Command::SwitchBranch,
+        Command::NewWorktree,
+        Command::ShowNotes,
+        Command::ShowGithub,
+        Command::ManageMachines,
+        Command::OrganizeSidebar,
+        Command::ToggleSleepProject,
+        Command::OpenSettings,
+        Command::ShowInsights,
+        Command::ShowNotifications,
+        Command::ShowHelp,
         Command::Refresh,
     ];
 
@@ -732,6 +902,7 @@ impl Command {
             Self::NextTab => "Next tab",
             Self::PrevTab => "Previous tab",
             Self::AddProject => "Add project folder",
+            Self::AddSpace => "Add space from folder",
             Self::ToggleFiles => "Toggle Files panel",
             Self::SearchFiles => "Search in files",
             Self::SaveFile => "Save file",
@@ -742,6 +913,17 @@ impl Command {
             Self::CloseEditor => "Close editor",
             Self::NewScratchFile => "New scratch file",
             Self::ShowChanges => "Show changes (git)",
+            Self::SwitchBranch => "Switch branch",
+            Self::NewWorktree => "New worktree",
+            Self::ShowNotes => "Show notes",
+            Self::ShowGithub => "Show issues & pull requests",
+            Self::ManageMachines => "Manage machines",
+            Self::OrganizeSidebar => "Organize sidebar (folders & order)",
+            Self::ToggleSleepProject => "Sleep / wake active project",
+            Self::OpenSettings => "Open settings",
+            Self::ShowInsights => "Resources, ports & limits",
+            Self::ShowNotifications => "Show notifications",
+            Self::ShowHelp => "Help & shortcuts",
             Self::Refresh => "Refresh workspace",
         }
     }
@@ -761,6 +943,7 @@ impl Command {
             Self::NextTab => "Ctrl+Tab",
             Self::PrevTab => "Ctrl+Shift+Tab",
             Self::AddProject => "",
+            Self::AddSpace => "",
             Self::ToggleFiles => "Ctrl+Shift+B",
             Self::SearchFiles => "Ctrl+Alt+F",
             Self::SaveFile => "Ctrl+S",
@@ -771,6 +954,17 @@ impl Command {
             Self::CloseEditor => "",
             Self::NewScratchFile => "",
             Self::ShowChanges => "",
+            Self::SwitchBranch => "",
+            Self::NewWorktree => "",
+            Self::ShowNotes => "",
+            Self::ShowGithub => "",
+            Self::ManageMachines => "",
+            Self::OrganizeSidebar => "",
+            Self::ToggleSleepProject => "",
+            Self::OpenSettings => "",
+            Self::ShowInsights => "",
+            Self::ShowNotifications => "",
+            Self::ShowHelp => "",
             Self::Refresh => "",
         }
     }
@@ -790,6 +984,7 @@ impl Command {
             Self::NextTab => "next tab terminal",
             Self::PrevTab => "previous tab terminal",
             Self::AddProject => "add project folder workspace",
+            Self::AddSpace => "add space folder workspace",
             Self::ToggleFiles => "toggle hide show files sidebar",
             Self::SearchFiles => "search find in files",
             Self::SaveFile => "save write file editor",
@@ -800,6 +995,17 @@ impl Command {
             Self::CloseEditor => "close editor file panel",
             Self::NewScratchFile => "new scratch file note editor tmp",
             Self::ShowChanges => "changes git diff stage commit history changes",
+            Self::SwitchBranch => "switch branch checkout",
+            Self::NewWorktree => "worktree branch issue pr create",
+            Self::ShowNotes => "notes note markdown project",
+            Self::ShowGithub => "issues pull requests github pr",
+            Self::ManageMachines => "machines remote ssh connect",
+            Self::OrganizeSidebar => "organize folders folder order sidebar sleep wake",
+            Self::ToggleSleepProject => "sleep wake project",
+            Self::OpenSettings => "settings preferences options",
+            Self::ShowInsights => "resources ports usage limits system",
+            Self::ShowNotifications => "notifications alerts",
+            Self::ShowHelp => "help shortcuts about",
             Self::Refresh => "refresh reload workspace",
         }
     }
@@ -843,18 +1049,24 @@ pub struct Shell {
     last_focused_terminal: Option<String>,
     machines: Vec<MachineInfo>,
     project_info: HashMap<String, ProjectInfo>,
+    space_info: HashMap<String, ProjectInfo>,
     info_generation: u64,
     sidebar_rows: Vec<SidebarRow>,
     sidebar_list: ListState,
     notice: Option<SharedString>,
+    notifications: Vec<NotificationItem>,
+    notification_seq: u64,
+    notes: Vec<Note>,
     creating: bool,
-    picking_folder: bool,
+    picking_folder: Option<FolderPickTarget>,
     editors: Vec<EditorInfo>,
     editor_menu_open: bool,
     palette: Option<PaletteState>,
     prompt: Option<Prompt>,
     tab_menu_open: bool,
     selector_open: bool,
+    branch_selector: Option<BranchSelectorState>,
+    tool: Option<ToolOverlay>,
     sidebar_collapsed: bool,
     sidebar_drag: Option<SidebarDrag>,
     pane_drag: Option<PaneDrag>,
@@ -905,18 +1117,24 @@ impl Shell {
             last_focused_terminal: None,
             machines: Vec::new(),
             project_info: HashMap::new(),
+            space_info: HashMap::new(),
             info_generation: 0,
             sidebar_rows: Vec::new(),
             sidebar_list: ListState::new(0, ListAlignment::Top, px(400.0)),
             notice: None,
+            notifications: Vec::new(),
+            notification_seq: 0,
+            notes: Vec::new(),
             creating: false,
-            picking_folder: false,
+            picking_folder: None,
             editors: Vec::new(),
             editor_menu_open: false,
             palette: None,
             prompt: None,
             tab_menu_open: false,
             selector_open: false,
+            branch_selector: None,
+            tool: None,
             sidebar_collapsed: false,
             sidebar_drag: None,
             pane_drag: None,
@@ -938,6 +1156,21 @@ impl Shell {
             let editors = detect.await;
             let _ = this.update_in(cx, |this, _, cx| {
                 this.editors = editors;
+                cx.notify();
+            });
+        })
+        .detach();
+        let notes_path = crate::notes::home_path();
+        let load_notes = cx.background_executor().spawn(async move { crate::notes::load(&notes_path) });
+        cx.spawn_in(window, async move |this, cx| {
+            let notes = load_notes.await;
+            let _ = this.update_in(cx, |this, _, cx| {
+                for note in notes {
+                    if !this.notes.iter().any(|existing| existing.id == note.id) {
+                        this.notes.push(note);
+                    }
+                }
+                this.notes.sort_by(|a, b| b.updated_ms.cmp(&a.updated_ms));
                 cx.notify();
             });
         })
@@ -986,6 +1219,28 @@ impl Shell {
             SessionEvent::Upsert(terminal) => {
                 let id = terminal.id.clone();
                 let old = self.store.position(&id).and_then(|row| self.store.get(row)).cloned();
+                if let Some(previous) = old.as_ref() {
+                    let previous_state = previous.status.as_ref().map(|status| &status.state);
+                    let next_state = terminal.status.as_ref().map(|status| &status.state);
+                    if previous_state != next_state {
+                        if let Some(state @ (AgentState::Blocked | AgentState::Failed)) = next_state {
+                            let title = format!("{} {}", terminal.label(), state.label().to_lowercase());
+                            let body = terminal
+                                .status
+                                .as_ref()
+                                .and_then(|status| status.message.clone())
+                                .filter(|message| !message.trim().is_empty())
+                                .unwrap_or_else(|| format!("{} needs attention.", terminal.label()));
+                            self.add_notification(title, body, Some(id.as_str().to_owned()));
+                        }
+                    }
+                } else if let Some(state @ (AgentState::Blocked | AgentState::Failed)) = terminal.status.as_ref().map(|status| &status.state) {
+                    self.add_notification(
+                        format!("{} {}", terminal.label(), state.label().to_lowercase()),
+                        terminal.status.as_ref().and_then(|status| status.message.clone()).unwrap_or_else(|| "Needs attention.".to_owned()),
+                        Some(id.as_str().to_owned()),
+                    );
+                }
                 let structural = old.as_ref().is_none_or(|previous| {
                     previous.parent != terminal.parent
                         || previous.cwd != terminal.cwd
@@ -1069,6 +1324,9 @@ impl Shell {
     /// Visible terminal addresses for the active tab (only the zoomed pane
     /// when a tab is zoomed).
     fn visible_terminals(&self) -> Vec<String> {
+        if self.active_project_sleeping() {
+            return Vec::new();
+        }
         let Some((_, tab)) = self.workspace.active_tab() else { return Vec::new() };
         tab.shown_root().terminals()
     }
@@ -1094,13 +1352,19 @@ impl Shell {
                 }
             }
         }
-        if self.palette.is_none() && self.prompt.is_none() && self.last_focused_terminal != active {
+        if self.palette.is_none()
+            && self.prompt.is_none()
+            && self.tool.is_none()
+            && !self.selector_open
+            && !self.active_project_sleeping()
+            && self.last_focused_terminal != active
+        {
             self.focus_active_terminal(window, cx);
         }
     }
 
     fn focus_active_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.palette.is_some() || self.prompt.is_some() {
+        if self.palette.is_some() || self.prompt.is_some() || self.tool.is_some() || self.selector_open || self.active_project_sleeping() {
             return;
         }
         let active = self.active_terminal();
@@ -1120,6 +1384,7 @@ impl Shell {
         match event {
             TerminalEvent::Notice { title, body } => {
                 self.notice = Some(format!("{title}: {body}").into());
+                self.add_notification(title.clone(), body.clone(), None);
                 cx.notify();
             }
             TerminalEvent::Link(click) => {
@@ -1284,6 +1549,9 @@ impl Shell {
                             }
                             this.rebuild_sidebar();
                             this.persist_workspace(window, cx);
+                        }
+                        if let Some(project_id) = this.active_project_id() {
+                            this.workspace.set_project_sleeping(&project_id, false);
                         }
                         this.last_focused_terminal = None;
                         this.sync_views(window, cx);
@@ -1558,29 +1826,45 @@ impl Shell {
             .filter(|project| project.machine.is_none() && !project.path.trim().is_empty())
             .map(|project| (project.id.clone(), project.path.clone()))
             .collect();
-        if projects.is_empty() {
+        let spaces: Vec<(String, String)> = self
+            .workspace
+            .spaces
+            .iter()
+            .filter(|space| space.machine.is_none() && !space.folder.trim().is_empty())
+            .map(|space| (space.id.clone(), space.folder.clone()))
+            .collect();
+        if projects.is_empty() && spaces.is_empty() {
             self.project_info.clear();
+            self.space_info.clear();
             return;
         }
         let task = cx.background_executor().spawn(async move {
-            let mut infos = Vec::new();
+            let mut project_infos = Vec::new();
             for (id, path) in projects {
                 let git = crate::services::git_info(&path);
                 let branches = if git.is_some() { crate::services::git_branches(&path) } else { Vec::new() };
                 let favicon = crate::services::project_favicon(&path);
                 if git.is_some() || favicon.is_some() {
-                    infos.push((id, git, branches, favicon));
+                    project_infos.push((id, git, branches, favicon));
                 }
             }
-            infos
+            let mut space_infos = Vec::new();
+            for (id, path) in spaces {
+                let git = crate::services::git_info(&path);
+                let branches = if git.is_some() { crate::services::git_branches(&path) } else { Vec::new() };
+                if git.is_some() {
+                    space_infos.push((id, git, branches));
+                }
+            }
+            (project_infos, space_infos)
         });
         cx.spawn_in(window, async move |this, cx| {
-            let infos = task.await;
+            let (project_infos, space_infos) = task.await;
             let _ = this.update_in(cx, |this, _, cx| {
                 if this.info_generation != generation {
                     return;
                 }
-                this.project_info = infos
+                this.project_info = project_infos
                     .into_iter()
                     .map(|(id, git, branches, favicon)| {
                         let (branch, worktree) = git.map(|info| (info.branch, info.worktree)).unwrap_or((None, false));
@@ -1595,11 +1879,47 @@ impl Shell {
                         (id, ProjectInfo { branch, worktree, branches, favicon })
                     })
                     .collect();
+                this.space_info = space_infos
+                    .into_iter()
+                    .map(|(id, git, branches)| {
+                        let (branch, worktree) = git.map(|info| (info.branch, info.worktree)).unwrap_or((None, false));
+                        (id, ProjectInfo { branch, worktree, branches, favicon: None })
+                    })
+                    .collect();
                 this.rebuild_sidebar();
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    fn active_branch(&self) -> Option<String> {
+        let space = self.workspace.active_space_ref()?;
+        self.space_info
+            .get(&space.id)
+            .and_then(|info| info.branch.clone())
+            .or_else(|| space.branch.clone())
+            .or_else(|| {
+                space
+                    .project_id
+                    .as_deref()
+                    .and_then(|id| self.project_info.get(id))
+                    .and_then(|info| info.branch.clone())
+            })
+    }
+
+    fn active_project_sleeping(&self) -> bool {
+        self.workspace
+            .active_space_ref()
+            .and_then(|space| space.project_id.as_deref())
+            .and_then(|id| self.workspace.project(id))
+            .is_some_and(|project| project.sleeping)
+    }
+
+    fn active_project_id(&self) -> Option<String> {
+        self.workspace
+            .active_space_ref()
+            .and_then(|space| space.project_id.clone())
     }
 
     fn terminal_space_id(&self, terminal: &Terminal, live: &[Terminal]) -> Option<String> {
@@ -1629,18 +1949,86 @@ impl Shell {
         let live = self.live_terminals();
         let active_space_id = self.workspace.active_space_id();
         let mut rows = Vec::new();
-        let mut machine_keys: Vec<(Option<String>, String, String)> = vec![(None, "Local".to_owned(), "this computer".to_owned())];
+        let mut machine_keys: Vec<(Option<String>, String, String, String)> =
+            vec![(None, "Local".to_owned(), "this computer".to_owned(), "connected".to_owned())];
         for machine in &self.machines {
-            machine_keys.push((Some(machine.name.clone()), machine.name.clone(), format!("{} · {}", machine.target, machine.version)));
+            machine_keys.push((Some(machine.name.clone()), machine.name.clone(), machine.detail(), machine.state.clone()));
         }
         for project in &self.workspace.projects {
             if let Some(machine) = &project.machine
-                && !machine_keys.iter().any(|(key, _, _)| key.as_deref() == Some(machine.as_str()))
+                && !machine_keys.iter().any(|(key, _, _, _)| key.as_deref() == Some(machine.as_str()))
             {
-                machine_keys.push((Some(machine.clone()), machine.clone(), "remote".to_owned()));
+                machine_keys.push((Some(machine.clone()), machine.clone(), "remote".to_owned(), "connecting".to_owned()));
             }
         }
-        for (machine, name, detail) in machine_keys {
+        let push_project = |rows: &mut Vec<SidebarRow>, project: &sasori_domain::Project| {
+            if !rows.is_empty()
+                && !matches!(
+                    rows.last(),
+                    Some(SidebarRow::Machine { .. } | SidebarRow::Folder { .. } | SidebarRow::Gap { .. })
+                )
+            {
+                rows.push(SidebarRow::Gap { height: 8 });
+            }
+            let project_terminals: Vec<&Terminal> = live
+                .iter()
+                .filter(|terminal| self.workspace.project_for_terminal(terminal, &live).as_deref() == Some(project.id.as_str()))
+                .collect();
+            let active = self.workspace.spaces.iter().any(|space| {
+                space.project_id.as_deref() == Some(project.id.as_str()) && active_space_id.as_deref() == Some(space.id.as_str())
+            });
+            rows.push(SidebarRow::Project {
+                project_id: project.id.clone(),
+                active,
+                agent_count: project_terminals.len(),
+                sleeping: project.sleeping,
+            });
+            if project.collapsed || project.sleeping {
+                return;
+            }
+            if active {
+                let active_space = active_space_id
+                    .as_deref()
+                    .and_then(|id| self.workspace.space(id))
+                    .filter(|space| space.project_id.as_deref() == Some(project.id.as_str()))
+                    .or_else(|| self.workspace.spaces.iter().find(|space| space.project_id.as_deref() == Some(project.id.as_str())));
+                let Some(active_space) = active_space else { return };
+                let card_terminals: Vec<&Terminal> = project_terminals
+                    .iter()
+                    .copied()
+                    .filter(|terminal| self.terminal_space_id(terminal, &live).as_deref() == Some(active_space.id.as_str()))
+                    .collect();
+                let card_ids: Vec<TerminalId> = card_terminals.iter().map(|terminal| terminal.id.clone()).collect();
+                rows.push(SidebarRow::CardTop {
+                    space_id: active_space.id.clone(),
+                    project_id: project.id.clone(),
+                    terminals: card_ids,
+                });
+                push_agent_rows(rows, &card_terminals, true);
+                rows.push(SidebarRow::CardBottom);
+                let others: Vec<&sasori_domain::Space> = self
+                    .workspace
+                    .spaces
+                    .iter()
+                    .filter(|space| space.project_id.as_deref() == Some(project.id.as_str()) && space.id != active_space.id)
+                    .collect();
+                if !others.is_empty() {
+                    rows.push(SidebarRow::Gap { height: 7 });
+                    for space in others {
+                        let terminals: Vec<TerminalId> = project_terminals
+                            .iter()
+                            .copied()
+                            .filter(|terminal| self.terminal_space_id(terminal, &live).as_deref() == Some(space.id.as_str()))
+                            .map(|terminal| terminal.id.clone())
+                            .collect();
+                        rows.push(SidebarRow::Worktree { space_id: space.id.clone(), project_id: project.id.clone(), terminals });
+                    }
+                }
+            } else {
+                push_agent_rows(rows, &project_terminals, false);
+            }
+        };
+        for (machine, name, detail, state) in machine_keys {
             let projects: Vec<&sasori_domain::Project> = self.workspace.projects.iter().filter(|project| project.machine == machine).collect();
             if machine.is_some() {
                 if projects.is_empty() {
@@ -1651,65 +2039,36 @@ impl Shell {
                     name,
                     detail,
                     projects: projects.len(),
+                    state,
                 });
             } else if projects.is_empty() && !self.workspace.projects.is_empty() {
                 continue;
             }
-            for project in projects {
-                if !rows.is_empty() && !matches!(rows.last(), Some(SidebarRow::Machine { .. })) && !matches!(rows.last(), Some(SidebarRow::Gap { .. })) {
-                    rows.push(SidebarRow::Gap { height: 8 });
-                }
-                let project_terminals: Vec<&Terminal> = live
-                    .iter()
-                    .filter(|terminal| self.workspace.project_for_terminal(terminal, &live).as_deref() == Some(project.id.as_str()))
-                    .collect();
-                let active = self.workspace.spaces.iter().any(|space| {
-                    space.project_id.as_deref() == Some(project.id.as_str()) && active_space_id.as_deref() == Some(space.id.as_str())
-                });
-                rows.push(SidebarRow::Project { project_id: project.id.clone(), active, agent_count: project_terminals.len() });
-                if project.collapsed {
-                    continue;
-                }
-                if active {
-                    let active_space = active_space_id
-                        .as_deref()
-                        .and_then(|id| self.workspace.space(id))
-                        .filter(|space| space.project_id.as_deref() == Some(project.id.as_str()))
-                        .or_else(|| self.workspace.spaces.iter().find(|space| space.project_id.as_deref() == Some(project.id.as_str())));
-                    let Some(active_space) = active_space else { continue };
-                    let card_terminals: Vec<&Terminal> = project_terminals
+            if machine.is_none() && !self.workspace.folders.is_empty() {
+                for folder in self.workspace.folders.clone() {
+                    let grouped: Vec<&sasori_domain::Project> = projects
                         .iter()
                         .copied()
-                        .filter(|terminal| self.terminal_space_id(terminal, &live).as_deref() == Some(active_space.id.as_str()))
+                        .filter(|project| project.folder_id.as_deref() == Some(folder.id.as_str()))
                         .collect();
-                    let card_ids: Vec<TerminalId> = card_terminals.iter().map(|terminal| terminal.id.clone()).collect();
-                    rows.push(SidebarRow::CardTop {
-                        space_id: active_space.id.clone(),
-                        project_id: project.id.clone(),
-                        terminals: card_ids,
+                    rows.push(SidebarRow::Folder {
+                        folder_id: folder.id.clone(),
+                        name: folder.name.clone(),
+                        collapsed: folder.collapsed,
+                        projects: grouped.len(),
                     });
-                    push_agent_rows(&mut rows, &card_terminals, true);
-                    rows.push(SidebarRow::CardBottom);
-                    let others: Vec<&sasori_domain::Space> = self
-                        .workspace
-                        .spaces
-                        .iter()
-                        .filter(|space| space.project_id.as_deref() == Some(project.id.as_str()) && space.id != active_space.id)
-                        .collect();
-                    if !others.is_empty() {
-                        rows.push(SidebarRow::Gap { height: 7 });
-                        for space in others {
-                            let terminals: Vec<TerminalId> = project_terminals
-                                .iter()
-                                .copied()
-                                .filter(|terminal| self.terminal_space_id(terminal, &live).as_deref() == Some(space.id.as_str()))
-                                .map(|terminal| terminal.id.clone())
-                                .collect();
-                            rows.push(SidebarRow::Worktree { space_id: space.id.clone(), project_id: project.id.clone(), terminals });
+                    if !folder.collapsed {
+                        for project in grouped {
+                            push_project(&mut rows, project);
                         }
                     }
-                } else {
-                    push_agent_rows(&mut rows, &project_terminals, false);
+                }
+                for project in projects.iter().copied().filter(|project| project.folder_id.is_none()) {
+                    push_project(&mut rows, project);
+                }
+            } else {
+                for project in projects {
+                    push_project(&mut rows, project);
                 }
             }
         }
@@ -1783,18 +2142,37 @@ impl Shell {
     /// The picker runs on its own STA thread so the UI stays responsive and
     /// Windows never re-enters GPUI while the dialog is open.
     fn open_project_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.picking_folder || self.prompt.is_some() {
+        self.open_folder_picker(FolderPickTarget::Project, window, cx);
+    }
+
+    fn open_space_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(project_id) = self
+            .workspace
+            .active_space_ref()
+            .and_then(|space| space.project_id.clone())
+        else {
+            self.notice = Some("Select a project before adding a space.".into());
+            cx.notify();
+            return;
+        };
+        self.open_folder_picker(FolderPickTarget::Space { project_id }, window, cx);
+    }
+
+    fn open_folder_picker(&mut self, target: FolderPickTarget, window: &mut Window, cx: &mut Context<Self>) {
+        if self.picking_folder.is_some() || self.prompt.is_some() {
             return;
         }
         self.selector_open = false;
+        self.branch_selector = None;
         self.tab_menu_open = false;
-        self.picking_folder = true;
+        self.tool = None;
+        self.picking_folder = Some(target.clone());
         let owner = crate::folder_picker::owner_window();
         let (sender, receiver) = async_channel::bounded(1);
         if let Err(error) = std::thread::Builder::new().name("sasori-folder-picker".to_owned()).spawn(move || {
             let _ = sender.send_blocking(crate::folder_picker::pick_folder(owner));
         }) {
-            self.picking_folder = false;
+            self.picking_folder = None;
             self.notice = Some(format!("Couldn't start the folder picker: {error}").into());
             cx.notify();
             return;
@@ -1802,9 +2180,15 @@ impl Shell {
         cx.spawn_in(window, async move |this, cx| {
             let result = receiver.recv().await.unwrap_or_else(|_| Err("The folder picker closed unexpectedly.".to_owned()));
             let _ = this.update_in(cx, |this, window, cx| {
-                this.picking_folder = false;
+                this.picking_folder = None;
                 match result {
-                    Ok(Some(path)) => this.add_project_path(path.to_string_lossy().into_owned(), window, cx),
+                    Ok(Some(path)) => {
+                        let path = path.to_string_lossy().into_owned();
+                        match target {
+                            FolderPickTarget::Project => this.add_project_path(path, window, cx),
+                            FolderPickTarget::Space { project_id } => this.add_space_path(&project_id, path, window, cx),
+                        }
+                    }
                     Ok(None) => {
                         this.focus_active_terminal(window, cx);
                         if this.workspace.active_terminal().is_none() {
@@ -1813,6 +2197,47 @@ impl Shell {
                     }
                     Err(error) => this.notice = Some(format!("Couldn't open the folder picker: {error}").into()),
                 }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn add_space_path(&mut self, project_id: &str, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        let path = path.trim().to_owned();
+        if path.is_empty() {
+            self.notice = Some("Choose a folder for the space.".into());
+            cx.notify();
+            return;
+        }
+        let project_id = project_id.to_owned();
+        let check_path = path.clone();
+        let task = cx.background_executor().spawn(async move { std::path::Path::new(&check_path).is_dir() });
+        cx.spawn_in(window, async move |this, cx| {
+            let exists = task.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if !exists {
+                    this.notice = Some("That folder doesn't exist.".into());
+                    cx.notify();
+                    return;
+                }
+                let machine = this
+                    .workspace
+                    .project(&project_id)
+                    .and_then(|project| project.machine.clone());
+                let Some(space_id) = this.workspace.add_space(&project_id, "", &path, machine.as_deref(), None) else {
+                    this.notice = Some("Couldn't add the space to this project.".into());
+                    cx.notify();
+                    return;
+                };
+                this.workspace.select_space(&space_id);
+                this.last_focused_terminal = None;
+                this.rebuild_sidebar();
+                this.refresh_project_info(window, cx);
+                this.persist_workspace(window, cx);
+                this.sync_views(window, cx);
+                this.notice = Some(format!("Added space {}", path_basename(&path).to_owned()).into());
                 cx.notify();
             });
         })
@@ -1971,6 +2396,751 @@ impl Shell {
         cx.notify();
     }
 
+    fn set_tool(&mut self, tool: ToolOverlay) {
+        self.tool = Some(tool);
+        self.palette = None;
+        self.prompt = None;
+        self.selector_open = false;
+        self.branch_selector = None;
+        self.tab_menu_open = false;
+        self.editor_menu_open = false;
+        self.files_menu = None;
+    }
+
+    fn close_tool(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.tool = None;
+        self.focus_active_terminal(window, cx);
+        if self.workspace.active_terminal().is_none() {
+            self.restore_root_focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn open_worktree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_worktree_prefilled(WorktreeSource::Name, "", window, cx);
+    }
+
+    fn open_worktree_prefilled(&mut self, source: WorktreeSource, value: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let initial = value.to_owned();
+        let placeholder = source.placeholder();
+        let input = cx.new(|cx| {
+            let mut state = InputState::new(window, cx).placeholder(placeholder);
+            state.set_editor_style(search_input_style());
+            if !initial.is_empty() {
+                state.set_value(initial.clone(), window, cx);
+            }
+            state
+        });
+        cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                this.submit_worktree(window, cx);
+            }
+        })
+        .detach();
+        input.update(cx, |state, cx| {
+            state.focus(window, cx);
+            if !initial.is_empty() {
+                state.select_all(window, cx);
+            }
+        });
+        self.set_tool(ToolOverlay::Worktree(WorktreeDialog { source, input, value: initial, error: None, busy: false }));
+        cx.notify();
+    }
+
+    fn submit_worktree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ToolOverlay::Worktree(dialog)) = self.tool.as_ref() else { return };
+        if dialog.busy {
+            return;
+        }
+        let source = dialog.source;
+        let value = dialog.input.read(cx).value().trim().to_owned();
+        let validation = match source {
+            WorktreeSource::Name | WorktreeSource::Branch => crate::worktrees::validate_branch_name(&value).map(|_| ()),
+            WorktreeSource::Issue => crate::worktrees::parse_issue_number(&value).map(|_| ()),
+            WorktreeSource::Pr => crate::worktrees::parse_pr_number(&value).map(|_| ()),
+        };
+        if let Err(error) = validation {
+            if let Some(ToolOverlay::Worktree(dialog)) = self.tool.as_mut() {
+                dialog.error = Some(error);
+            }
+            cx.notify();
+            return;
+        }
+        let Some(project_id) = self.active_project_id() else {
+            if let Some(ToolOverlay::Worktree(dialog)) = self.tool.as_mut() {
+                dialog.error = Some("Select a project first.".to_owned());
+            }
+            cx.notify();
+            return;
+        };
+        let Some(project) = self.workspace.project(&project_id).cloned() else { return };
+        if project.machine.is_some() {
+            if let Some(ToolOverlay::Worktree(dialog)) = self.tool.as_mut() {
+                dialog.error = Some("Worktrees are only supported for local projects.".to_owned());
+            }
+            cx.notify();
+            return;
+        }
+        if let Some(ToolOverlay::Worktree(dialog)) = self.tool.as_mut() {
+            dialog.busy = true;
+            dialog.error = None;
+            dialog.value = value.clone();
+        }
+        cx.notify();
+        let root = project.path.clone();
+        let request = WorktreeRequest { source, value };
+        let task = cx
+            .background_executor()
+            .spawn(async move { crate::worktrees::create_worktree(&root, &request) });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                match result {
+                    Ok(created) => {
+                        let name = created.branch.rsplit('/').next().unwrap_or(&created.branch).to_owned();
+                        let space_id = this
+                            .workspace
+                            .add_space(&project_id, &name, &created.path, None, Some(&created.branch));
+                        if let Some(space_id) = space_id {
+                            this.workspace.select_space(&space_id);
+                        }
+                        this.tool = None;
+                        this.last_focused_terminal = None;
+                        this.rebuild_sidebar();
+                        this.refresh_project_info(window, cx);
+                        this.persist_workspace(window, cx);
+                        this.sync_views(window, cx);
+                        this.notice = Some(format!("Created worktree {}", created.branch).into());
+                    }
+                    Err(error) => {
+                        if let Some(ToolOverlay::Worktree(dialog)) = this.tool.as_mut() {
+                            dialog.busy = false;
+                            dialog.error = Some(error);
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn open_notes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let project_id = self.active_project_id();
+        let note = self
+            .notes
+            .iter()
+            .filter(|note| note.project_id == project_id)
+            .max_by_key(|note| note.updated_ms)
+            .cloned();
+        let title = note.as_ref().map(|note| note.title.clone()).unwrap_or_default();
+        let body = note.as_ref().map(|note| note.body.clone()).unwrap_or_default();
+        let title_for_input = title.clone();
+        let title_input = cx.new(|cx| {
+            let mut state = InputState::new(window, cx).placeholder("Note title");
+            state.set_editor_style(search_input_style());
+            if !title_for_input.is_empty() {
+                state.set_value(title_for_input, window, cx);
+            }
+            state
+        });
+        let body_for_input = body.clone();
+        let body_input = cx.new(|cx| {
+            let mut state = TextareaState::new(window, cx).placeholder("Write a note\u{2026}");
+            state.set_auto_grow(3, 12, cx);
+            state.set_editor_style(search_input_style());
+            if !body_for_input.is_empty() {
+                state.set_value(body_for_input, window, cx);
+            }
+            state
+        });
+        title_input.update(cx, |state, cx| state.focus(window, cx));
+        self.set_tool(ToolOverlay::Notes(NotesDialog {
+            title_input,
+            body_input,
+            selected: note.map(|note| note.id),
+            error: None,
+            busy: false,
+        }));
+        cx.notify();
+    }
+
+    fn active_notes(&self) -> Vec<Note> {
+        let project_id = self.active_project_id();
+        let mut notes: Vec<Note> = self
+            .notes
+            .iter()
+            .filter(|note| note.project_id == project_id)
+            .cloned()
+            .collect();
+        notes.sort_by(|a, b| b.updated_ms.cmp(&a.updated_ms));
+        notes
+    }
+
+    fn select_note(&mut self, note_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(note) = self.notes.iter().find(|note| note.id == note_id).cloned() else { return };
+        if let Some(ToolOverlay::Notes(dialog)) = self.tool.as_mut() {
+            dialog.selected = Some(note.id.clone());
+            dialog.error = None;
+            let title = note.title.clone();
+            let body = note.body.clone();
+            dialog.title_input.update(cx, |state, cx| {
+                state.set_value(title, window, cx);
+                state.focus(window, cx);
+            });
+            dialog.body_input.update(cx, |state, cx| state.set_value(body, window, cx));
+        }
+        cx.notify();
+    }
+
+    fn new_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ToolOverlay::Notes(dialog)) = self.tool.as_mut() {
+            dialog.selected = None;
+            dialog.error = None;
+            dialog.title_input.update(cx, |state, cx| {
+                state.set_value("", window, cx);
+                state.focus(window, cx);
+            });
+            dialog.body_input.update(cx, |state, cx| state.set_value("", window, cx));
+        }
+        cx.notify();
+    }
+
+    fn save_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ToolOverlay::Notes(dialog)) = self.tool.as_ref() else { return };
+        let title = dialog.title_input.read(cx).value().trim().to_owned();
+        let body = dialog.body_input.read(cx).value().to_string();
+        let selected = dialog.selected.clone();
+        if title.is_empty() && body.trim().is_empty() {
+            if let Some(ToolOverlay::Notes(dialog)) = self.tool.as_mut() {
+                dialog.error = Some("Write a title or some note content first.".to_owned());
+            }
+            cx.notify();
+            return;
+        }
+        let project_id = self.active_project_id();
+        let note = if let Some(selected) = selected.as_deref().and_then(|id| self.notes.iter().position(|note| note.id == id)) {
+            let note = &mut self.notes[selected];
+            note.title = title;
+            note.body = body;
+            note.updated_ms = now_ms();
+            note.clone()
+        } else {
+            let note = Note::new(project_id, title, body);
+            self.notes.push(note.clone());
+            note
+        };
+        if let Some(ToolOverlay::Notes(dialog)) = self.tool.as_mut() {
+            dialog.selected = Some(note.id.clone());
+            dialog.error = None;
+            dialog.busy = true;
+        }
+        let notes = self.notes.clone();
+        let path = crate::notes::home_path();
+        let task = cx.background_executor().spawn(async move { crate::notes::save(&path, &notes) });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |this, _, cx| {
+                match result {
+                    Ok(()) => {
+                        if let Some(ToolOverlay::Notes(dialog)) = this.tool.as_mut() {
+                            dialog.busy = false;
+                        }
+                        this.notice = Some("Note saved.".into());
+                    }
+                    Err(error) => {
+                        if let Some(ToolOverlay::Notes(dialog)) = this.tool.as_mut() {
+                            dialog.busy = false;
+                            dialog.error = Some(error);
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn delete_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ToolOverlay::Notes(dialog)) = self.tool.as_mut() else { return };
+        let Some(selected) = dialog.selected.clone() else {
+            dialog.error = Some("Select a note to delete.".to_owned());
+            cx.notify();
+            return;
+        };
+        self.notes.retain(|note| note.id != selected);
+        if let Some(ToolOverlay::Notes(dialog)) = self.tool.as_mut() {
+            dialog.selected = None;
+            dialog.error = None;
+            dialog.title_input.update(cx, |state, cx| state.set_value("", window, cx));
+            dialog.body_input.update(cx, |state, cx| state.set_value("", window, cx));
+        }
+        let notes = self.notes.clone();
+        let path = crate::notes::home_path();
+        let task = cx.background_executor().spawn(async move { crate::notes::save(&path, &notes) });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |this, _, cx| {
+                match result {
+                    Ok(()) => this.notice = Some("Note deleted.".into()),
+                    Err(error) => this.notice = Some(format!("Couldn't save notes: {error}").into()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn open_github(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let input = cx.new(|cx| {
+            let mut state = InputState::new(window, cx).placeholder("Filter issues and pull requests");
+            state.set_editor_style(search_input_style());
+            state.focus(window, cx);
+            state
+        });
+        cx.subscribe_in(&input, window, |this, input, event: &InputEvent, _, cx| {
+            if matches!(event, InputEvent::Change)
+                && let Some(ToolOverlay::Github(dialog)) = this.tool.as_mut()
+            {
+                dialog.query = input.read(cx).value().to_string();
+                cx.notify();
+            }
+        })
+        .detach();
+        self.set_tool(ToolOverlay::Github(GithubDialog {
+            filter_input: input,
+            query: String::new(),
+            items: Vec::new(),
+            loading: false,
+            error: None,
+        }));
+        self.refresh_github(window, cx);
+        cx.notify();
+    }
+
+    fn refresh_github(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(folder) = self.files_root_for_active() else {
+            if let Some(ToolOverlay::Github(dialog)) = self.tool.as_mut() {
+                dialog.loading = false;
+                dialog.error = Some("Open a local project folder to list issues and PRs.".to_owned());
+            }
+            cx.notify();
+            return;
+        };
+        if let Some(ToolOverlay::Github(dialog)) = self.tool.as_mut() {
+            dialog.loading = true;
+            dialog.error = None;
+        }
+        cx.notify();
+        let task = cx.background_executor().spawn(async move { crate::github::list_items(&folder) });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |this, _, cx| {
+                if let Some(ToolOverlay::Github(dialog)) = this.tool.as_mut() {
+                    dialog.loading = false;
+                    match result {
+                        Ok(items) => {
+                            dialog.items = items;
+                            dialog.error = None;
+                        }
+                        Err(error) => dialog.error = Some(error),
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn open_machines(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let name_input = cx.new(|cx| {
+            let mut state = InputState::new(window, cx).placeholder("Name (optional)");
+            state.set_editor_style(search_input_style());
+            state.focus(window, cx);
+            state
+        });
+        let target_input = cx.new(|cx| {
+            let mut state = InputState::new(window, cx).placeholder("SSH target, for example user@host");
+            state.set_editor_style(search_input_style());
+            state
+        });
+        cx.subscribe_in(&target_input, window, |this, _, event: &InputEvent, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                this.submit_add_machine(window, cx);
+            }
+        })
+        .detach();
+        self.set_tool(ToolOverlay::Machines(MachinesDialog { name_input, target_input, error: None, busy: false }));
+        cx.notify();
+    }
+
+    fn submit_add_machine(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ToolOverlay::Machines(dialog)) = self.tool.as_ref() else { return };
+        if dialog.busy {
+            return;
+        }
+        let target = dialog.target_input.read(cx).value().trim().to_owned();
+        let name = dialog.name_input.read(cx).value().trim().to_owned();
+        if target.is_empty() {
+            if let Some(ToolOverlay::Machines(dialog)) = self.tool.as_mut() {
+                dialog.error = Some("Enter an SSH target.".to_owned());
+            }
+            cx.notify();
+            return;
+        }
+        let Some(core) = self.core.clone().filter(|_| self.connection.can_act()) else {
+            if let Some(ToolOverlay::Machines(dialog)) = self.tool.as_mut() {
+                dialog.error = Some("herdr-core isn't connected.".to_owned());
+            }
+            cx.notify();
+            return;
+        };
+        if let Some(ToolOverlay::Machines(dialog)) = self.tool.as_mut() {
+            dialog.busy = true;
+            dialog.error = None;
+        }
+        cx.notify();
+        let name_opt = (!name.is_empty()).then_some(name);
+        let task = cx.background_executor().spawn(async move {
+            core.machine_add(name_opt.as_deref(), &target, false)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                match result {
+                    Ok(_) => {
+                        if let Some(ToolOverlay::Machines(dialog)) = this.tool.as_mut() {
+                            dialog.busy = false;
+                            dialog.error = None;
+                            dialog.name_input.update(cx, |state, cx| state.set_value("", window, cx));
+                            dialog.target_input.update(cx, |state, cx| state.set_value("", window, cx));
+                        }
+                        this.load_machines(window, cx);
+                        this.notice = Some("Machine added.".into());
+                    }
+                    Err(error) => {
+                        if let Some(ToolOverlay::Machines(dialog)) = this.tool.as_mut() {
+                            dialog.busy = false;
+                            dialog.error = Some(format!("{error:#}"));
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn machine_action(&mut self, machine: &str, action: MachineAction, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(core) = self.core.clone().filter(|_| self.connection.can_act()) else {
+            if let Some(ToolOverlay::Machines(dialog)) = self.tool.as_mut() {
+                dialog.error = Some("herdr-core isn't connected.".to_owned());
+            }
+            cx.notify();
+            return;
+        };
+        if let Some(ToolOverlay::Machines(dialog)) = self.tool.as_mut() {
+            dialog.busy = true;
+            dialog.error = None;
+        }
+        cx.notify();
+        let machine = machine.to_owned();
+        let task = cx.background_executor().spawn(async move {
+            match action {
+                MachineAction::Connect => core.machine_connect(&machine),
+                MachineAction::Remove => core.machine_rm(&machine),
+            }
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if let Some(ToolOverlay::Machines(dialog)) = this.tool.as_mut() {
+                    dialog.busy = false;
+                    if let Err(error) = result {
+                        dialog.error = Some(format!("{error:#}"));
+                    }
+                }
+                this.load_machines(window, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn open_organize(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.set_tool(ToolOverlay::Organize);
+        cx.notify();
+    }
+
+    fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let settings = crate::settings::get();
+        let make_input = |window: &mut Window, cx: &mut Context<Self>, value: String, placeholder: &'static str| {
+            cx.new(|cx| {
+                let mut state = InputState::new(window, cx).placeholder(placeholder);
+                state.set_editor_style(search_input_style());
+                state.set_value(value, window, cx);
+                state
+            })
+        };
+        let font_size_input = make_input(window, cx, format!("{}", settings.font_size), "14");
+        let scroll_input = make_input(window, cx, format!("{}", settings.terminal_scroll_speed), "1.0");
+        let opacity_input = make_input(window, cx, format!("{}", settings.terminal_opacity), "1.0");
+        font_size_input.update(cx, |state, cx| state.focus(window, cx));
+        self.set_tool(ToolOverlay::Settings(SettingsDialog {
+            font_size_input,
+            scroll_input,
+            opacity_input,
+            copy_on_select: settings.copy_on_select,
+            clipboard_write: settings.clipboard_write,
+            pane_scrollbars: settings.pane_scrollbars,
+            error: None,
+        }));
+        cx.notify();
+    }
+
+    fn save_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ToolOverlay::Settings(dialog)) = self.tool.as_ref() else { return };
+        let parse = |input: &Entity<InputState>, cx: &App| input.read(cx).value().trim().parse::<f32>();
+        let (font_size, scroll_speed, opacity) = match (
+            parse(&dialog.font_size_input, cx),
+            parse(&dialog.scroll_input, cx),
+            parse(&dialog.opacity_input, cx),
+        ) {
+            (Ok(font_size), Ok(scroll_speed), Ok(opacity)) => (font_size, scroll_speed, opacity),
+            _ => {
+                if let Some(ToolOverlay::Settings(dialog)) = self.tool.as_mut() {
+                    dialog.error = Some("Font size, scroll speed and opacity must be numbers.".to_owned());
+                }
+                cx.notify();
+                return;
+            }
+        };
+        if !(8.0..=32.0).contains(&font_size) {
+            if let Some(ToolOverlay::Settings(dialog)) = self.tool.as_mut() {
+                dialog.error = Some("Font size must be between 8 and 32.".to_owned());
+            }
+            cx.notify();
+            return;
+        }
+        if !(0.1..=5.0).contains(&scroll_speed) {
+            if let Some(ToolOverlay::Settings(dialog)) = self.tool.as_mut() {
+                dialog.error = Some("Scroll speed must be between 0.1 and 5.0.".to_owned());
+            }
+            cx.notify();
+            return;
+        }
+        if !(0.3..=1.0).contains(&opacity) {
+            if let Some(ToolOverlay::Settings(dialog)) = self.tool.as_mut() {
+                dialog.error = Some("Terminal opacity must be between 0.3 and 1.0.".to_owned());
+            }
+            cx.notify();
+            return;
+        }
+        let (copy_on_select, clipboard_write, pane_scrollbars) = (dialog.copy_on_select, dialog.clipboard_write, dialog.pane_scrollbars);
+        let mut next = (*crate::settings::get()).clone();
+        next.font_size = font_size;
+        next.terminal_scroll_speed = scroll_speed;
+        next.terminal_opacity = opacity;
+        next.copy_on_select = copy_on_select;
+        next.clipboard_write = clipboard_write;
+        next.pane_scrollbars = pane_scrollbars;
+        crate::settings::set(next.clone());
+        for attached in self.views.values() {
+            attached.view.update(cx, |_, cx| cx.notify());
+        }
+        let task = cx.background_executor().spawn(async move { crate::settings::save_home(&next) });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |this, _, cx| {
+                match result {
+                    Ok(()) => {
+                        this.tool = None;
+                        this.notice = Some("Settings saved.".into());
+                    }
+                    Err(error) => {
+                        if let Some(ToolOverlay::Settings(dialog)) = this.tool.as_mut() {
+                            dialog.error = Some(error);
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn open_insights(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_tool(ToolOverlay::Insights(InsightsDialog { loading: true, ports: Vec::new(), error: None }));
+        self.refresh_insights(window, cx);
+        cx.notify();
+    }
+
+    fn refresh_insights(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ToolOverlay::Insights(dialog)) = self.tool.as_mut() {
+            dialog.loading = true;
+            dialog.error = None;
+        }
+        cx.notify();
+        let task = cx.background_executor().spawn(async move { crate::insights::listening_ports() });
+        cx.spawn_in(window, async move |this, cx| {
+            let ports = task.await;
+            let _ = this.update_in(cx, |this, _, cx| {
+                if let Some(ToolOverlay::Insights(dialog)) = this.tool.as_mut() {
+                    dialog.loading = false;
+                    dialog.ports = ports;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn open_notifications(&mut self, cx: &mut Context<Self>) {
+        for notification in &mut self.notifications {
+            notification.unread = false;
+        }
+        self.set_tool(ToolOverlay::Notifications);
+        cx.notify();
+    }
+
+    fn open_help(&mut self, cx: &mut Context<Self>) {
+        self.set_tool(ToolOverlay::Help);
+        cx.notify();
+    }
+
+    fn open_text_prompt(&mut self, action: TextPromptAction, title: &'static str, description: String, initial: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.prompt.is_some() {
+            return;
+        }
+        let initial_value = initial.to_owned();
+        let input = cx.new(|cx| {
+            let mut state = InputState::new(window, cx).placeholder(title);
+            state.set_editor_style(search_input_style());
+            if !initial_value.is_empty() {
+                state.set_value(initial_value.clone(), window, cx);
+            }
+            state
+        });
+        cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                this.submit_text_prompt(window, cx);
+            }
+        })
+        .detach();
+        input.update(cx, |state, cx| {
+            state.focus(window, cx);
+            if !initial.is_empty() {
+                state.select_all(window, cx);
+            }
+        });
+        self.prompt = Some(Prompt::Text(TextPrompt { title, description, input, error: None, action }));
+        self.palette = None;
+        cx.notify();
+    }
+
+    fn submit_text_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Prompt::Text(prompt)) = self.prompt.as_ref() else { return };
+        let action = prompt.action.clone();
+        let value = prompt.input.read(cx).value().trim().to_owned();
+        if value.is_empty() {
+            if let Some(Prompt::Text(prompt)) = self.prompt.as_mut() {
+                prompt.error = Some("Enter a name.".into());
+            }
+            cx.notify();
+            return;
+        }
+        match action {
+            TextPromptAction::NewFolder => {
+                self.workspace.add_folder(&value);
+                self.prompt = None;
+                self.rebuild_sidebar();
+                self.persist_workspace(window, cx);
+                self.notice = Some(format!("Added folder {value}").into());
+                cx.notify();
+            }
+            TextPromptAction::RenameFolder(folder_id) => {
+                if self.workspace.rename_folder(&folder_id, &value) {
+                    self.prompt = None;
+                    self.rebuild_sidebar();
+                    self.persist_workspace(window, cx);
+                }
+                cx.notify();
+            }
+            TextPromptAction::RenameMachine(old) => {
+                let Some(core) = self.core.clone().filter(|_| self.connection.can_act()) else {
+                    if let Some(Prompt::Text(prompt)) = self.prompt.as_mut() {
+                        prompt.error = Some("herdr-core isn't connected.".into());
+                    }
+                    cx.notify();
+                    return;
+                };
+                let new_name = value.clone();
+                let task = cx.background_executor().spawn(async move { core.machine_rename(&old, &new_name) });
+                cx.spawn_in(window, async move |this, cx| {
+                    let result = task.await;
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        match result {
+                            Ok(_) => {
+                                this.prompt = None;
+                                this.notice = Some(format!("Renamed machine to {value}").into());
+                                this.load_machines(window, cx);
+                            }
+                            Err(error) => {
+                                if let Some(Prompt::Text(prompt)) = this.prompt.as_mut() {
+                                    prompt.error = Some(format!("{error:#}").into());
+                                }
+                            }
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+                cx.notify();
+            }
+        }
+    }
+
+    fn toggle_sleep_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(project_id) = self.active_project_id() else {
+            self.notice = Some("Select a project first.".into());
+            cx.notify();
+            return;
+        };
+        let Some(project) = self.workspace.project(&project_id) else { return };
+        let next = !project.sleeping;
+        self.workspace.set_project_sleeping(&project_id, next);
+        self.last_focused_terminal = None;
+        self.rebuild_sidebar();
+        self.persist_workspace(window, cx);
+        self.sync_views(window, cx);
+        if next {
+            self.restore_root_focus(window, cx);
+        } else {
+            self.focus_active_terminal(window, cx);
+        }
+        self.notice = Some(if next { "Project sleeping.".into() } else { "Project awake.".into() });
+        cx.notify();
+    }
+
+    fn add_notification(&mut self, title: impl Into<String>, body: impl Into<String>, terminal: Option<String>) {
+        self.notification_seq = self.notification_seq.wrapping_add(1);
+        self.notifications.insert(
+            0,
+            NotificationItem {
+                id: self.notification_seq,
+                title: title.into(),
+                body: body.into(),
+                terminal,
+                time_ms: now_ms(),
+                unread: true,
+            },
+        );
+        self.notifications.truncate(60);
+    }
+
     fn close_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let discard_open = matches!(self.prompt, Some(Prompt::DiscardFile { .. }));
         self.prompt = None;
@@ -1978,6 +3148,10 @@ impl Shell {
             && let Some(OpenFileView::Ready(file)) = &self.files.open_file
         {
             file.editor.update(cx, |state, cx| state.focus(window, cx));
+            cx.notify();
+            return;
+        }
+        if self.tool.is_some() {
             cx.notify();
             return;
         }
@@ -2003,6 +3177,7 @@ impl Shell {
             Command::NextTab => self.cycle_tab(true, window, cx),
             Command::PrevTab => self.cycle_tab(false, window, cx),
             Command::AddProject => self.open_project_prompt(window, cx),
+            Command::AddSpace => self.open_space_prompt(window, cx),
             Command::ToggleFiles => self.toggle_files(window, cx),
             Command::SearchFiles => self.open_search(window, cx),
             Command::SaveFile => self.save_open_file(window, cx),
@@ -2013,6 +3188,21 @@ impl Shell {
             Command::CloseEditor => self.close_open_file(window, cx),
             Command::NewScratchFile => self.create_scratch_file(window, cx),
             Command::ShowChanges => self.open_changes(window, cx),
+            Command::SwitchBranch => {
+                if !self.selector_open {
+                    self.toggle_selector(window, cx);
+                }
+            }
+            Command::NewWorktree => self.open_worktree(window, cx),
+            Command::ShowNotes => self.open_notes(window, cx),
+            Command::ShowGithub => self.open_github(window, cx),
+            Command::ManageMachines => self.open_machines(window, cx),
+            Command::OrganizeSidebar => self.open_organize(window, cx),
+            Command::ToggleSleepProject => self.toggle_sleep_active(window, cx),
+            Command::OpenSettings => self.open_settings(window, cx),
+            Command::ShowInsights => self.open_insights(window, cx),
+            Command::ShowNotifications => self.open_notifications(cx),
+            Command::ShowHelp => self.open_help(cx),
             Command::Refresh => self.refresh_after_activation(window, cx),
         }
     }
@@ -2136,8 +3326,10 @@ impl Shell {
                 self.close_prompt(window, cx);
                 cx.stop_propagation();
             } else if self.selector_open {
-                self.selector_open = false;
-                cx.notify();
+                self.close_selector(window, cx);
+                cx.stop_propagation();
+            } else if self.tool.is_some() && self.prompt.is_none() {
+                self.close_tool(window, cx);
                 cx.stop_propagation();
             } else if self.tab_menu_open {
                 self.tab_menu_open = false;
@@ -2164,6 +3356,14 @@ impl Shell {
                 } else {
                     (palette.selected + 1) % commands.len()
                 };
+                cx.notify();
+            }
+            cx.stop_propagation();
+        } else if self.selector_open && matches!(event.keystroke.key.as_str(), "up" | "down" | "enter") {
+            if event.keystroke.key == "enter" {
+                self.activate_selected_branch(window, cx);
+            } else {
+                self.move_branch_selection(event.keystroke.key == "down");
                 cx.notify();
             }
             cx.stop_propagation();
@@ -6297,118 +7497,310 @@ impl Shell {
         } else {
             project.map(|project| project.name.as_str()).unwrap_or("space")
         };
-        let branch = space
-            .project_id
-            .as_deref()
-            .and_then(|id| self.project_info.get(id))
-            .and_then(|info| info.branch.as_deref())
-            .map(str::trim)
-            .filter(|branch| !branch.is_empty());
-        match branch {
+        let branch = self.active_branch();
+        match branch.as_deref().map(str::trim).filter(|branch| !branch.is_empty()) {
             Some(branch) => format!("{name} / {branch}"),
             None => name.to_owned(),
         }
     }
 
-    fn toggle_selector(&mut self, cx: &mut Context<Self>) {
-        self.selector_open = !self.selector_open;
+    fn toggle_selector(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.selector_open {
-            self.palette = None;
-            self.prompt = None;
-            self.tab_menu_open = false;
+            self.selector_open = false;
+            self.branch_selector = None;
+            cx.notify();
+            return;
         }
-        cx.notify();
-    }
-
-    fn selector_menu(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.selector_open {
-            return None;
-        }
-        let space = self.workspace.active_space_ref();
-        let project_id = space.and_then(|space| space.project_id.clone());
-        let info = project_id.as_deref().and_then(|id| self.project_info.get(id));
-        let current = info.and_then(|info| info.branch.clone()).filter(|branch| !branch.trim().is_empty());
-        let project_path = project_id
-            .as_deref()
-            .and_then(|id| self.workspace.project(id))
-            .map(|project| project.path.clone())
-            .unwrap_or_default();
+        let Some(space) = self.workspace.active_space_ref().cloned() else { return };
+        let info = self.space_info.get(&space.id).or_else(|| {
+            space
+                .project_id
+                .as_deref()
+                .and_then(|id| self.project_info.get(id))
+        });
+        let current = self.active_branch();
         let mut branches = info.map(|info| info.branches.clone()).unwrap_or_default();
         if let Some(current) = current.as_ref()
             && !branches.iter().any(|branch| branch == current)
         {
             branches.push(current.clone());
         }
+        let path = if !space.folder.trim().is_empty() {
+            space.folder.clone()
+        } else {
+            space
+                .project_id
+                .as_deref()
+                .and_then(|id| self.workspace.project(id))
+                .map(|project| project.path.clone())
+                .unwrap_or_default()
+        };
+        let selected = current
+            .as_deref()
+            .and_then(|current| branches.iter().position(|branch| branch == current))
+            .unwrap_or(0);
+        let input = cx.new(|cx| {
+            let mut state = InputState::new(window, cx).placeholder("Search branches\u{2026}");
+            state.set_editor_style(search_input_style());
+            state
+        });
+        cx.subscribe_in(&input, window, |this, input, event: &InputEvent, window, cx| match event {
+            InputEvent::Change => {
+                if let Some(selector) = this.branch_selector.as_mut() {
+                    selector.query = input.read(cx).value().to_string();
+                    selector.selected = 0;
+                    cx.notify();
+                }
+            }
+            InputEvent::PressEnter { .. } => this.activate_selected_branch(window, cx),
+            _ => {}
+        })
+        .detach();
+        input.update(cx, |state, cx| state.focus(window, cx));
+        self.branch_selector = Some(BranchSelectorState {
+            input,
+            query: String::new(),
+            selected,
+            path,
+            branches,
+            current,
+            pending: None,
+            confirm: None,
+            error: None,
+        });
+        self.selector_open = true;
+        self.palette = None;
+        self.prompt = None;
+        self.tab_menu_open = false;
+        self.tool = None;
+        cx.notify();
+    }
+
+    fn close_selector(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.selector_open = false;
+        self.branch_selector = None;
+        self.focus_active_terminal(window, cx);
+        if self.workspace.active_terminal().is_none() {
+            self.restore_root_focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn filtered_branches(&self) -> Vec<String> {
+        let Some(selector) = self.branch_selector.as_ref() else { return Vec::new() };
+        let query = selector.query.trim().to_lowercase();
+        selector
+            .branches
+            .iter()
+            .filter(|branch| query.is_empty() || branch.to_lowercase().contains(&query))
+            .cloned()
+            .collect()
+    }
+
+    fn move_branch_selection(&mut self, forward: bool) {
+        let branches = self.filtered_branches();
+        if branches.is_empty() {
+            return;
+        }
+        if let Some(selector) = self.branch_selector.as_mut() {
+            selector.selected = if forward {
+                (selector.selected + 1) % branches.len()
+            } else {
+                selector.selected.checked_sub(1).unwrap_or(branches.len() - 1)
+            };
+        }
+    }
+
+    fn activate_selected_branch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let branches = self.filtered_branches();
+        let Some(branch) = self
+            .branch_selector
+            .as_ref()
+            .and_then(|selector| branches.get(selector.selected.min(branches.len().saturating_sub(1))).cloned())
+        else {
+            return;
+        };
+        self.choose_branch(branch, false, window, cx);
+    }
+
+    fn choose_branch(&mut self, branch: String, confirmed: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(state) = self.branch_selector.as_ref() else { return };
+        if state.pending.is_some() {
+            return;
+        }
+        if state.current.as_deref() == Some(branch.as_str()) {
+            self.close_selector(window, cx);
+            return;
+        }
+        let path = state.path.clone();
+        if confirmed {
+            self.begin_branch_switch(branch, window, cx);
+            return;
+        }
+        if let Some(state) = self.branch_selector.as_mut() {
+            state.pending = Some(branch.clone());
+            state.confirm = None;
+            state.error = None;
+        }
+        cx.notify();
+        let check = branch.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { crate::services::git_is_dirty(&path) });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                match result {
+                    Ok(true) => {
+                        if let Some(state) = this.branch_selector.as_mut() {
+                            state.pending = None;
+                            state.confirm = Some(check);
+                        }
+                    }
+                    Ok(false) => this.begin_branch_switch(check, window, cx),
+                    Err(error) => {
+                        if let Some(state) = this.branch_selector.as_mut() {
+                            state.pending = None;
+                            state.error = Some(error);
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn begin_branch_switch(&mut self, branch: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(state) = self.branch_selector.as_mut() else { return };
+        if state.pending.is_some() && state.confirm.is_none() {
+            return;
+        }
+        let path = state.path.clone();
+        state.pending = Some(branch.clone());
+        state.confirm = None;
+        state.error = None;
+        cx.notify();
+        let notice_branch = branch.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { crate::services::git_switch_branch(&path, &branch) });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                match result {
+                    Ok(()) => {
+                        this.selector_open = false;
+                        this.branch_selector = None;
+                        this.notice = Some(format!("Switched to {notice_branch}").into());
+                        this.refresh_project_info(window, cx);
+                        this.load_git_status(window, cx);
+                    }
+                    Err(error) => {
+                        if let Some(state) = this.branch_selector.as_mut() {
+                            state.pending = None;
+                            state.error = Some(format!("Couldn't switch branch: {error}"));
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn selector_menu(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.selector_open {
+            return None;
+        }
+        let selector = self.branch_selector.as_ref()?;
+        let input = selector.input.clone();
+        let current = selector.current.clone();
+        let pending = selector.pending.clone();
+        let confirm = selector.confirm.clone();
+        let error = selector.error.clone();
+        let selected = selector.selected;
+        let branches = self.filtered_branches();
         let mut menu = div()
-            .id("branch-menu")
+            .id("branch-selector")
+            .debug_selector(|| "branch-selector".to_owned())
             .absolute()
             .top(px(theme::HEADER_HEIGHT + 4.0))
             .left(px(8.0))
-            .w(px(212.0))
-            .max_h(px(280.0))
+            .w(px(276.0))
+            .max_h(px(360.0))
             .occlude()
             .flex()
             .flex_col()
-            .gap(px(1.0))
-            .p(px(4.0))
+            .gap(px(8.0))
+            .p(px(10.0))
             .rounded(px(8.0))
-            .bg(color(observed::SIDEBAR_CARD))
             .border_1()
-            .border_color(color(observed::SIDEBAR_CARD_BORDER));
+            .border_color(color(observed::BORDER))
+            .bg(color(observed::SURFACE_STATUS))
+            .shadow_md()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(13.0)).text_color(color(observed::TITLEBAR_TEXT)).child("Switch branch"))
+            .child(
+                div()
+                    .id("branch-search")
+                    .debug_selector(|| "branch-search".to_owned())
+                    .flex()
+                    .items_center()
+                    .h(px(28.0))
+                    .px(px(8.0))
+                    .rounded(px(5.0))
+                    .border_1()
+                    .border_color(color(observed::TAB_ACTIVE_INDICATOR))
+                    .bg(color(observed::SURFACE_TERMINAL))
+                    .child(Input::new(&input)),
+            )
+            .child(
+                div()
+                    .text_size(px(9.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(color(observed::TEXT_MUTED))
+                    .child("LOCAL BRANCHES"),
+            );
+        let mut list = div().id("branch-list").flex().flex_col().gap(px(2.0)).min_h_0().overflow_y_scroll();
         if branches.is_empty() {
-            menu = menu.child(
+            list = list.child(
                 div()
                     .px(px(8.0))
                     .py(px(8.0))
                     .text_color(color(observed::SIDEBAR_MUTED))
-                    .child("No local branches"),
+                    .child("No matching branches"),
             );
         }
-        for branch in branches {
+        for (index, branch) in branches.into_iter().enumerate() {
             let is_current = current.as_deref() == Some(branch.as_str());
             let click_branch = branch.clone();
-            let click_path = project_path.clone();
-            menu = menu.child(
+            let blocked = pending.is_some();
+            list = list.child(
                 div()
                     .id(SharedString::from(format!("selector-branch-{branch}")))
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(6.0))
-                    .px(px(8.0))
-                    .py(px(5.0))
-                    .rounded(px(5.0))
-                    .cursor_pointer()
-                    .when(is_current, |row| row.bg(color(observed::SURFACE_SELECTED)))
-                    .when(!is_current, |row| row.hover(|style| style.bg(color(observed::SIDEBAR_HOVER))))
                     .debug_selector(move || {
                         if is_current { "selector-branch-current".to_owned() } else { "selector-branch-other".to_owned() }
                     })
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(8.0))
+                    .h(px(28.0))
+                    .px(px(8.0))
+                    .rounded(px(5.0))
+                    .when(!blocked, |row| row.cursor_pointer())
+                    .when(is_current || index == selected, |row| row.bg(color(observed::SURFACE_SELECTED)))
+                    .when(!is_current && index != selected, |row| row.hover(|style| style.bg(color(observed::SIDEBAR_HOVER))))
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.selector_open = false;
-                        cx.notify();
-                        if is_current {
-                            return;
-                        }
-                        let path = click_path.clone();
-                        let branch = click_branch.clone();
-                        let notice_branch = click_branch.clone();
-                        let task = cx.background_executor().spawn(async move { crate::services::git_switch_branch(&path, &branch) });
-                        cx.spawn_in(window, async move |this, cx| {
-                            let result = task.await;
-                            let _ = this.update_in(cx, |this, window, cx| {
-                                match result {
-                                    Ok(()) => {
-                                        this.notice = Some(format!("Switched to {notice_branch}").into());
-                                        this.refresh_project_info(window, cx);
-                                    }
-                                    Err(error) => this.notice = Some(format!("Couldn't switch branch: {error}").into()),
-                                }
-                                cx.notify();
-                            });
-                        })
-                        .detach();
+                        this.choose_branch(click_branch.clone(), false, window, cx);
                     }))
+                    .child(icons::icon(
+                        icons::BRANCH,
+                        11.0,
+                        11.0,
+                        color(if is_current { observed::BRANCH_ICON } else { observed::SIDEBAR_WORKTREE_BRANCH }),
+                    ))
                     .child(
                         div()
                             .flex_1()
@@ -6419,9 +7811,71 @@ impl Shell {
                             .child(branch),
                     )
                     .when(is_current, |row| {
-                        row.child(div().flex_none().size(px(6.0)).rounded_full().bg(color(declared::ACCENT_ACTION)))
+                        row.child(div().flex_none().text_color(color(observed::STATUS_DONE)).child("\u{2713}"))
                     }),
             );
+        }
+        menu = menu.child(list);
+        if let Some(pending) = pending {
+            menu = menu.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .text_size(px(11.0))
+                    .text_color(color(observed::STATUS_WORKING))
+                    .child(format!("Switching to {pending}\u{2026}")),
+            );
+        }
+        if let Some(branch) = confirm {
+            let branch_for_switch = branch.clone();
+            menu = menu.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .p(px(8.0))
+                    .rounded(px(5.0))
+                    .bg(color(observed::SURFACE_TERMINAL))
+                    .border_1()
+                    .border_color(color(observed::STATUS_WORKING))
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(color(observed::FILES_WARNING))
+                            .child("The working tree has local changes. Switch anyway?"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .gap(px(6.0))
+                            .child(button(
+                                "branch-confirm-cancel",
+                                "Cancel",
+                                true,
+                                cx.listener(|this, _, _, cx| {
+                                    if let Some(state) = this.branch_selector.as_mut() {
+                                        state.confirm = None;
+                                    }
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(button(
+                                "branch-confirm-switch",
+                                "Switch anyway",
+                                true,
+                                cx.listener(move |this, _, window, cx| {
+                                    this.choose_branch(branch_for_switch.clone(), true, window, cx);
+                                }),
+                            )),
+                    ),
+            );
+            let _ = branch;
+        }
+        if let Some(error) = error {
+            menu = menu.child(div().text_size(px(11.0)).text_color(color(declared::STATUS_ERROR)).child(error));
         }
         Some(menu.into_any_element())
     }
@@ -6441,7 +7895,7 @@ impl Shell {
             .pr(px(6.0))
             .bg(color(observed::TITLEBAR_BG))
             .cursor_pointer()
-            .on_click(cx.listener(|this, _, _, cx| this.toggle_selector(cx)))
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_selector(window, cx)))
             .child(
                 div()
                     .flex_none()
@@ -6512,7 +7966,7 @@ impl Shell {
             .child(search)
             .child(self.sidebar_toggle(true, cx));
 
-        let add_enabled = self.connection.can_act() && !self.picking_folder;
+        let add_enabled = self.connection.can_act() && self.picking_folder.is_none();
         let projects_header = div()
             .flex()
             .flex_none()
@@ -6530,11 +7984,17 @@ impl Shell {
                     .gap(px(8.0))
                     .child(
                         div()
+                            .id("organize-projects")
+                            .debug_selector(|| "organize-projects".to_owned())
                             .flex()
                             .items_center()
                             .justify_center()
                             .w(px(22.0))
                             .h(px(20.0))
+                            .rounded(px(4.0))
+                            .cursor_pointer()
+                            .hover(|style| style.bg(color(observed::SIDEBAR_CARD)))
+                            .on_click(cx.listener(|this, _, window, cx| this.open_organize(window, cx)))
                             .child(icons::icon(icons::LIST, 9.0, 7.0, color(observed::SIDEBAR_ICON))),
                     )
                     .child(
@@ -6576,21 +8036,30 @@ impl Shell {
                     .h(px(20.0))
                     .child(
                         div()
+                            .id("open-settings")
+                            .debug_selector(|| "open-settings".to_owned())
                             .flex()
                             .flex_1()
                             .items_center()
                             .gap(px(6.0))
+                            .cursor_pointer()
+                            .hover(|style| style.bg(color(observed::SIDEBAR_HOVER)))
+                            .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx)))
                             .child(icons::icon(icons::GEAR, 13.0, 13.0, color(observed::SIDEBAR_FOOTER_TEXT)))
                             .child(div().text_color(color(observed::SIDEBAR_FOOTER_TEXT)).child("Settings")),
                     )
                     .child(
                         div()
+                            .id("open-help")
+                            .debug_selector(|| "open-help".to_owned())
                             .flex()
                             .flex_1()
                             .justify_center()
                             .items_center()
                             .gap(px(6.0))
-                            
+                            .cursor_pointer()
+                            .hover(|style| style.bg(color(observed::SIDEBAR_HOVER)))
+                            .on_click(cx.listener(|this, _, _, cx| this.open_help(cx)))
                             .text_color(color(observed::SIDEBAR_FOOTER_TEXT))
                             .child("Help")
                             .child(div().text_color(color(observed::SIDEBAR_ICON)).child("?")),
@@ -6618,8 +8087,9 @@ impl Shell {
     fn sidebar_row_element(&mut self, index: usize, cx: &mut Context<Self>) -> AnyElement {
         let Some(row) = self.sidebar_rows.get(index).cloned() else { return div().into_any_element() };
         match row {
-            SidebarRow::Machine { key, name, detail, projects } => div()
+            SidebarRow::Machine { key, name, detail, projects, state } => div()
                 .id(SharedString::from(format!("machine-{index}-{key}")))
+                .debug_selector(move || format!("side-machine-{key}"))
                 .w_full()
                 .flex()
                 .flex_none()
@@ -6628,13 +8098,53 @@ impl Shell {
                 .h(px(SIDEBAR_MACHINE_HEIGHT))
                 .pl(px(15.0))
                 .pr(px(14.0))
-                
+                .cursor_pointer()
+                .hover(|style| style.bg(color(observed::SIDEBAR_HOVER)))
+                .on_click(cx.listener(|this, _, window, cx| this.open_machines(window, cx)))
                 .text_color(color(observed::TEXT_MUTED))
-                .child(div().flex_none().size(px(6.0)).rounded_full().bg(color(observed::SIDEBAR_MUTED)))
+                .child(div().flex_none().size(px(6.0)).rounded_full().bg(color(match state.as_str() {
+                    "connected" => observed::STATUS_DONE,
+                    "connecting" => observed::STATUS_WORKING,
+                    "needs_login" => observed::STATUS_BLOCKED,
+                    "unreachable" => declared::STATUS_ERROR,
+                    _ => observed::SIDEBAR_MUTED,
+                })))
                 .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(name.to_uppercase()))
                 .child(div().flex_none().truncate().max_w(px(78.0)).child(detail))
                 .child(div().flex_none().child(projects.to_string()))
                 .into_any_element(),
+            SidebarRow::Folder { folder_id, name, collapsed, projects } => {
+                let toggle = folder_id.clone();
+                let chevron = if collapsed { icons::CHEVRON_RIGHT } else { icons::CHEVRON_DOWN };
+                div()
+                    .id(SharedString::from(format!("folder-row-{folder_id}")))
+                    .debug_selector(move || format!("folder-{folder_id}"))
+                    .w_full()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(6.0))
+                    .h(px(30.0))
+                    .pl(px(8.0))
+                    .pr(px(14.0))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(color(observed::SIDEBAR_HOVER)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if this.workspace.toggle_folder_collapsed(&toggle) {
+                            this.rebuild_sidebar();
+                            cx.notify();
+                        }
+                    }))
+                    .child(if collapsed {
+                        icons::icon(chevron, 5.0, 8.0, color(observed::SIDEBAR_ICON)).into_any_element()
+                    } else {
+                        icons::icon(chevron, 8.0, 5.0, color(observed::SIDEBAR_ICON)).into_any_element()
+                    })
+                    .child(icons::icon(icons::FOLDER, 13.0, 13.0, color(observed::SIDEBAR_ICON)))
+                    .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).text_color(color(observed::SIDEBAR_WORKTREE_TEXT)).child(name))
+                    .child(div().flex_none().text_color(color(observed::SIDEBAR_COUNT)).child(projects.to_string()))
+                    .into_any_element()
+            }
             SidebarRow::Empty { text } => div()
                 .id(SharedString::from(format!("empty-row-{index}")))
                 .w_full()
@@ -6648,7 +8158,7 @@ impl Shell {
                 .child(text)
                 .into_any_element(),
             SidebarRow::Gap { height } => div().h(px(height as f32)).into_any_element(),
-            SidebarRow::Project { project_id, active, agent_count } => {
+            SidebarRow::Project { project_id, active, agent_count, sleeping } => {
                 let Some(project) = self.workspace.project(&project_id).cloned() else { return div().into_any_element() };
                 let select_space = self
                     .workspace
@@ -6661,8 +8171,12 @@ impl Shell {
                         this.select_space(space_id, window, cx);
                     }
                 });
-                let count = div().flex_none().text_color(color(observed::SIDEBAR_COUNT)).child(agent_count.to_string());
-                if active {
+                let count = if sleeping {
+                    div().flex_none().text_color(color(observed::SIDEBAR_MUTED)).child("z")
+                } else {
+                    div().flex_none().text_color(color(observed::SIDEBAR_COUNT)).child(agent_count.to_string())
+                };
+                let row = if active {
                     let toggle_project = project_id.clone();
                     let chevron = if project.collapsed { icons::CHEVRON_RIGHT } else { icons::CHEVRON_DOWN };
                     div()
@@ -6705,13 +8219,11 @@ impl Shell {
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(color(observed::SIDEBAR_PROJECT_ACTIVE))
-                                .child(project.name),
+                                .text_color(color(if sleeping { observed::SIDEBAR_MUTED } else { observed::SIDEBAR_PROJECT_ACTIVE }))
+                                .child(project.name.clone()),
                         )
                         .child(count)
-                        .into_any_element()
                 } else {
                     let toggle_project = project_id.clone();
                     let chevron = if project.collapsed { icons::CHEVRON_RIGHT } else { icons::CHEVRON_DOWN };
@@ -6755,14 +8267,51 @@ impl Shell {
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(color(observed::SIDEBAR_PROJECT_INACTIVE))
-                                .child(project.name),
+                                .text_color(color(if sleeping { observed::SIDEBAR_MUTED } else { observed::SIDEBAR_PROJECT_INACTIVE }))
+                                .child(project.name.clone()),
                         )
                         .child(count)
-                        .into_any_element()
-                }
+                };
+                let info = self.project_info.get(&project_id).cloned();
+                let hover_name = project.name.clone();
+                let hover_path = project.path.clone();
+                let hover_id = project.id.clone();
+                let hover_sleeping = sleeping;
+                HoverCard::new(SharedString::from(format!("project-hover-{project_id}")))
+                    .trigger(row)
+                    .open_delay(Duration::from_millis(350))
+                    .content(move |_, _, _| {
+                        let branch = info
+                            .as_ref()
+                            .and_then(|info| info.branch.clone())
+                            .unwrap_or_else(|| "no git branch".to_owned());
+                        let agents = info.as_ref().map(|info| info.branches.len()).unwrap_or(0);
+                        div()
+                            .id(SharedString::from(format!("project-hover-card-{hover_id}")))
+                            .w(px(270.0))
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .p(px(10.0))
+                            .rounded(px(6.0))
+                            .border_1()
+                            .border_color(color(observed::BORDER))
+                            .bg(color(observed::SURFACE_STATUS))
+                            .shadow_md()
+                            .child(div().font_weight(FontWeight::SEMIBOLD).text_color(color(observed::TITLEBAR_TEXT)).child(hover_name))
+                            .child(div().text_size(px(11.0)).text_color(color(observed::FILES_TREE_MUTED)).child(hover_path))
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(color(observed::FILES_TREE_TEXT))
+                                    .child(format!("branch: {branch} \u{b7} {agents} local branches")),
+                            )
+                            .when(hover_sleeping, |card| {
+                                card.child(div().text_size(px(11.0)).text_color(color(observed::STATUS_WORKING)).child("Sleeping \u{2014} terminals keep running"))
+                            })
+                    })
+                    .into_any_element()
             }
             SidebarRow::CardTop { space_id, project_id, terminals } => self.sidebar_card_top(&space_id, &project_id, &terminals),
             SidebarRow::CardBottom => div()
@@ -6795,10 +8344,11 @@ impl Shell {
     fn sidebar_card_top(&self, space_id: &str, project_id: &str, terminals: &[TerminalId]) -> AnyElement {
         let space = self.workspace.space(space_id);
         let project = self.workspace.project(project_id);
-        let info = self.project_info.get(project_id);
+        let info = self.space_info.get(space_id).or_else(|| self.project_info.get(project_id));
         let title = space_title(space, project, info);
         let branch = info
             .and_then(|info| info.branch.clone())
+            .or_else(|| space.and_then(|space| space.branch.clone()))
             .filter(|branch| !branch.trim().is_empty())
             .or_else(|| space.map(|space| space.folder.clone()))
             .unwrap_or_default();
@@ -7055,10 +8605,11 @@ impl Shell {
     fn sidebar_worktree(&mut self, space_id: &str, project_id: &str, _terminals: &[TerminalId], cx: &mut Context<Self>) -> AnyElement {
         let space = self.workspace.space(space_id);
         let project = self.workspace.project(project_id);
-        let info = self.project_info.get(project_id);
+        let info = self.space_info.get(space_id).or_else(|| self.project_info.get(project_id));
         let title = space_title(space, project, info);
         let branch = info
             .and_then(|info| info.branch.clone())
+            .or_else(|| space.and_then(|space| space.branch.clone()))
             .filter(|branch| !branch.trim().is_empty())
             .or_else(|| space.map(|space| space.folder.clone()))
             .unwrap_or_default();
@@ -7732,7 +9283,27 @@ impl Shell {
         let banner = self.banner(cx);
         let tab_bar = self.tab_bar(window, cx);
         let active = self.workspace.active_tab().map(|(space, tab)| (space.clone(), tab.clone()));
-        let center: AnyElement = if self.changes.center_open {
+        let center: AnyElement = if self.active_project_sleeping() {
+            let name = self
+                .active_project_id()
+                .and_then(|id| self.workspace.project(&id).map(|project| project.name.clone()))
+                .unwrap_or_else(|| "Project".to_owned());
+            div()
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap_2()
+                .text_color(color(observed::TEXT_MUTED))
+                .child(div().font_weight(FontWeight::SEMIBOLD).text_color(color(observed::FILES_TITLE)).child(format!("{name} is sleeping.")))
+                .child(div().child("Terminals keep running in herdr-core. Wake the project to show them again."))
+                .child(button("wake-project", "Wake project", true, cx.listener(|this, _, window, cx| this.toggle_sleep_active(window, cx))))
+                .into_any_element()
+        } else if self.changes.center_open {
             self.changes_diff_view(window, cx)
         } else if let Some((space, tab)) = active {
             let focused = tab.focused_pane_id();
@@ -7862,6 +9433,74 @@ impl Shell {
     fn prompt_overlay(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let prompt = self.prompt.as_ref()?;
         match prompt {
+            Prompt::Text(prompt) => {
+                let input = prompt.input.clone();
+                let error = prompt.error.clone();
+                let title = prompt.title;
+                let description = prompt.description.clone();
+                Some(
+                    div()
+                        .id("text-prompt-overlay")
+                        .absolute()
+                        .size_full()
+                        .top_0()
+                        .left_0()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .pt(px(120.0))
+                        .bg(scrim())
+                        .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.close_prompt(window, cx)))
+                        .child(
+                            div()
+                                .id("text-prompt")
+                                .debug_selector(|| "text-prompt".to_owned())
+                                .w(px(420.0))
+                                .flex()
+                                .flex_col()
+                                .gap_2()
+                                .p_4()
+                                .rounded(px(8.0))
+                                .border_1()
+                                .border_color(color(observed::BORDER))
+                                .bg(color(observed::SURFACE_STATUS))
+                                .shadow_lg()
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                                .child(div().text_size(px(12.0)).text_color(color(observed::TEXT_MUTED)).child(description))
+                                .child(
+                                    div()
+                                        .id("text-prompt-input")
+                                        .debug_selector(|| "text-prompt-input".to_owned())
+                                        .flex()
+                                        .items_center()
+                                        .px_2()
+                                        .py_1()
+                                        .rounded(px(declared::RADIUS_CONTROL))
+                                        .border_1()
+                                        .border_color(color(if error.is_some() { observed::FILES_ERROR } else { observed::BORDER }))
+                                        .bg(color(observed::SURFACE_TERMINAL))
+                                        .child(Input::new(&input)),
+                                )
+                                .children(error.map(|error| div().text_color(color(declared::STATUS_ERROR)).child(error)))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_end()
+                                        .gap_2()
+                                        .child(button("text-prompt-cancel", "Cancel", true, cx.listener(|this, _, window, cx| this.close_prompt(window, cx))))
+                                        .child(button(
+                                            "text-prompt-confirm",
+                                            "Save",
+                                            true,
+                                            cx.listener(|this, _, window, cx| this.submit_text_prompt(window, cx)),
+                                        )),
+                                ),
+                        )
+                        .into_any_element(),
+                )
+            }
             Prompt::FilesName(files_prompt) => {
                 let input = files_prompt.input.clone();
                 let error = files_prompt.error.clone();
@@ -8131,6 +9770,1012 @@ impl Shell {
         }
     }
 
+    fn tool_frame(&self, id: &'static str, title: &'static str, width: f32, body: AnyElement, cx: &mut Context<Self>) -> AnyElement {
+        let selector = format!("tool-{id}");
+        div()
+            .id("tool-overlay")
+            .debug_selector(|| "tool-overlay".to_owned())
+            .absolute()
+            .size_full()
+            .top_0()
+            .left_0()
+            .flex()
+            .flex_col()
+            .items_center()
+            .pt(px(72.0))
+            .bg(scrim())
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.close_tool(window, cx)))
+            .child(
+                div()
+                    .id(SharedString::from(format!("tool-panel-{id}")))
+                    .debug_selector(move || selector.clone())
+                    .w(px(width))
+                    .max_h(px(620.0))
+                    .flex()
+                    .flex_col()
+                    .rounded(px(8.0))
+                    .border_1()
+                    .border_color(color(observed::BORDER))
+                    .bg(color(observed::SURFACE_STATUS))
+                    .shadow_lg()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .justify_between()
+                            .h(px(36.0))
+                            .px(px(14.0))
+                            .border_b_1()
+                            .border_color(color(observed::BORDER))
+                            .child(div().font_weight(FontWeight::SEMIBOLD).text_color(color(observed::TITLEBAR_TEXT)).child(title))
+                            .child(button("tool-close", "Close", true, cx.listener(|this, _, window, cx| this.close_tool(window, cx)))),
+                    )
+                    .child(
+                        div()
+                            .id("tool-body")
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .p(px(14.0))
+                            .child(body),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn tool_overlay(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let tool = self.tool.clone()?;
+        match tool {
+            ToolOverlay::Worktree(dialog) => {
+                let input = dialog.input.clone();
+                let error = dialog.error.clone();
+                let busy = dialog.busy;
+                let source = dialog.source;
+                let mut sources = div().flex().items_center().gap(px(6.0));
+                for candidate in WorktreeSource::ALL.iter().copied() {
+                    let active = candidate == source;
+                    sources = sources.child(
+                        div()
+                            .id(SharedString::from(format!("worktree-source-{}", candidate.label())))
+                            .debug_selector(move || format!("worktree-source-{}", candidate.label()))
+                            .flex_none()
+                            .px(px(9.0))
+                            .py(px(4.0))
+                            .rounded(px(5.0))
+                            .border_1()
+                            .border_color(color(if active { observed::TAB_ACTIVE_INDICATOR } else { observed::BORDER }))
+                            .when(active, |item| item.bg(color(observed::SURFACE_SELECTED)))
+                            .when(!active, |item| item.hover(|style| style.bg(color(observed::SURFACE_HOVER))))
+                            .cursor_pointer()
+                            .text_size(px(12.0))
+                            .text_color(color(if active { observed::TAB_ACTIVE_TEXT } else { observed::TAB_TEXT }))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if let Some(ToolOverlay::Worktree(dialog)) = this.tool.as_mut() {
+                                    dialog.source = candidate;
+                                    dialog.error = None;
+                                    dialog.input.update(cx, |state, cx| state.set_placeholder(candidate.placeholder(), window, cx));
+                                }
+                                cx.notify();
+                            }))
+                            .child(candidate.label()),
+                    );
+                }
+                let body = div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(color(observed::TEXT_MUTED))
+                            .child("Create a linked git worktree next to the project checkout. The branch, issue, PR or name decides the new folder and branch."),
+                    )
+                    .child(sources)
+                    .child(
+                        div()
+                            .id("worktree-input")
+                            .debug_selector(|| "worktree-input".to_owned())
+                            .flex()
+                            .items_center()
+                            .h(px(32.0))
+                            .px(px(8.0))
+                            .rounded(px(5.0))
+                            .border_1()
+                            .border_color(color(if error.is_some() { observed::FILES_ERROR } else { observed::BORDER }))
+                            .bg(color(observed::SURFACE_TERMINAL))
+                            .child(Input::new(&input)),
+                    )
+                    .children(error.map(|error| div().text_size(px(11.5)).text_color(color(declared::STATUS_ERROR)).child(error)))
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap(px(8.0))
+                            .child(button("worktree-cancel", "Cancel", true, cx.listener(|this, _, window, cx| this.close_tool(window, cx))))
+                            .child(button(
+                                "worktree-create",
+                                if busy { "Creating\u{2026}" } else { "Create worktree" },
+                                !busy,
+                                cx.listener(|this, _, window, cx| this.submit_worktree(window, cx)),
+                            )),
+                    )
+                    .into_any_element();
+                Some(self.tool_frame("worktree", "New worktree", 520.0, body, cx))
+            }
+            ToolOverlay::Notes(dialog) => {
+                let notes = self.active_notes();
+                let selected = dialog.selected.clone();
+                let title_input = dialog.title_input.clone();
+                let body_input = dialog.body_input.clone();
+                let error = dialog.error.clone();
+                let busy = dialog.busy;
+                let scope = self
+                    .active_project_id()
+                    .and_then(|id| self.workspace.project(&id).map(|project| project.name.clone()))
+                    .unwrap_or_else(|| "No project".to_owned());
+                let mut list = div()
+                    .id("notes-list")
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .gap(px(3.0))
+                    .w(px(210.0))
+                    .max_h(px(340.0))
+                    .overflow_y_scroll()
+                    .child(button("notes-new", "New note", true, cx.listener(|this, _, window, cx| this.new_note(window, cx))));
+                if notes.is_empty() {
+                    list = list.child(div().px(px(4.0)).py(px(8.0)).text_size(px(11.5)).text_color(color(observed::FILES_TREE_MUTED)).child("No notes yet."));
+                }
+                for note in notes {
+                    let id = note.id.clone();
+                    let is_selected = selected.as_deref() == Some(note.id.as_str());
+                    list = list.child(
+                        div()
+                            .id(SharedString::from(format!("note-row-{}", note.id)))
+                            .debug_selector({
+                                let selector = format!("note-row-{}", note.id);
+                                move || selector.clone()
+                            })
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .px(px(8.0))
+                            .py(px(5.0))
+                            .rounded(px(5.0))
+                            .cursor_pointer()
+                            .when(is_selected, |row| row.bg(color(observed::SURFACE_SELECTED)))
+                            .when(!is_selected, |row| row.hover(|style| style.bg(color(observed::SURFACE_HOVER))))
+                            .on_click(cx.listener(move |this, _, window, cx| this.select_note(&id, window, cx)))
+                            .child(
+                                div()
+                                    .w_full()
+                                    .truncate()
+                                    .font_weight(if is_selected { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
+                                    .text_color(color(observed::TAB_ACTIVE_TEXT))
+                                    .child(note.display_title()),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .truncate()
+                                    .text_size(px(10.5))
+                                    .text_color(color(observed::FILES_TREE_MUTED))
+                                    .child(if note.body.is_empty() { "Empty note".to_owned() } else { note.body.lines().next().unwrap_or("").to_owned() }),
+                            ),
+                    );
+                }
+                let body = div()
+                    .flex()
+                    .items_start()
+                    .gap(px(12.0))
+                    .child(list)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .text_color(color(observed::FILES_TREE_MUTED))
+                                    .child(format!("PROJECT: {scope}")),
+                            )
+                            .child(
+                                div()
+                                    .id("notes-title")
+                                    .debug_selector(|| "notes-title".to_owned())
+                                    .flex()
+                                    .items_center()
+                                    .h(px(30.0))
+                                    .px(px(8.0))
+                                    .rounded(px(5.0))
+                                    .border_1()
+                                    .border_color(color(observed::BORDER))
+                                    .bg(color(observed::SURFACE_TERMINAL))
+                                    .child(Input::new(&title_input)),
+                            )
+                            .child(
+                                div()
+                                    .id("notes-body")
+                                    .debug_selector(|| "notes-body".to_owned())
+                                    .h(px(240.0))
+                                    .overflow_y_scroll()
+                                    .p(px(8.0))
+                                    .rounded(px(5.0))
+                                    .border_1()
+                                    .border_color(color(observed::BORDER))
+                                    .bg(color(observed::SURFACE_TERMINAL))
+                                    .child(div().w_full().child(Textarea::new(&body_input))),
+                            )
+                            .children(error.map(|error| div().text_size(px(11.5)).text_color(color(declared::STATUS_ERROR)).child(error)))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_end()
+                                    .gap(px(8.0))
+                                    .child(button("notes-delete", "Delete", !busy, cx.listener(|this, _, window, cx| this.delete_note(window, cx))))
+                                    .child(button(
+                                        "notes-save",
+                                        if busy { "Saving\u{2026}" } else { "Save note" },
+                                        !busy,
+                                        cx.listener(|this, _, window, cx| this.save_note(window, cx)),
+                                    )),
+                            ),
+                    )
+                    .into_any_element();
+                Some(self.tool_frame("notes", "Notes", 760.0, body, cx))
+            }
+            ToolOverlay::Github(dialog) => {
+                let filter_input = dialog.filter_input.clone();
+                let query = dialog.query.trim().to_lowercase();
+                let loading = dialog.loading;
+                let error = dialog.error.clone();
+                let items: Vec<GithubItem> = dialog
+                    .items
+                    .iter()
+                    .filter(|item| {
+                        query.is_empty()
+                            || item.title.to_lowercase().contains(&query)
+                            || item.number.to_string().contains(&query)
+                            || item.author.to_lowercase().contains(&query)
+                            || (if item.is_pr { "pr pull request" } else { "issue" }).contains(&query)
+                    })
+                    .cloned()
+                    .collect();
+                let mut rows = div().id("github-list").flex().flex_col().gap(px(3.0)).max_h(px(400.0)).overflow_y_scroll();
+                if loading {
+                    rows = rows.child(div().py(px(8.0)).text_color(color(observed::STATUS_WORKING)).child("Loading issues and pull requests\u{2026}"));
+                } else if let Some(error) = error {
+                    rows = rows.child(div().py(px(8.0)).text_size(px(11.5)).text_color(color(declared::STATUS_ERROR)).child(error));
+                } else if items.is_empty() {
+                    rows = rows.child(div().py(px(8.0)).text_color(color(observed::FILES_TREE_MUTED)).child("No issues or pull requests."));
+                }
+                for item in items {
+                    let item_for_open = item.clone();
+                    let item_for_worktree = item.clone();
+                    let selector = format!("github-item-{}", item.number);
+                    rows = rows.child(
+                        div()
+                            .id(SharedString::from(format!("github-row-{}", item.number)))
+                            .debug_selector(move || selector.clone())
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap(px(8.0))
+                            .px(px(8.0))
+                            .py(px(5.0))
+                            .rounded(px(5.0))
+                            .hover(|style| style.bg(color(observed::SURFACE_HOVER)))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .px(px(5.0))
+                                    .py(px(1.0))
+                                    .rounded(px(3.0))
+                                    .bg(color(if item.is_pr { 0x2B3A4A } else { 0x2B3A2D }))
+                                    .text_size(px(9.5))
+                                    .text_color(color(observed::TAB_TEXT))
+                                    .child(if item.is_pr { "PR" } else { "ISSUE" }),
+                            )
+                            .child(div().flex_none().text_color(color(observed::FILES_TREE_MUTED)).child(format!("#{}", item.number)))
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("github-title-{}", item.number)))
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .cursor_pointer()
+                                    .text_color(color(observed::FILES_TREE_TEXT))
+                                    .on_click(cx.listener(move |_, _, _, _| {
+                                        if !item_for_open.url.is_empty() {
+                                            crate::links::open(&crate::links::Target::Url(item_for_open.url.clone()));
+                                        }
+                                    }))
+                                    .child(item.title.clone()),
+                            )
+                            .child(div().flex_none().text_size(px(10.5)).text_color(color(observed::FILES_TREE_MUTED)).child(item.state.clone()))
+                            .when(!item.author.is_empty(), |row| {
+                                row.child(div().flex_none().text_size(px(10.5)).text_color(color(observed::FILES_TREE_MUTED)).child(item.author.clone()))
+                            })
+                            .child(
+                                button("github-worktree", "Worktree", true, cx.listener(move |this, _, window, cx| {
+                                    let source = if item_for_worktree.is_pr { WorktreeSource::Pr } else { WorktreeSource::Issue };
+                                    let value = format!("#{}", item_for_worktree.number);
+                                    this.open_worktree_prefilled(source, &value, window, cx);
+                                })),
+                            ),
+                    );
+                }
+                let body = div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .id("github-filter")
+                                    .debug_selector(|| "github-filter".to_owned())
+                                    .flex()
+                                    .flex_1()
+                                    .items_center()
+                                    .h(px(30.0))
+                                    .px(px(8.0))
+                                    .rounded(px(5.0))
+                                    .border_1()
+                                    .border_color(color(observed::BORDER))
+                                    .bg(color(observed::SURFACE_TERMINAL))
+                                    .child(Input::new(&filter_input)),
+                            )
+                            .child(button("github-refresh", "Refresh", !loading, cx.listener(|this, _, window, cx| this.refresh_github(window, cx)))),
+                    )
+                    .child(rows)
+                    .into_any_element();
+                Some(self.tool_frame("github", "Issues & pull requests", 640.0, body, cx))
+            }
+            ToolOverlay::Machines(dialog) => {
+                let name_input = dialog.name_input.clone();
+                let target_input = dialog.target_input.clone();
+                let error = dialog.error.clone();
+                let busy = dialog.busy;
+                let machines = self.machines.clone();
+                let mut list = div().id("machines-list").flex().flex_col().gap(px(4.0)).max_h(px(300.0)).overflow_y_scroll();
+                if machines.is_empty() {
+                    list = list.child(
+                        div()
+                            .py(px(6.0))
+                            .text_size(px(11.5))
+                            .text_color(color(observed::FILES_TREE_MUTED))
+                            .child("No remote machines yet. Add one with its SSH target."),
+                    );
+                }
+                for machine in machines {
+                    let name_for_rename = machine.name.clone();
+                    let name_for_connect = machine.name.clone();
+                    let name_for_remove = machine.name.clone();
+                    let state = machine.state.clone();
+                    let selector = format!("machine-row-{}", machine.name);
+                    list = list.child(
+                        div()
+                            .id(SharedString::from(format!("machine-row-{}", machine.name)))
+                            .debug_selector(move || selector.clone())
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap(px(8.0))
+                            .px(px(8.0))
+                            .py(px(6.0))
+                            .rounded(px(5.0))
+                            .border_1()
+                            .border_color(color(observed::BORDER))
+                            .bg(color(observed::SURFACE_TERMINAL))
+                            .child(div().flex_none().size(px(7.0)).rounded_full().bg(color(machine.state_tone())))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(div().truncate().font_weight(FontWeight::SEMIBOLD).text_color(color(observed::TITLEBAR_TEXT)).child(machine.name.clone()))
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_size(px(10.5))
+                                            .text_color(color(observed::FILES_TREE_MUTED))
+                                            .child(format!("{} \u{b7} {}", machine.target, if machine.version.is_empty() { &machine.state } else { &machine.version })),
+                                    ),
+                            )
+                            .child(div().flex_none().text_size(px(10.5)).text_color(color(machine.state_tone())).child(state.clone()))
+                            .when(state != "connected", |row| {
+                                row.child(button("machine-connect", "Connect", !busy, cx.listener(move |this, _, window, cx| {
+                                    this.machine_action(&name_for_connect, MachineAction::Connect, window, cx);
+                                })))
+                            })
+                            .child(button("machine-rename", "Rename", !busy, cx.listener(move |this, _, window, cx| {
+                                this.open_text_prompt(
+                                    TextPromptAction::RenameMachine(name_for_rename.clone()),
+                                    "Rename machine",
+                                    "Enter the new local name for this remote machine.".to_owned(),
+                                    &name_for_rename,
+                                    window,
+                                    cx,
+                                );
+                            })))
+                            .child(button("machine-remove", "Remove", !busy, cx.listener(move |this, _, window, cx| {
+                                this.machine_action(&name_for_remove, MachineAction::Remove, window, cx);
+                            }))),
+                    );
+                }
+                let body = div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(color(observed::TEXT_MUTED))
+                            .child("Remote machines are managed by herdr-core. Add an SSH target; terminals on removed machines keep running there."),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .id("machine-name")
+                                    .flex()
+                                    .flex_1()
+                                    .items_center()
+                                    .h(px(30.0))
+                                    .px(px(8.0))
+                                    .rounded(px(5.0))
+                                    .border_1()
+                                    .border_color(color(observed::BORDER))
+                                    .bg(color(observed::SURFACE_TERMINAL))
+                                    .child(Input::new(&name_input)),
+                            )
+                            .child(
+                                div()
+                                    .id("machine-target")
+                                    .debug_selector(|| "machine-target".to_owned())
+                                    .flex()
+                                    .flex_1()
+                                    .items_center()
+                                    .h(px(30.0))
+                                    .px(px(8.0))
+                                    .rounded(px(5.0))
+                                    .border_1()
+                                    .border_color(color(observed::BORDER))
+                                    .bg(color(observed::SURFACE_TERMINAL))
+                                    .child(Input::new(&target_input)),
+                            )
+                            .child(button(
+                                "machines-add",
+                                if busy { "Adding\u{2026}" } else { "Add machine" },
+                                !busy,
+                                cx.listener(|this, _, window, cx| this.submit_add_machine(window, cx)),
+                            )),
+                    )
+                    .children(error.map(|error| div().text_size(px(11.5)).text_color(color(declared::STATUS_ERROR)).child(error)))
+                    .child(div().text_size(px(10.5)).font_weight(FontWeight::SEMIBOLD).text_color(color(observed::TEXT_MUTED)).child("REMOTE MACHINES"))
+                    .child(list)
+                    .into_any_element();
+                Some(self.tool_frame("machines", "Machines", 720.0, body, cx))
+            }
+            ToolOverlay::Organize => {
+                let folders = self.workspace.folders.clone();
+                let projects = self.workspace.projects.clone();
+                let total_folders = folders.len();
+                let folder_count = total_folders;
+                let mut folder_rows = div().flex().flex_col().gap(px(3.0));
+                if folders.is_empty() {
+                    folder_rows = folder_rows.child(div().py(px(4.0)).text_size(px(11.5)).text_color(color(observed::FILES_TREE_MUTED)).child("No folders yet."));
+                }
+                for (index, folder) in folders.iter().enumerate() {
+                    let id_up = folder.id.clone();
+                    let id_down = folder.id.clone();
+                    let id_rename = folder.id.clone();
+                    let id_rename_initial = folder.name.clone();
+                    let id_delete = folder.id.clone();
+                    folder_rows = folder_rows.child(
+                        div()
+                            .id(SharedString::from(format!("organize-folder-{}", folder.id)))
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap(px(6.0))
+                            .px(px(8.0))
+                            .py(px(5.0))
+                            .rounded(px(5.0))
+                            .bg(color(observed::SURFACE_TERMINAL))
+                            .child(icons::icon(icons::FOLDER, 13.0, 13.0, color(observed::SIDEBAR_ICON)))
+                            .child(div().flex_1().min_w_0().truncate().text_color(color(observed::TITLEBAR_TEXT)).child(folder.name.clone()))
+                            .child(button("folder-up", "Up", index > 0, cx.listener(move |this, _, window, cx| {
+                                if this.workspace.move_folder(&id_up, true) {
+                                    this.rebuild_sidebar();
+                                    this.persist_workspace(window, cx);
+                                }
+                                cx.notify();
+                            })))
+                            .child(button("folder-down", "Down", index + 1 < total_folders, cx.listener(move |this, _, window, cx| {
+                                if this.workspace.move_folder(&id_down, false) {
+                                    this.rebuild_sidebar();
+                                    this.persist_workspace(window, cx);
+                                }
+                                cx.notify();
+                            })))
+                            .child(button("folder-rename", "Rename", true, cx.listener(move |this, _, window, cx| {
+                                this.open_text_prompt(
+                                    TextPromptAction::RenameFolder(id_rename.clone()),
+                                    "Rename folder",
+                                    "Enter the new folder name.".to_owned(),
+                                    &id_rename_initial,
+                                    window,
+                                    cx,
+                                );
+                            })))
+                            .child(button("folder-delete", "Delete", true, cx.listener(move |this, _, window, cx| {
+                                if this.workspace.delete_folder(&id_delete) {
+                                    this.rebuild_sidebar();
+                                    this.persist_workspace(window, cx);
+                                }
+                                cx.notify();
+                            }))),
+                    );
+                }
+                let total_projects = projects.len();
+                let mut project_rows = div().flex().flex_col().gap(px(3.0));
+                for (index, project) in projects.iter().enumerate() {
+                    let project_id = project.id.clone();
+                    let project_id_up = project.id.clone();
+                    let project_id_down = project.id.clone();
+                    let project_id_folder = project.id.clone();
+                    let project_id_sleep = project.id.clone();
+                    let sleeping = project.sleeping;
+                    let folder_label = project
+                        .folder_id
+                        .as_deref()
+                        .and_then(|id| self.workspace.folders.iter().find(|folder| folder.id == id))
+                        .map(|folder| format!("Folder: {}", folder.name))
+                        .unwrap_or_else(|| "Folder: none".to_owned());
+                    let mut folder_options: Vec<Option<String>> = vec![None];
+                    folder_options.extend(self.workspace.folders.iter().map(|folder| Some(folder.id.clone())));
+                    let current_folder = project.folder_id.clone();
+                    let next_folder = {
+                        let pos = folder_options.iter().position(|option| *option == current_folder).unwrap_or(0);
+                        folder_options[(pos + 1) % folder_options.len()].clone()
+                    };
+                    let is_active_project = self.active_project_id().as_deref() == Some(project_id.as_str());
+                    project_rows = project_rows.child(
+                        div()
+                            .id(SharedString::from(format!("organize-project-{}", project.id)))
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap(px(6.0))
+                            .px(px(8.0))
+                            .py(px(5.0))
+                            .rounded(px(5.0))
+                            .bg(color(observed::SURFACE_TERMINAL))
+                            .child(self.project_badge(Some(&project.id), &project.name, 16.0))
+                            .child(div().flex_1().min_w_0().truncate().text_color(color(if sleeping { observed::TEXT_MUTED } else { observed::TITLEBAR_TEXT })).child(project.name.clone()))
+                            .when(sleeping, |row| row.child(div().flex_none().text_size(px(10.5)).text_color(color(observed::SIDEBAR_MUTED)).child("sleeping")))
+                            .child(button("project-folder", folder_label, folder_count > 0, cx.listener(move |this, _, window, cx| {
+                                if this.workspace.set_project_folder(&project_id_folder, next_folder.as_deref()) {
+                                    this.rebuild_sidebar();
+                                    this.persist_workspace(window, cx);
+                                }
+                                cx.notify();
+                            })))
+                            .child(button("project-up", "Up", index > 0, cx.listener(move |this, _, window, cx| {
+                                if this.workspace.move_project(&project_id_up, true) {
+                                    this.rebuild_sidebar();
+                                    this.persist_workspace(window, cx);
+                                }
+                                cx.notify();
+                            })))
+                            .child(button("project-down", "Down", index + 1 < total_projects, cx.listener(move |this, _, window, cx| {
+                                if this.workspace.move_project(&project_id_down, false) {
+                                    this.rebuild_sidebar();
+                                    this.persist_workspace(window, cx);
+                                }
+                                cx.notify();
+                            })))
+                            .child(button(
+                                "project-sleep",
+                                if sleeping { "Wake" } else { "Sleep" },
+                                true,
+                                cx.listener(move |this, _, window, cx| {
+                                    this.workspace.set_project_sleeping(&project_id_sleep, !sleeping);
+                                    this.last_focused_terminal = None;
+                                    this.rebuild_sidebar();
+                                    this.persist_workspace(window, cx);
+                                    this.sync_views(window, cx);
+                                    if is_active_project && !sleeping {
+                                        this.restore_root_focus(window, cx);
+                                    }
+                                    cx.notify();
+                                }),
+                            )),
+                    );
+                }
+                let spaces: Vec<(String, String, String, String)> = self
+                    .workspace
+                    .spaces
+                    .iter()
+                    .filter(|space| {
+                        !space.folder.trim().is_empty()
+                            && space
+                                .project_id
+                                .as_deref()
+                                .and_then(|id| self.workspace.project(id))
+                                .is_some_and(|project| {
+                                    !project.path.trim().is_empty()
+                                        && space.folder.replace('\\', "/").to_lowercase() != project.path.replace('\\', "/").trim_end_matches('/').to_lowercase()
+                                })
+                    })
+                    .map(|space| {
+                        let project_path = space
+                            .project_id
+                            .as_deref()
+                            .and_then(|id| self.workspace.project(id))
+                            .map(|project| project.path.clone())
+                            .unwrap_or_default();
+                        (space.id.clone(), space.name.clone(), space.folder.clone(), project_path)
+                    })
+                    .collect();
+                let mut worktree_rows = div().flex().flex_col().gap(px(3.0));
+                if spaces.is_empty() {
+                    worktree_rows = worktree_rows.child(
+                        div()
+                            .py(px(4.0))
+                            .text_size(px(11.5))
+                            .text_color(color(observed::FILES_TREE_MUTED))
+                            .child("No linked worktrees or extra spaces yet. Use New worktree or Add space from folder."),
+                    );
+                }
+                for (space_id, name, folder, project_path) in spaces {
+                    let space_id_for_button = space_id.clone();
+                    let has_tabs = self.workspace.space(&space_id).is_some_and(|space| !space.tabs.is_empty());
+                    worktree_rows = worktree_rows.child(
+                        div()
+                            .id(SharedString::from(format!("organize-space-{space_id}")))
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap(px(6.0))
+                            .px(px(8.0))
+                            .py(px(5.0))
+                            .rounded(px(5.0))
+                            .bg(color(observed::SURFACE_TERMINAL))
+                            .child(icons::icon(icons::BRANCH, 12.0, 12.0, color(observed::BRANCH_ICON)))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(div().truncate().text_color(color(observed::TITLEBAR_TEXT)).child(name))
+                                    .child(div().truncate().text_size(px(10.5)).text_color(color(observed::FILES_TREE_MUTED)).child(folder.clone())),
+                            )
+                            .child(button("worktree-remove", "Remove worktree", !has_tabs, cx.listener(move |_this, _, window, cx| {
+                                if !project_path.trim().is_empty() {
+                                    let space_id = space_id_for_button.clone();
+                                    let root = project_path.clone();
+                                    let folder = folder.clone();
+                                    let task = cx.background_executor().spawn(async move { crate::worktrees::remove_worktree(&root, &folder) });
+                                    cx.spawn_in(window, async move |this, cx| {
+                                        let result = task.await;
+                                        let _ = this.update_in(cx, |this, window, cx| {
+                                            match result {
+                                                Ok(()) => {
+                                                    this.workspace.remove_space(&space_id);
+                                                    this.last_focused_terminal = None;
+                                                    this.rebuild_sidebar();
+                                                    this.refresh_project_info(window, cx);
+                                                    this.persist_workspace(window, cx);
+                                                    this.sync_views(window, cx);
+                                                    this.notice = Some("Removed worktree.".into());
+                                                }
+                                                Err(error) => this.notice = Some(format!("Couldn't remove worktree: {error}").into()),
+                                            }
+                                            cx.notify();
+                                        });
+                                    })
+                                    .detach();
+                                }
+                                cx.notify();
+                            }))),
+                    );
+                }
+                let body = div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(11.0)).text_color(color(observed::TEXT_MUTED)).child("FOLDERS"))
+                            .child(button("organize-new-folder", "New folder", true, cx.listener(|this, _, window, cx| {
+                                this.open_text_prompt(
+                                    TextPromptAction::NewFolder,
+                                    "New folder",
+                                    "Group projects in the sidebar under a folder.".to_owned(),
+                                    "",
+                                    window,
+                                    cx,
+                                );
+                            }))),
+                    )
+                    .child(folder_rows)
+                    .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(11.0)).text_color(color(observed::TEXT_MUTED)).child("PROJECTS"))
+                    .child(project_rows)
+                    .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(11.0)).text_color(color(observed::TEXT_MUTED)).child("WORKTREES & EXTRA SPACES"))
+                    .child(worktree_rows)
+                    .into_any_element();
+                Some(self.tool_frame("organize", "Organize sidebar", 680.0, body, cx))
+            }
+            ToolOverlay::Settings(dialog) => {
+                let font_input = dialog.font_size_input.clone();
+                let scroll_input = dialog.scroll_input.clone();
+                let opacity_input = dialog.opacity_input.clone();
+                let error = dialog.error.clone();
+                let setting_row = |id: &'static str, label: &'static str, input: Entity<InputState>| {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(div().w(px(250.0)).flex_none().text_color(color(observed::FILES_TREE_TEXT)).child(label))
+                        .child(
+                            div()
+                                .id(id)
+                                .debug_selector(move || id.to_owned())
+                                .flex()
+                                .items_center()
+                                .w(px(120.0))
+                                .h(px(30.0))
+                                .px(px(8.0))
+                                .rounded(px(5.0))
+                                .border_1()
+                                .border_color(color(observed::BORDER))
+                                .bg(color(observed::SURFACE_TERMINAL))
+                                .child(Input::new(&input)),
+                        )
+                };
+                let body = div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
+                    .child(div().text_size(px(12.0)).text_color(color(observed::TEXT_MUTED)).child("Terminal preferences are saved in the Sasori home and apply to open terminals."))
+                    .child(setting_row("settings-font-size", "Terminal font size (8-32)", font_input))
+                    .child(setting_row("settings-scroll-speed", "Scroll speed (0.1-5.0)", scroll_input))
+                    .child(setting_row("settings-opacity", "Opacity (0.3-1.0)", opacity_input))
+                    .child(setting_toggle("settings-copy-select", "Copy on select", dialog.copy_on_select, cx.listener(|this, _, _, cx| {
+                        if let Some(ToolOverlay::Settings(dialog)) = this.tool.as_mut() {
+                            dialog.copy_on_select = !dialog.copy_on_select;
+                        }
+                        cx.notify();
+                    })))
+                    .child(setting_toggle("settings-clipboard-write", "Allow clipboard writes", dialog.clipboard_write, cx.listener(|this, _, _, cx| {
+                        if let Some(ToolOverlay::Settings(dialog)) = this.tool.as_mut() {
+                            dialog.clipboard_write = !dialog.clipboard_write;
+                        }
+                        cx.notify();
+                    })))
+                    .child(setting_toggle("settings-scrollbars", "Pane scrollbars", dialog.pane_scrollbars, cx.listener(|this, _, _, cx| {
+                        if let Some(ToolOverlay::Settings(dialog)) = this.tool.as_mut() {
+                            dialog.pane_scrollbars = !dialog.pane_scrollbars;
+                        }
+                        cx.notify();
+                    })))
+                    .children(error.map(|error| div().text_size(px(11.5)).text_color(color(declared::STATUS_ERROR)).child(error)))
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap(px(8.0))
+                            .child(button("settings-cancel", "Cancel", true, cx.listener(|this, _, window, cx| this.close_tool(window, cx))))
+                            .child(button("settings-save", "Save settings", true, cx.listener(|this, _, window, cx| this.save_settings(window, cx)))),
+                    )
+                    .into_any_element();
+                Some(self.tool_frame("settings", "Settings", 520.0, body, cx))
+            }
+            ToolOverlay::Insights(dialog) => {
+                let live = self.store.len();
+                let working = (0..self.store.len())
+                    .filter_map(|row| self.store.get(row))
+                    .filter(|terminal| matches!(terminal.status.as_ref().map(|status| &status.state), Some(AgentState::Working)))
+                    .count();
+                let attention = (0..self.store.len())
+                    .filter_map(|row| self.store.get(row))
+                    .filter(|terminal| matches!(terminal.status.as_ref().map(|status| &status.state), Some(AgentState::Blocked | AgentState::Failed)))
+                    .count();
+                let projects = self.workspace.projects.len();
+                let spaces = self.workspace.spaces.len();
+                let notes = self.notes.len();
+                let resource = |label: &'static str, value: String| {
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .px(px(8.0))
+                        .py(px(4.0))
+                        .rounded(px(4.0))
+                        .bg(color(observed::SURFACE_TERMINAL))
+                        .child(div().text_color(color(observed::FILES_TREE_MUTED)).child(label))
+                        .child(div().text_color(color(observed::FILES_TITLE)).child(value))
+                };
+                let mut ports = div().id("ports-list").flex().flex_col().gap(px(2.0)).max_h(px(200.0)).overflow_y_scroll();
+                if dialog.loading {
+                    ports = ports.child(div().py(px(6.0)).text_color(color(observed::STATUS_WORKING)).child("Scanning local listening ports\u{2026}"));
+                } else if dialog.ports.is_empty() {
+                    ports = ports.child(div().py(px(6.0)).text_color(color(observed::FILES_TREE_MUTED)).child("No local listening TCP ports found."));
+                } else {
+                    for port in &dialog.ports {
+                        ports = ports.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .px(px(8.0))
+                                .py(px(3.0))
+                                .rounded(px(4.0))
+                                .bg(color(observed::SURFACE_TERMINAL))
+                                .child(div().text_color(color(observed::FILES_TITLE)).child(format!(":{}", port.port)))
+                                .child(div().text_color(color(observed::FILES_TREE_MUTED)).child(port.process.clone())),
+                        );
+                    }
+                }
+                let body = div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(11.0)).text_color(color(observed::TEXT_MUTED)).child("RESOURCES"))
+                    .child(resource("Live terminals", live.to_string()))
+                    .child(resource("Agents working / needing attention", format!("{working} / {attention}")))
+                    .child(resource("Projects / spaces", format!("{projects} / {spaces}")))
+                    .child(resource("Saved notes", notes.to_string()))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(11.0)).text_color(color(observed::TEXT_MUTED)).child("USAGE LIMITS"))
+                    .child(
+                        div()
+                            .px(px(8.0))
+                            .py(px(5.0))
+                            .rounded(px(4.0))
+                            .bg(color(observed::SURFACE_TERMINAL))
+                            .text_color(color(observed::FILES_TREE_MUTED))
+                            .child("No usage limits are reported by herdr-core."),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(11.0)).text_color(color(observed::TEXT_MUTED)).child("LOCAL LISTENING PORTS"))
+                            .child(button("insights-refresh", "Refresh", !dialog.loading, cx.listener(|this, _, window, cx| this.refresh_insights(window, cx)))),
+                    )
+                    .child(ports)
+                    .into_any_element();
+                Some(self.tool_frame("insights", "Resources, ports & limits", 560.0, body, cx))
+            }
+            ToolOverlay::Notifications => {
+                let notifications = self.notifications.clone();
+                let mut list = div().id("notifications-list").flex().flex_col().gap(px(4.0)).max_h(px(420.0)).overflow_y_scroll();
+                if notifications.is_empty() {
+                    list = list.child(div().py(px(8.0)).text_color(color(observed::FILES_TREE_MUTED)).child("No notifications yet."));
+                }
+                for item in notifications {
+                    let terminal = item.terminal.clone();
+                    let selector = format!("notification-{}", item.id);
+                    list = list.child(
+                        div()
+                            .id(SharedString::from(format!("notification-row-{}", item.id)))
+                            .debug_selector(move || selector.clone())
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .px(px(8.0))
+                            .py(px(6.0))
+                            .rounded(px(5.0))
+                            .border_1()
+                            .border_color(color(observed::BORDER))
+                            .bg(color(observed::SURFACE_TERMINAL))
+                            .when(item.terminal.is_some(), |row| {
+                                row.cursor_pointer().hover(|style| style.bg(color(observed::SURFACE_HOVER)))
+                            })
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if let Some(address) = terminal.as_deref() {
+                                    let id = TerminalId::new(address.to_owned());
+                                    if this.store.contains(&id) {
+                                        this.open_terminal(id, window, cx);
+                                    }
+                                }
+                                this.close_tool(window, cx);
+                            }))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(div().font_weight(FontWeight::SEMIBOLD).text_color(color(observed::TITLEBAR_TEXT)).child(item.title.clone()))
+                                    .child(div().text_size(px(10.5)).text_color(color(observed::FILES_TREE_MUTED)).child(relative_activity(Some(item.time_ms), now_ms()).unwrap_or_default())),
+                            )
+                            .child(div().text_size(px(11.5)).text_color(color(observed::TEXT_SECONDARY)).child(item.body.clone())),
+                    );
+                }
+                let body = div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(div().text_size(px(12.0)).text_color(color(observed::TEXT_MUTED)).child("Agent attention changes and recent app notices."))
+                            .child(button("notifications-clear", "Clear all", !self.notifications.is_empty(), cx.listener(|this, _, _, cx| {
+                                this.notifications.clear();
+                                cx.notify();
+                            }))),
+                    )
+                    .child(list)
+                    .into_any_element();
+                Some(self.tool_frame("notifications", "Notifications", 600.0, body, cx))
+            }
+            ToolOverlay::Help => {
+                let shortcuts = [
+                    ("Ctrl+Shift+T", "New terminal tab"),
+                    ("Ctrl+Shift+E / D", "Split right / down"),
+                    ("Ctrl+Shift+Z", "Zoom focused pane"),
+                    ("Ctrl+P / Ctrl+Shift+P", "Command palette"),
+                    ("Ctrl+Shift+B", "Toggle Files panel"),
+                    ("Ctrl+Alt+F", "Search in files"),
+                    ("Ctrl+S / Ctrl+F / Ctrl+G", "Save / find / go to line in editor"),
+                    ("Ctrl+Tab", "Next tab"),
+                ];
+                let body = div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .child(div().text_color(color(observed::FILES_TREE_TEXT)).child("Sasori is a native desktop front-end for herdr-core."))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(11.0)).text_color(color(observed::TEXT_MUTED)).child("SHORTCUTS"))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(3.0))
+                            .children(shortcuts.into_iter().map(|(keys, action)| {
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .px(px(8.0))
+                                    .py(px(3.0))
+                                    .rounded(px(4.0))
+                                    .bg(color(observed::SURFACE_TERMINAL))
+                                    .child(div().w(px(190.0)).flex_none().text_color(color(observed::TITLEBAR_TEXT)).child(keys))
+                                    .child(div().text_color(color(observed::TEXT_SECONDARY)).child(action))
+                            })),
+                    )
+                    .child(div().text_size(px(11.0)).text_color(color(observed::FILES_TREE_MUTED)).child(format!("Version {} \u{b7} prefix with SASORI_HOME or HC_SESSION to use an isolated core.", env!("CARGO_PKG_VERSION"))))
+                    .into_any_element();
+                Some(self.tool_frame("help", "Help", 560.0, body, cx))
+            }
+        }
+    }
+
     fn status_bar(&self, cx: &mut Context<Self>) -> Div {
         let terminals = match self.store.len() {
             1 => "1 terminal".to_owned(),
@@ -8142,12 +10787,7 @@ impl Shell {
             .and_then(|space| space.project_id.as_deref())
             .and_then(|id| self.workspace.project(id))
             .map(|project| project.name.clone());
-        let branch = self
-            .workspace
-            .active_space_ref()
-            .and_then(|space| space.project_id.as_deref())
-            .and_then(|id| self.project_info.get(id))
-            .and_then(|info| info.branch.clone());
+        let branch = self.active_branch();
         let changes = self
             .changes
             .status
@@ -8189,11 +10829,27 @@ impl Shell {
             .children((!save_state.is_empty()).then(|| div().text_color(color(observed::TEXT_MUTED)).child(save_state)))
             .children((changes > 0).then(|| {
                 div()
-                    .min_w_0()
+                    .min_w(px(0.0))
                     .truncate()
                     .text_color(color(observed::TEXT_MUTED))
                     .child(format!("· {changes} {}", if changes == 1 { "change" } else { "changes" }))
             }))
+            .child({
+                let unread = self.notifications.iter().filter(|item| item.unread).count();
+                let label = if unread > 0 { format!("Notifications ({unread})") } else { "Notifications".to_owned() };
+                div()
+                    .id("notifications-button")
+                    .debug_selector(|| "notifications-button".to_owned())
+                    .flex_none()
+                    .px(px(6.0))
+                    .py(px(1.0))
+                    .rounded(px(4.0))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(color(observed::SURFACE_HOVER)))
+                    .text_color(color(if unread > 0 { observed::STATUS_WORKING } else { observed::TEXT_MUTED }))
+                    .on_click(cx.listener(|this, _, _, cx| this.open_notifications(cx)))
+                    .child(label)
+            })
             .child(div().flex_1().min_w_0().children(self.notice.clone().map(|notice| {
                 div()
                     .id("notice")
@@ -8433,6 +11089,37 @@ fn collect_tree_rows(
     }
 }
 
+fn setting_toggle(
+    id: &'static str,
+    label: &'static str,
+    on: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .debug_selector(move || id.to_owned())
+        .flex()
+        .items_center()
+        .gap(px(10.0))
+        .child(div().w(px(250.0)).flex_none().text_color(color(observed::FILES_TREE_TEXT)).child(label))
+        .child(
+            div()
+                .id(SharedString::from(format!("{id}-value")))
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .rounded(px(5.0))
+                .border_1()
+                .border_color(color(if on { observed::TAB_ACTIVE_INDICATOR } else { observed::BORDER }))
+                .px(px(10.0))
+                .py(px(3.0))
+                .cursor_pointer()
+                .text_color(color(if on { observed::STATUS_DONE } else { observed::TEXT_MUTED }))
+                .on_click(on_click)
+                .child(if on { "On" } else { "Off" }),
+        )
+}
+
 fn inspector_message(title: impl Into<SharedString>, hint: Option<&str>, tone: u32) -> Div {
     let title = title.into();
     let mut content = div()
@@ -8482,6 +11169,7 @@ impl Render for Shell {
         let main = self.main_area(window, cx);
         let status = self.status_bar(cx);
         let files_menu = self.files_menu_overlay(window, cx);
+        let tool = self.tool_overlay(cx);
         let palette = self.palette_overlay(cx);
         let prompt = self.prompt_overlay(cx);
         div()
@@ -8519,6 +11207,7 @@ impl Render for Shell {
             )
             .child(status)
             .children(files_menu)
+            .children(tool)
             .children(palette)
             .children(prompt)
             .child(crate::bench::frame_end())
@@ -8568,7 +11257,10 @@ fn parse_machines(value: &Value) -> Vec<MachineInfo> {
             }
             let target = machine["target"].as_str().unwrap_or_default().to_owned();
             let version = machine["version"].as_str().unwrap_or_default().to_owned();
-            Some(MachineInfo { name, target, version })
+            let state = machine["state"].as_str().unwrap_or("connected").to_owned();
+            let host = machine["host"].as_str().unwrap_or_default().to_owned();
+            let why = machine["why"].as_str().map(str::to_owned);
+            Some(MachineInfo { name, target, version, state, host, why })
         })
         .collect()
 }
@@ -8577,12 +11269,13 @@ fn parse_machines(value: &Value) -> Vec<MachineInfo> {
 mod tests {
     use super::{
         AgentIconKind, AiState, Command, DiffState, EditorBarMode, FilesClipMode, HistoryState, InspectorMode, OpenFileView,
-        ProjectInfo, Prompt, Shell, SidebarRow, SearchStatus, WORKSPACE_DOC, agent_icon_kind, clamp_inspector_width,
-        clamp_sidebar_width, relative_activity, space_title, tab_overflow_window,
+        ProjectInfo, Prompt, Shell, SidebarRow, SearchStatus, ToolOverlay, WORKSPACE_DOC, agent_icon_kind, clamp_inspector_width,
+        clamp_sidebar_width, parse_machines, relative_activity, space_title, tab_overflow_window,
     };
     use crate::editors::EditorInfo;
     use crate::files::{GitChange, RepoStatus};
     use crate::git::CommitAiProvider;
+    use crate::worktrees::WorktreeSource;
     use gpui::{Entity, Modifiers, MouseButton, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px};
     use sasori_domain::{AgentState, AgentStatus, ConnectionState, SplitAxis, Terminal, TerminalId, Workspace};
     use sasori_protocol::SessionEvent;
@@ -8955,6 +11648,7 @@ mod tests {
             name: "repo".into(),
             folder: r"C:\src\repo".into(),
             machine: None,
+            branch: None,
             tabs: Vec::new(),
             active_tab: None,
         };
@@ -8964,6 +11658,8 @@ mod tests {
             path: r"C:\src\repo".into(),
             machine: None,
             collapsed: false,
+            folder_id: None,
+            sleeping: false,
         };
         assert_eq!(space_title(Some(&space), Some(&project), Some(&project_info("feat/pane-focus", false))), "pane-focus");
         assert_eq!(space_title(Some(&space), Some(&project), Some(&project_info("develop", false))), "develop");
@@ -9855,6 +12551,261 @@ mod tests {
         cx.update(|window, app| shell.update(app, |shell, cx| shell.close_open_file_now(window, cx)));
         shell.read_with(cx, |shell, _| assert!(shell.files.open_file.is_none()));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    fn branch_selector_filters_and_closes_with_escape(cx: &mut TestAppContext) {
+        let (shell, cx) = loaded_shell(cx);
+        let mut workspace = Workspace::default();
+        let (project, space) = workspace.add_project("repo", r"C:\repo", None);
+        workspace.select_space(&space);
+        shell.update(cx, |shell, _| {
+            shell.workspace = workspace;
+            shell.workspace_loaded = true;
+            shell.project_info.insert(
+                project,
+                ProjectInfo {
+                    branch: Some("feat/a".into()),
+                    worktree: false,
+                    branches: vec!["develop".into(), "feat/a".into(), "main".into()],
+                    favicon: None,
+                },
+            );
+        });
+        cx.update(|window, app| shell.update(app, |shell, cx| shell.toggle_selector(window, cx)));
+        draw(cx);
+        assert!(cx.debug_bounds("branch-selector").is_some());
+        let input = shell.read_with(cx, |shell, _| shell.branch_selector.as_ref().expect("selector open").input.clone());
+        assert!(input.read_with(cx, |state, _| state.value().to_string()).is_empty());
+        cx.update(|window, app| {
+            shell.update(app, |shell, _| {
+                if let Some(selector) = shell.branch_selector.as_mut() {
+                    selector.query = "main".into();
+                    selector.selected = 0;
+                }
+            });
+            let _ = window;
+        });
+        cx.run_until_parked();
+        draw(cx);
+        shell.read_with(cx, |shell, _| {
+            assert_eq!(shell.filtered_branches(), vec!["main".to_owned()]);
+            assert_eq!(shell.branch_selector.as_ref().map(|selector| selector.selected), Some(0));
+        });
+        assert!(cx.debug_bounds("selector-branch-other").is_some());
+        cx.simulate_keystrokes("escape");
+        draw(cx);
+        shell.read_with(cx, |shell, _| {
+            assert!(!shell.selector_open);
+            assert!(shell.branch_selector.is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn notes_modal_creates_edits_and_deletes_a_note(cx: &mut TestAppContext) {
+        let dir = crate::test_tmp().join(format!("sasori-notes-modal-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (shell, cx) = loaded_shell(cx);
+        let mut workspace = Workspace::default();
+        let (project, space) = workspace.add_project("repo", dir.to_str().unwrap(), None);
+        workspace.select_space(&space);
+        shell.update(cx, |shell, _| {
+            shell.workspace = workspace;
+            shell.workspace_loaded = true;
+            shell.notes.clear();
+        });
+        cx.update(|window, app| shell.update(app, |shell, cx| shell.open_notes(window, cx)));
+        draw(cx);
+        assert!(cx.debug_bounds("tool-notes").is_some());
+        cx.update(|window, app| {
+            shell.update(app, |shell, cx| {
+                if let Some(ToolOverlay::Notes(dialog)) = shell.tool.as_ref() {
+                    dialog.title_input.update(cx, |state, cx| state.set_value("Plan", window, cx));
+                    dialog.body_input.update(cx, |state, cx| state.set_value("Write the plan", window, cx));
+                }
+                shell.save_note(window, cx);
+            });
+        });
+        cx.run_until_parked();
+        draw(cx);
+        shell.read_with(cx, |shell, _| {
+            assert_eq!(shell.notes.len(), 1);
+            assert_eq!(shell.notes[0].title, "Plan");
+            assert_eq!(shell.notes[0].body, "Write the plan");
+            assert_eq!(shell.notes[0].project_id.as_deref(), Some(project.as_str()));
+            let Some(ToolOverlay::Notes(dialog)) = shell.tool.as_ref() else { panic!("notes modal stays open") };
+            assert_eq!(dialog.selected.as_deref(), Some(shell.notes[0].id.as_str()));
+        });
+        cx.update(|window, app| {
+            shell.update(app, |shell, cx| {
+                if let Some(ToolOverlay::Notes(dialog)) = shell.tool.as_ref() {
+                    dialog.title_input.update(cx, |state, cx| state.set_value("Plan v2", window, cx));
+                }
+                shell.save_note(window, cx);
+            });
+        });
+        cx.run_until_parked();
+        shell.read_with(cx, |shell, _| {
+            assert_eq!(shell.notes.len(), 1, "saving an existing note updates it in place");
+            assert_eq!(shell.notes[0].title, "Plan v2");
+        });
+        cx.update(|window, app| shell.update(app, |shell, cx| shell.delete_note(window, cx)));
+        cx.run_until_parked();
+        shell.read_with(cx, |shell, _| assert!(shell.notes.is_empty()));
+        let _ = std::fs::remove_file(crate::notes::home_path());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    fn organize_modal_creates_folder_assigns_project_and_sleeps(cx: &mut TestAppContext) {
+        let dir = crate::test_tmp().join(format!("sasori-organize-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (shell, cx) = loaded_shell(cx);
+        let mut workspace = Workspace::default();
+        let (project, space) = workspace.add_project("repo", dir.to_str().unwrap(), None);
+        workspace.select_space(&space);
+        shell.update(cx, |shell, _| {
+            shell.workspace = workspace;
+            shell.workspace_loaded = true;
+        });
+        cx.update(|window, app| shell.update(app, |shell, cx| shell.open_organize(window, cx)));
+        draw(cx);
+        assert!(cx.debug_bounds("tool-organize").is_some());
+        click(cx, "organize-new-folder");
+        draw(cx);
+        assert!(cx.debug_bounds("text-prompt").is_some());
+        cx.update(|window, app| {
+            shell.update(app, |shell, cx| {
+                if let Some(Prompt::Text(prompt)) = shell.prompt.as_ref() {
+                    prompt.input.update(cx, |state, cx| state.set_value("Clients", window, cx));
+                }
+                shell.submit_text_prompt(window, cx);
+            });
+        });
+        draw(cx);
+        shell.read_with(cx, |shell, _| {
+            assert_eq!(shell.workspace.folders.len(), 1);
+            assert_eq!(shell.workspace.folders[0].name, "Clients");
+            assert!(shell.sidebar_rows.iter().any(|row| matches!(row, SidebarRow::Folder { name, .. } if name == "Clients")));
+            assert!(matches!(shell.tool, Some(ToolOverlay::Organize)), "folder prompt returns to Organize");
+        });
+        click(cx, "project-folder");
+        shell.read_with(cx, |shell, _| assert!(shell.workspace.project(&project).unwrap().folder_id.is_some()));
+        click(cx, "project-sleep");
+        shell.read_with(cx, |shell, _| assert!(shell.workspace.project(&project).unwrap().sleeping));
+        cx.update(|window, app| shell.update(app, |shell, cx| shell.close_tool(window, cx)));
+        draw(cx);
+        assert!(cx.debug_bounds("wake-project").is_some(), "sleeping project shows the wake view");
+        click(cx, "wake-project");
+        shell.read_with(cx, |shell, _| assert!(!shell.workspace.project(&project).unwrap().sleeping));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    fn settings_modal_validates_and_saves_preferences(cx: &mut TestAppContext) {
+        let original = (*crate::settings::get()).clone();
+        let (shell, cx) = loaded_shell(cx);
+        cx.update(|window, app| shell.update(app, |shell, cx| shell.open_settings(window, cx)));
+        draw(cx);
+        assert!(cx.debug_bounds("tool-settings").is_some());
+        cx.update(|window, app| {
+            shell.update(app, |shell, cx| {
+                if let Some(ToolOverlay::Settings(dialog)) = shell.tool.as_ref() {
+                    dialog.font_size_input.update(cx, |state, cx| state.set_value("20", window, cx));
+                    dialog.scroll_input.update(cx, |state, cx| state.set_value("2.0", window, cx));
+                    dialog.opacity_input.update(cx, |state, cx| state.set_value("0.9", window, cx));
+                }
+                shell.save_settings(window, cx);
+            });
+        });
+        cx.run_until_parked();
+        draw(cx);
+        shell.read_with(cx, |shell, _| assert!(shell.tool.is_none()));
+        assert_eq!(crate::settings::get().font_size, 20.0);
+        assert_eq!(crate::settings::get().terminal_scroll_speed, 2.0);
+        assert_eq!(crate::settings::get().terminal_opacity, 0.9);
+        crate::settings::set(original);
+        let _ = std::fs::remove_file(crate::settings::home_path());
+    }
+
+    #[gpui::test]
+    fn agent_attention_adds_notifications_and_clears_unread_when_opened(cx: &mut TestAppContext) {
+        let (shell, cx) = loaded_shell(cx);
+        apply(&shell, cx, SessionEvent::Reset(vec![terminal("t1", "OpenCode", r"C:\repo", None)]));
+        apply(&shell, cx, SessionEvent::Upsert(statused(terminal("t1", "OpenCode", r"C:\repo", None), AgentState::Blocked)));
+        shell.read_with(cx, |shell, _| {
+            assert_eq!(shell.notifications.len(), 1);
+            assert!(shell.notifications[0].unread);
+            assert!(shell.notifications[0].title.contains("blocked"));
+        });
+        draw(cx);
+        click(cx, "notifications-button");
+        draw(cx);
+        shell.read_with(cx, |shell, _| {
+            assert!(matches!(shell.tool, Some(ToolOverlay::Notifications)));
+            assert!(!shell.notifications[0].unread);
+        });
+        assert!(cx.debug_bounds("tool-notifications").is_some());
+    }
+
+    #[gpui::test]
+    fn worktree_dialog_validates_and_switches_source(cx: &mut TestAppContext) {
+        let (shell, cx) = loaded_shell(cx);
+        let mut workspace = Workspace::default();
+        let (_, space) = workspace.add_project("repo", r"C:\repo", None);
+        workspace.select_space(&space);
+        shell.update(cx, |shell, _| {
+            shell.workspace = workspace;
+            shell.workspace_loaded = true;
+        });
+        cx.update(|window, app| shell.update(app, |shell, cx| shell.open_worktree(window, cx)));
+        draw(cx);
+        assert!(cx.debug_bounds("tool-worktree").is_some());
+        click(cx, "worktree-create");
+        draw(cx);
+        shell.read_with(cx, |shell, _| {
+            let Some(ToolOverlay::Worktree(dialog)) = shell.tool.as_ref() else { panic!() };
+            assert_eq!(dialog.source, WorktreeSource::Name);
+            assert!(dialog.error.is_some());
+        });
+        click(cx, "worktree-source-Branch");
+        shell.read_with(cx, |shell, _| {
+            let Some(ToolOverlay::Worktree(dialog)) = shell.tool.as_ref() else { panic!() };
+            assert_eq!(dialog.source, WorktreeSource::Branch);
+        });
+        cx.simulate_keystrokes("escape");
+        draw(cx);
+        shell.read_with(cx, |shell, _| assert!(shell.tool.is_none()));
+    }
+
+    #[gpui::test]
+    fn corte5_commands_are_discoverable_in_the_palette(cx: &mut TestAppContext) {
+        let (shell, cx) = loaded_shell(cx);
+        cx.update(|window, app| {
+            shell.update(app, |shell, cx| {
+                shell.open_palette(window, cx);
+                shell.palette.as_mut().unwrap().query = "notes".into();
+                assert_eq!(shell.palette_commands(), vec![Command::ShowNotes]);
+                shell.palette.as_mut().unwrap().query = "worktree".into();
+                assert_eq!(shell.palette_commands(), vec![Command::NewWorktree]);
+                shell.palette.as_mut().unwrap().query = "settings".into();
+                assert_eq!(shell.palette_commands(), vec![Command::OpenSettings]);
+                shell.close_palette(window, cx);
+            });
+        });
+    }
+
+    #[test]
+    fn machine_list_parses_connection_state_and_target() {
+        let parsed = parse_machines(&serde_json::json!({
+            "machines": [{"name": "vps", "target": "me@example", "version": "0.1.23", "state": "needs_login", "host": "vps-host", "why": "login"}]
+        }));
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].state, "needs_login");
+        assert_eq!(parsed[0].target, "me@example");
+        assert_eq!(parsed[0].detail(), "me@example \u{b7} 0.1.23");
     }
 
 }

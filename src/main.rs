@@ -9,11 +9,14 @@ mod editors;
 mod files;
 mod folder_picker;
 mod git;
+mod github;
+mod insights;
 mod keys;
 // Inherited from herdr-app. The parts only its mods used stay, so upstream
 // fixes still apply (docs/upstream.md).
 #[allow(dead_code)]
 mod links;
+mod notes;
 mod services;
 mod settings;
 mod spawn;
@@ -29,6 +32,7 @@ mod win32_keys;
 // Inherited WSL support; Corte 1 never turns it on (docs/decisiones.md).
 #[allow(dead_code)]
 mod wsl;
+mod worktrees;
 
 /// The inherited terminal code calls the protocol adapter `hc`.
 mod hc {
@@ -103,6 +107,7 @@ fn main() {
             tracing::warn!("bundled fonts not loaded: {e:#}");
         }
         settings::note_fonts(cx.text_system().all_font_names());
+        settings::load_home();
         gpui_base::init(cx);
         keys::install(cx);
         cx.on_window_closed(|cx, _| {

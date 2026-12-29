@@ -37,6 +37,11 @@ Revisar al sincronizar con upstream:
 | `src/folder_picker.rs` | Selector de carpetas nativo del sistema para agregar proyectos |
 | `src/editors.rs` | Detección de editores instalados (VS Code, Zed, Cursor, Windsurf) y apertura del proyecto en el elegido |
 | `src/git.rs` | Git por CLI en segundo plano: estado staged/unstaged, stage, commit, push, historial, diffs y borrador de mensaje |
+| `src/worktrees.rs` | Creación/eliminación de worktrees desde rama, issue, PR o nombre con git/gh en segundo plano |
+| `src/notes.rs` | Notas de proyecto en `<SASORI_HOME>/notes.json` con guardado atómico |
+| `src/github.rs` | Listado de issues y PRs con `gh` CLI en segundo plano |
+| `src/insights.rs` | Puertos locales en escucha y parsing para el panel de recursos |
+| `src/settings.rs` | Preferencias persistidas en `<SASORI_HOME>/settings.json` y aplicadas al terminal |
 | `src/keys.rs` | Atajos globales del workspace y del editor |
 | `src/services.rs` | Consulta de rama/worktree de git en segundo plano |
 

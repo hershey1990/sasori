@@ -53,6 +53,20 @@ pub struct Project {
     pub machine: Option<String>,
     #[serde(default)]
     pub collapsed: bool,
+    /// Folder/group in the sidebar, or None for top-level projects.
+    #[serde(default)]
+    pub folder_id: Option<String>,
+    /// Sleeping projects hide their agents and keep their terminals running.
+    #[serde(default)]
+    pub sleeping: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Folder {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub collapsed: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -66,6 +80,9 @@ pub struct Space {
     pub folder: String,
     #[serde(default)]
     pub machine: Option<String>,
+    /// Known branch for a worktree or branch space, shown before git reloads it.
+    #[serde(default)]
+    pub branch: Option<String>,
     #[serde(default)]
     pub tabs: Vec<Tab>,
     #[serde(default)]
@@ -366,6 +383,9 @@ pub struct Workspace {
     /// Right inspector width for the Files tree.
     #[serde(default = "files_width")]
     pub files_width: f32,
+    /// Sidebar folders/groups; projects refer to them with `folder_id`.
+    #[serde(default)]
+    pub folders: Vec<Folder>,
     /// Right inspector width for Search in files.
     #[serde(default = "search_width")]
     pub search_width: f32,
@@ -388,6 +408,7 @@ impl Default for Workspace {
             files_visible: true,
             sidebar_width: DEFAULT_SIDEBAR_WIDTH,
             files_width: DEFAULT_FILES_WIDTH,
+            folders: Vec::new(),
             search_width: DEFAULT_SEARCH_WIDTH,
             changes_width: DEFAULT_CHANGES_WIDTH,
             editor_width: DEFAULT_EDITOR_WIDTH,
@@ -493,6 +514,7 @@ impl Workspace {
                 name: name.to_owned(),
                 folder: path.to_owned(),
                 machine: machine.map(str::to_owned),
+                branch: None,
                 tabs: Vec::new(),
                 active_tab: None,
             });
@@ -507,6 +529,8 @@ impl Workspace {
             path: path.to_owned(),
             machine: machine.map(str::to_owned),
             collapsed: false,
+            folder_id: None,
+            sleeping: false,
         });
         self.spaces.push(Space {
             id: space_id.clone(),
@@ -514,6 +538,7 @@ impl Workspace {
             name: label,
             folder: path.to_owned(),
             machine: machine.map(str::to_owned),
+            branch: None,
             tabs: Vec::new(),
             active_tab: None,
         });
@@ -521,6 +546,116 @@ impl Workspace {
             self.active_space = Some(space_id.clone());
         }
         (project_id, space_id)
+    }
+
+    /// Adds another named space under an existing project (folder or linked
+    /// worktree). Reuses an existing space on the same path and machine.
+    pub fn add_space(&mut self, project_id: &str, name: &str, folder: &str, machine: Option<&str>, branch: Option<&str>) -> Option<String> {
+        if !self.projects.iter().any(|project| project.id == project_id) {
+            return None;
+        }
+        let normalized = Self::normalized_path(folder);
+        if let Some(existing) = self.spaces.iter().find(|space| {
+            space.project_id.as_deref() == Some(project_id)
+                && space.machine.as_deref() == machine
+                && Self::normalized_path(&space.folder) == normalized
+        }) {
+            return Some(existing.id.clone());
+        }
+        let space_id = self.fresh_id("sp");
+        let label = if name.trim().is_empty() { folder_name(folder) } else { name.trim().to_owned() };
+        self.spaces.push(Space {
+            id: space_id.clone(),
+            project_id: Some(project_id.to_owned()),
+            name: label,
+            folder: folder.to_owned(),
+            machine: machine.map(str::to_owned),
+            branch: branch.map(str::to_owned),
+            tabs: Vec::new(),
+            active_tab: None,
+        });
+        Some(space_id)
+    }
+
+    pub fn remove_space(&mut self, space_id: &str) -> bool {
+        let Some(index) = self.spaces.iter().position(|space| space.id == space_id) else { return false };
+        let space = self.spaces.remove(index);
+        if self.active_space.as_deref() == Some(space.id.as_str()) {
+            self.active_space = space
+                .project_id
+                .as_deref()
+                .and_then(|project_id| self.spaces.iter().find(|space| space.project_id.as_deref() == Some(project_id)))
+                .or_else(|| self.spaces.first())
+                .map(|space| space.id.clone());
+        }
+        true
+    }
+
+    pub fn add_folder(&mut self, name: &str) -> String {
+        let id = self.fresh_id("f");
+        let label = if name.trim().is_empty() { "Folder".to_owned() } else { name.trim().to_owned() };
+        self.folders.push(Folder { id: id.clone(), name: label, collapsed: false });
+        id
+    }
+
+    pub fn rename_folder(&mut self, folder_id: &str, name: &str) -> bool {
+        let Some(folder) = self.folders.iter_mut().find(|folder| folder.id == folder_id) else { return false };
+        let name = name.trim();
+        if name.is_empty() {
+            return false;
+        }
+        folder.name = name.to_owned();
+        true
+    }
+
+    pub fn delete_folder(&mut self, folder_id: &str) -> bool {
+        let Some(index) = self.folders.iter().position(|folder| folder.id == folder_id) else { return false };
+        self.folders.remove(index);
+        for project in &mut self.projects {
+            if project.folder_id.as_deref() == Some(folder_id) {
+                project.folder_id = None;
+            }
+        }
+        true
+    }
+
+    pub fn toggle_folder_collapsed(&mut self, folder_id: &str) -> bool {
+        let Some(folder) = self.folders.iter_mut().find(|folder| folder.id == folder_id) else { return false };
+        folder.collapsed = !folder.collapsed;
+        true
+    }
+
+    pub fn move_folder(&mut self, folder_id: &str, up: bool) -> bool {
+        let Some(index) = self.folders.iter().position(|folder| folder.id == folder_id) else { return false };
+        let next = if up { index.checked_sub(1) } else { (index + 1 < self.folders.len()).then_some(index + 1) };
+        let Some(next) = next else { return false };
+        self.folders.swap(index, next);
+        true
+    }
+
+    pub fn set_project_folder(&mut self, project_id: &str, folder_id: Option<&str>) -> bool {
+        if let Some(folder_id) = folder_id
+            && !self.folders.iter().any(|folder| folder.id == folder_id)
+        {
+            return false;
+        }
+        let Some(project) = self.projects.iter_mut().find(|project| project.id == project_id) else { return false };
+        project.folder_id = folder_id.map(str::to_owned);
+        true
+    }
+
+    pub fn move_project(&mut self, project_id: &str, up: bool) -> bool {
+        let Some(index) = self.projects.iter().position(|project| project.id == project_id) else { return false };
+        let next = if up { index.checked_sub(1) } else { (index + 1 < self.projects.len()).then_some(index + 1) };
+        let Some(next) = next else { return false };
+        self.projects.swap(index, next);
+        true
+    }
+
+    pub fn set_project_sleeping(&mut self, project_id: &str, sleeping: bool) -> bool {
+        let Some(project) = self.projects.iter_mut().find(|project| project.id == project_id) else { return false };
+        project.sleeping = sleeping;
+        true
     }
 
     pub fn add_tab(&mut self, space_id: &str, name: &str, terminal: &str) -> Option<(String, String)> {
@@ -1144,6 +1279,37 @@ mod tests {
         assert!(ws.tab_for_terminal("t2").is_none());
         assert!(ws.tab_for_terminal("t1").is_some());
         assert!(!ws.forget_terminal("t2"));
+    }
+
+    #[test]
+    fn spaces_folders_order_and_sleep_persist_in_the_workspace() {
+        let mut ws = Workspace::default();
+        let (project, main_space) = ws.add_project("repo", r"C:\src\repo", None);
+        let worktree = ws.add_space(&project, "feat-a", r"C:\src\repo-a", None, Some("feat/a")).unwrap();
+        assert_eq!(ws.space(&worktree).unwrap().project_id.as_deref(), Some(project.as_str()));
+        assert_eq!(ws.space(&worktree).unwrap().branch.as_deref(), Some("feat/a"));
+        assert_eq!(ws.add_space(&project, "dup", r"C:\src\repo-a", None, None).as_deref(), Some(worktree.as_str()));
+        let folder = ws.add_folder("Clients");
+        assert!(ws.set_project_folder(&project, Some(&folder)));
+        assert!(ws.toggle_folder_collapsed(&folder));
+        ws.add_project("other", r"C:\src\other", None);
+        assert!(ws.move_project(&project, false));
+        assert!(ws.move_folder(&folder, false) == false);
+        assert!(ws.set_project_sleeping(&project, true));
+        let other_folder = ws.add_folder("Other");
+        assert!(ws.move_folder(&other_folder, true));
+        assert_eq!(ws.folders.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["Other", "Clients"]);
+        let json = serde_json::to_value(&ws).unwrap();
+        let mut restored: Workspace = serde_json::from_value(json).unwrap();
+        assert_eq!(restored, ws);
+        assert_eq!(restored.space(&main_space).unwrap().folder, r"C:\src\repo");
+        assert!(restored.project(&project).unwrap().sleeping);
+        assert_eq!(restored.project(&project).unwrap().folder_id.as_deref(), Some(folder.as_str()));
+        assert!(restored.remove_space(&worktree));
+        assert!(restored.space(&worktree).is_none());
+        assert!(restored.delete_folder(&folder));
+        assert!(restored.project(&project).unwrap().folder_id.is_none());
+        assert!(!restored.delete_folder(&folder));
     }
 
     #[test]

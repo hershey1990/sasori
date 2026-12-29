@@ -107,6 +107,21 @@ pub fn git_branches(path: &str) -> Vec<String> {
         .collect()
 }
 
+/// Whether `path` has uncommitted changes (including untracked files).
+pub fn git_is_dirty(path: &str) -> Result<bool, String> {
+    let output = crate::spawn::command("git")
+        .args(["--no-optional-locks", "-C", path, "status", "--porcelain"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|error| error.to_string())?;
+    if output.status.success() {
+        Ok(!output.stdout.is_empty())
+    } else {
+        Err("Couldn't read the working tree status.".to_owned())
+    }
+}
+
 /// Switches a local project checkout to another branch off the UI thread.
 /// Only fast-forward-capable/normal `git switch`; conflicts and dirty-tree
 /// refusals surface as errors instead of forcing or resetting anything.

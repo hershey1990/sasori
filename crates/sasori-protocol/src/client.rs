@@ -582,6 +582,22 @@ impl Core {
         self.call("machine.list", json!({}))
     }
 
+    pub fn machine_add(&self, name: Option<&str>, target: &str, temporary: bool) -> Result<Value> {
+        self.call("machine.add", json!({"name": name, "target": target, "temporary": temporary}))
+    }
+
+    pub fn machine_connect(&self, machine: &str) -> Result<Value> {
+        self.call("machine.connect", json!({"machine": machine}))
+    }
+
+    pub fn machine_rename(&self, machine: &str, new_name: &str) -> Result<Value> {
+        self.call("machine.rename", json!({"machine": machine, "new_name": new_name}))
+    }
+
+    pub fn machine_rm(&self, machine: &str) -> Result<Value> {
+        self.call("machine.rm", json!({"machine": machine}))
+    }
+
     /// One subscription includes local and forwarded remote events.
     /// The event stream, and its snapshot (`seq`, `terminals`) to apply it to.
     pub fn subscribe(&self) -> Result<(u32, async_channel::Receiver<Stream>, Value)> {
