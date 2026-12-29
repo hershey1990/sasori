@@ -1,6 +1,6 @@
 # Builds this checkout and installs Sasori for the current Windows user:
 # %LOCALAPPDATA%\Programs\Sasori and a Start menu shortcut.
-function Install-SasoriFiles($Binary, $Destination) {
+function Install-SasoriFiles($Binary, $Helper, $Destination, $Core = "") {
     $ErrorActionPreference = "Stop"
     $Destination = [IO.Path]::GetFullPath($Destination)
     $stage = "$Destination.install-$([guid]::NewGuid().ToString('N'))"
@@ -9,6 +9,10 @@ function Install-SasoriFiles($Binary, $Destination) {
     try {
         New-Item -ItemType Directory -Path $stage -Force | Out-Null
         Copy-Item -LiteralPath $Binary -Destination "$stage\Sasori.exe"
+        Copy-Item -LiteralPath $Helper -Destination "$stage\sasori-agent-hook.exe"
+        if (-not [string]::IsNullOrWhiteSpace($Core) -and (Test-Path -LiteralPath $Core)) {
+            Copy-Item -LiteralPath $Core -Destination "$stage\herdr-core.exe"
+        }
         foreach ($name in @("LICENSE", "THIRD-PARTY-NOTICES")) {
             $file = Join-Path "$PSScriptRoot\.." $name
             if (Test-Path -LiteralPath $file) { Copy-Item -LiteralPath $file -Destination $stage }
@@ -66,7 +70,11 @@ try {
     cargo build --release --locked --target-dir target
     if ($LASTEXITCODE) { throw "Sasori build failed (exit $LASTEXITCODE)." }
     $dir = Join-Path $env:LOCALAPPDATA "Programs\Sasori"
-    Install-SasoriFiles "target\release\sasori.exe" $dir
+    $helper = "target\release\sasori-agent-hook.exe"
+    if (-not (Test-Path -LiteralPath $helper)) { throw "Missing agent hook helper at $helper." }
+    $core = ".dev\herdr-core\target\release\herdr-core.exe"
+    if (-not (Test-Path -LiteralPath $core)) { $core = "" }
+    Install-SasoriFiles "target\release\sasori.exe" $helper $dir $core
     Update-ShellIcon (Join-Path $dir "Sasori.exe")
 } finally {
     Pop-Location

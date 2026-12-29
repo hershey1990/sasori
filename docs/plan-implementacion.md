@@ -50,6 +50,10 @@ Estado de git por CLI en segundo plano, stage/unstage, diffs bajo demanda y canc
 
 Selector de rama, worktrees desde rama/issue/PR/nombre, espacios desde carpeta, notas, issues y PRs, hover cards, folders y orden, máquinas remotas, settings, dormir/despertar, puertos y recursos, límites de uso, notificaciones.
 
+### Corte 5.5: notificaciones nativas, integraciones de agentes e instalador
+
+Toasts nativos del OS (GPUI `SystemNotification`) para `blocked`/`error`/`done` con reglas de foco, dedupe por terminal, clic que abre el terminal, ajustes persistentes y notificación de prueba. Integraciones instalables desde Settings para Claude Code, OpenCode y GitHub Copilot que reportan estado por OSC 7501 mediante `sasori-agent-hook.exe`; detección de Copilot. Instalador Windows autocontenido que incluye Sasori, el helper y `herdr-core` (ARM64, y x64 si el toolchain lo permite), con desinstalador y release portable.
+
 ## Definición de terminado
 
 - Tests unitarios, de integración contra `hc` y de UI del corte en verde.

@@ -23,12 +23,14 @@ Revisar al sincronizar con upstream:
 | `src/terminal.rs` | Acción propia, avisos como evento, lista de terminales vivos para enlaces |
 | `src/terminal/drag_paths.rs` | `DraggedPaths` propio |
 | `src/links.rs` | Sin dependencia de los layouts |
-| `src/core_bin.rs` | Solo descubrimiento y estado del core |
+| `src/core_bin.rs` | Descubrimiento y estado del core; prioriza `SASORI_CORE`, luego el `herdr-core.exe` empaquetado junto a `Sasori.exe` |
 | `src/bench.rs` | Sin métricas de mods |
 | `build.rs`, `Cargo.toml` | Identidad `sasori` |
-| `scripts/install-windows.ps1` | Instalador propio en `%LOCALAPPDATA%\Programs\Sasori`, accesos directos en Inicio y Escritorio, icono del ejecutable y refresco de caché de Explorer |
+| `scripts/install-windows.ps1` | Instalador local en `%LOCALAPPDATA%\Programs\Sasori`, accesos directos, icono, refresco de caché de Explorer; copia `sasori-agent-hook.exe` y `herdr-core.exe` si está compilado |
+| `scripts/package-windows.ps1`, `scripts/installer/*` | Empaquetado de releases Windows ARM64/x64: ZIP portable e instalador C# autocontenido con payload, accesos directos, registro de desinstalación y desinstalador |
+| `licenses/herdr-core/*` | Licencia Apache-2.0 y avisos de terceros del `herdr-core` empaquetado por el instalador |
 | `scripts/notices.ts`, `scripts/notices.hbs`, `tests/notices.rs`, `licenses/inventory.json` | Generación adaptada a Sasori, salida de cargo-about por archivo en Windows e inventario sin mods ni QuickJS |
-| `justfile` | Recetas aisladas, `install`, `notices` y captura de esquema sin corromper UTF-8 |
+| `justfile` | Recetas aisladas, `install`, `package`, `notices` y captura de esquema sin corromper UTF-8 |
 | `crates/sasori-domain/src/workspace.rs` | Modelo propio de proyectos, spaces, tabs, splits, foco y reconciliación con el documento `sasori` |
 | `crates/sasori-protocol/src/client.rs`, `session.rs`, `mapping.rs` | `doc.get`/`doc.set`, `terminal.kill`, eventos de documento y `parent` para subagentes |
 | `src/views/shell.rs` | Shell del workspace: sidebar, tabs, panes, Files/Search, Changes y diff, dock de editor, paleta, diálogos y persistencia |
@@ -41,8 +43,9 @@ Revisar al sincronizar con upstream:
 | `src/notes.rs` | Notas de proyecto en `<SASORI_HOME>/notes.json` con guardado atómico |
 | `src/github.rs` | Listado de issues y PRs con `gh` CLI en segundo plano |
 | `src/insights.rs` | Puertos locales en escucha y parsing para el panel de recursos |
-| `src/agents.rs` | Detección de CLIs de agentes instalados (Claude, Codex, OpenCode, Pi) y argv para iniciar sesiones |
-| `src/settings.rs` | Preferencias persistidas en `<SASORI_HOME>/settings.json` y aplicadas al terminal |
+| `src/agents.rs` | Detección de CLIs de agentes instalados (Claude, Codex, OpenCode, Copilot, Pi) y argv para iniciar sesiones |
+| `src/notifications.rs`, `src/agent_integrations.rs`, `src/bin/sasori-agent-hook.rs` | Reglas de alertas nativas OS, tags de toast, instalación de hooks/plugin para Claude/OpenCode/Copilot y emisor OSC 7501 |
+| `src/settings.rs` | Preferencias persistidas en `<SASORI_HOME>/settings.json` y aplicadas al terminal; toggles de notificaciones |
 | `src/keys.rs` | Atajos globales del workspace y del editor |
 | `src/services.rs` | Consulta de rama/worktree de git en segundo plano |
 

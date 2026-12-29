@@ -9,7 +9,7 @@ Base: `herdr-app` `v0.1.21` sin modificar (commit `4e6c8b3`), Ghostty `291fd05`.
 - **Tests de `herdr-app`:** 652 pasan, 2 ignorados (requieren un core real aislado). `api_lock`, `commands`, `notices` y `skill` pasan.
 - **Fallos, todos en el runtime de mods que Sasori elimina:** `kitchen_sink` termina con `STATUS_ACCESS_VIOLATION` (JIT de QuickJS) y varios tests de `herdr-shell` (dependencias git de mods, JIT) fallan.
 
-herdr-core no publica binarios ARM64 para Windows: `hc` es x64 y corre emulado.
+herdr-core no publica binarios ARM64 para Windows: `hc` es x64 y corre emulado. El instalador de Sasori (Corte 5.5) empaqueta un `herdr-core.exe` ARM64 nativo compilado desde `.dev/herdr-core` y lo coloca junto a `Sasori.exe`; también puede empaquetarse el `hc.exe` x64 para el instalador x64.
 
 ## Toolchain
 
