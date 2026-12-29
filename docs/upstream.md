@@ -35,6 +35,7 @@ Revisar al sincronizar con upstream:
 | `src/syntax.rs` | Adaptador de syntect y paleta para el resaltado del editor nativo |
 | `src/files.rs` | Árbol, búsqueda, guardado atómico y watcher de archivos |
 | `src/folder_picker.rs` | Selector de carpetas nativo del sistema para agregar proyectos |
+| `src/editors.rs` | Detección de editores instalados (VS Code, Zed, Cursor, Windsurf) y apertura del proyecto en el elegido |
 | `src/keys.rs` | Atajos globales del workspace y del editor |
 | `src/services.rs` | Consulta de rama/worktree de git en segundo plano |
 

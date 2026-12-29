@@ -5,6 +5,7 @@ mod action;
 mod app_home;
 mod bench;
 mod core_bin;
+mod editors;
 mod files;
 mod folder_picker;
 mod keys;

@@ -6,6 +6,7 @@
 use super::icons;
 use super::widgets::{attention, button, color, scrim, status_dot, status_dot_sized};
 use crate::action::ShellAction;
+use crate::editors::EditorInfo;
 use crate::files::{self, FsWatcher, LoadedFile, RepoStatus, SaveError, SearchOptions, SearchOutcome, TreeEntry};
 use crate::syntax;
 use crate::terminal::{TerminalEvent, TerminalView};
@@ -710,6 +711,8 @@ pub struct Shell {
     notice: Option<SharedString>,
     creating: bool,
     picking_folder: bool,
+    editors: Vec<EditorInfo>,
+    editor_menu_open: bool,
     palette: Option<PaletteState>,
     prompt: Option<Prompt>,
     tab_menu_open: bool,
@@ -769,6 +772,8 @@ impl Shell {
             notice: None,
             creating: false,
             picking_folder: false,
+            editors: Vec::new(),
+            editor_menu_open: false,
             palette: None,
             prompt: None,
             tab_menu_open: false,
@@ -788,6 +793,15 @@ impl Shell {
                 this.refresh_after_activation(window, cx);
             }
         }));
+        let detect = cx.background_executor().spawn(async { crate::editors::detect() });
+        cx.spawn_in(window, async move |this, cx| {
+            let editors = detect.await;
+            let _ = this.update_in(cx, |this, _, cx| {
+                this.editors = editors;
+                cx.notify();
+            });
+        })
+        .detach();
         shell
     }
 
@@ -1660,6 +1674,123 @@ impl Shell {
         cx.notify();
     }
 
+    fn open_project_in_editor(&mut self, editor: EditorInfo, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor_menu_open = false;
+        let Some(folder) = self.files_root_for_active() else {
+            self.notice = Some("No project folder in this space.".into());
+            cx.notify();
+            return;
+        };
+        let label = editor.label.clone();
+        let task = cx.background_executor().spawn(async move { crate::editors::open(&editor, &PathBuf::from(folder)) });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |this, _, cx| {
+                if let Err(error) = result {
+                    this.notice = Some(format!("Couldn't open {label}: {error}").into());
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn open_with_selector(&mut self, cx: &mut Context<Self>) -> Div {
+        let open = self.editor_menu_open;
+        let editors = self.editors.clone();
+        let has_folder = self.files_root_for_active().is_some();
+        let button = div()
+            .id("open-with")
+            .debug_selector(|| "open-with".to_owned())
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(4.0))
+            .h(px(24.0))
+            .px(px(7.0))
+            .rounded(px(4.0))
+            .text_size(px(11.0))
+            .line_height(relative(1.0))
+            .text_color(color(if has_folder { observed::TAB_TEXT } else { observed::TEXT_MUTED }))
+            .when(open, |button| button.bg(color(observed::SURFACE_HOVER)))
+            .when(has_folder, |button| {
+                button
+                    .cursor_pointer()
+                    .hover(|style| style.bg(color(observed::SURFACE_HOVER)))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.editor_menu_open = !this.editor_menu_open;
+                        this.tab_menu_open = false;
+                        this.selector_open = false;
+                        cx.notify();
+                    }))
+            })
+            .child("Open with")
+            .child(div().flex_none().text_size(px(9.0)).child("▾"));
+        let mut wrapper = div().relative().flex_none().h_full().flex().items_center().child(button);
+        if open && has_folder {
+            let mut menu = div()
+                .id("open-with-menu")
+                .debug_selector(|| "open-with-menu".to_owned())
+                .absolute()
+                .top(px(TAB_BAR_HEIGHT + 2.0))
+                .right(px(0.0))
+                .w(px(210.0))
+                .occlude()
+                .flex()
+                .flex_col()
+                .gap(px(1.0))
+                .p(px(4.0))
+                .rounded(px(declared::RADIUS_CONTROL))
+                .border_1()
+                .border_color(color(observed::BORDER))
+                .bg(color(observed::SURFACE_STATUS))
+                .shadow_md();
+            if editors.is_empty() {
+                menu = menu
+                    .child(div().px(px(8.0)).py(px(6.0)).text_size(px(11.0)).text_color(color(observed::FILES_TREE_TEXT)).child("No supported editors found"))
+                    .child(
+                        div()
+                            .px(px(8.0))
+                            .pb(px(6.0))
+                            .text_size(px(10.0))
+                            .text_color(color(observed::TEXT_MUTED))
+                            .child("Install VS Code, Zed, Cursor or Windsurf."),
+                    );
+            } else {
+                for editor in editors {
+                    let editor_for_click = editor.clone();
+                    let id = SharedString::from(format!("open-with-{}", editor.id));
+                    let selector = format!("open-with-{}", editor.id);
+                    let label = editor.label.clone();
+                    menu = menu.child(
+                        div()
+                            .id(id)
+                            .debug_selector(move || selector.clone())
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.0))
+                            .h(px(26.0))
+                            .px(px(8.0))
+                            .rounded(px(4.0))
+                            .cursor_pointer()
+                            .hover(|style| style.bg(color(observed::SURFACE_SELECTED)))
+                            .text_size(px(11.0))
+                            .text_color(color(observed::FILES_TITLE))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.open_project_in_editor(editor_for_click.clone(), window, cx);
+                            }))
+                            .child(label)
+                            .child(div().flex_none().text_size(px(9.0)).text_color(color(observed::FILES_TREE_MUTED)).child("↗")),
+                    );
+                }
+            }
+            wrapper = wrapper.child(menu);
+        }
+        wrapper
+    }
+
     fn add_project_path(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
         let path = path.trim().to_owned();
         if path.is_empty() {
@@ -1842,7 +1973,11 @@ impl Shell {
 
     fn root_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if event.keystroke.key == "escape" {
-            if self.palette.is_some() {
+            if self.editor_menu_open {
+                self.editor_menu_open = false;
+                cx.notify();
+                cx.stop_propagation();
+            } else if self.palette.is_some() {
                 self.close_palette(window, cx);
                 cx.stop_propagation();
             } else if self.prompt.is_some() {
@@ -5600,6 +5735,7 @@ impl Shell {
                         .text_color(color(observed::TAB_TEXT))
                         .child("No tabs in this space"),
                 )
+                .child(self.open_with_selector(cx))
                 .child(add_tab(cx))
                 .child(Self::window_controls());
         }
@@ -5701,6 +5837,7 @@ impl Shell {
                     ),
             );
         }
+        bar = bar.child(self.open_with_selector(cx));
         bar = bar.child(add_tab(cx));
         if overflow {
             let hidden = tabs.len().saturating_sub(visible_count);
@@ -6769,6 +6906,7 @@ mod tests {
         SearchStatus, WORKSPACE_DOC, agent_icon_kind, clamp_inspector_width, clamp_sidebar_width, relative_activity, space_title,
         tab_overflow_window,
     };
+    use crate::editors::EditorInfo;
     use crate::files::{GitChange, RepoStatus};
     use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px};
     use sasori_domain::{AgentState, AgentStatus, ConnectionState, SplitAxis, Terminal, TerminalId, Workspace};
@@ -7017,6 +7155,37 @@ mod tests {
             });
         });
         shell.read_with(cx, |shell, _| assert!(shell.palette.is_none()));
+    }
+
+    #[gpui::test]
+    fn open_with_selector_lists_editors_and_closes_with_escape(cx: &mut TestAppContext) {
+        let dir = crate::test_tmp().join(format!("corte2-open-with-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (shell, cx) = loaded_shell(cx);
+        let mut workspace = Workspace::default();
+        let (_, space_id) = workspace.add_project("repo", dir.to_str().unwrap(), None);
+        workspace.select_space(&space_id);
+        shell.update(cx, |shell, _| {
+            shell.workspace = workspace;
+            shell.workspace_loaded = true;
+            shell.editors = vec![
+                EditorInfo { id: "vscode".into(), label: "VS Code".into(), command: "C:/fake/Code.exe".into() },
+                EditorInfo { id: "zed".into(), label: "Zed".into(), command: "C:/fake/Zed.exe".into() },
+            ];
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("open-with").is_some(), "Open with sits beside the + and window controls");
+        click(cx, "open-with");
+        draw(cx);
+        shell.read_with(cx, |shell, _| assert!(shell.editor_menu_open));
+        assert!(cx.debug_bounds("open-with-menu").is_some());
+        assert!(cx.debug_bounds("open-with-vscode").is_some());
+        assert!(cx.debug_bounds("open-with-zed").is_some());
+        cx.simulate_keystrokes("escape");
+        draw(cx);
+        shell.read_with(cx, |shell, _| assert!(!shell.editor_menu_open));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[gpui::test]
