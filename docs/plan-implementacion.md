@@ -12,7 +12,7 @@ Cuatro capas con dependencias hacia adentro:
 |---|---|---|
 | Protocolo | `crates/sasori-protocol` | Handshake, transporte `hc connect`, tipos generados desde `hc schema`, compatibilidad y mapeo a dominio. Único lugar que conoce el protocolo. |
 | Dominio | `crates/sasori-domain` | Stores con IDs estables y cambios incrementales. Sin UI ni protocolo. |
-| Servicios | `src/services` | Descubrimiento del core, conexión y reconexión, persistencia; luego git, filesystem, GitHub e IA. Fuera del hilo de UI, cancelables y por generación. |
+| Servicios | `src/services`, `src/git.rs`, `src/files.rs` | Descubrimiento del core, conexión y reconexión, persistencia; git por CLI, filesystem, watcher; luego GitHub e IA. Fuera del hilo de UI, cancelables y por generación. |
 | Vistas | `src/views`, `src/terminal`, `src/theme` | Input, estado de presentación y dibujo. Sin procesos, red ni disco. |
 
 El host de terminal heredado queda detrás de un adaptador para poder sincronizar con upstream (ver [upstream.md](upstream.md)).
