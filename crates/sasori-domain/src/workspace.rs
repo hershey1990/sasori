@@ -591,6 +591,31 @@ impl Workspace {
         true
     }
 
+    /// Removes a project and all its spaces, returning the terminal addresses
+    /// that belonged to it so the caller can end them in the core.
+    pub fn remove_project(&mut self, project_id: &str) -> Option<Vec<String>> {
+        let index = self.projects.iter().position(|project| project.id == project_id)?;
+        self.projects.remove(index);
+        let mut terminals = Vec::new();
+        self.spaces.retain(|space| {
+            if space.project_id.as_deref() != Some(project_id) {
+                return true;
+            }
+            for tab in &space.tabs {
+                for terminal in tab.terminals() {
+                    if !terminals.contains(&terminal) {
+                        terminals.push(terminal);
+                    }
+                }
+            }
+            false
+        });
+        if self.active_space.as_deref().is_some_and(|id| self.space(id).is_none()) {
+            self.active_space = self.spaces.first().map(|space| space.id.clone());
+        }
+        Some(terminals)
+    }
+
     pub fn add_folder(&mut self, name: &str) -> String {
         let id = self.fresh_id("f");
         let label = if name.trim().is_empty() { "Folder".to_owned() } else { name.trim().to_owned() };
@@ -1310,6 +1335,13 @@ mod tests {
         assert!(restored.delete_folder(&folder));
         assert!(restored.project(&project).unwrap().folder_id.is_none());
         assert!(!restored.delete_folder(&folder));
+        let other_project = restored.projects.iter().find(|project| project.name == "other").unwrap().id.clone();
+        let other_space = restored.spaces.iter().find(|space| space.project_id.as_deref() == Some(other_project.as_str())).unwrap().id.clone();
+        restored.add_tab(&other_space, "work", "t7").unwrap();
+        assert_eq!(restored.remove_project(&other_project), Some(vec!["t7".to_owned()]));
+        assert!(restored.project(&other_project).is_none());
+        assert!(restored.space(&other_space).is_none());
+        assert_eq!(restored.remove_project(&other_project), None);
     }
 
     #[test]

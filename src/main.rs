@@ -2,6 +2,7 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
 mod action;
+mod agents;
 mod app_home;
 mod bench;
 mod core_bin;
