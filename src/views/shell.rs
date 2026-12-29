@@ -649,6 +649,10 @@ struct SettingsDialog {
     copy_on_select: bool,
     clipboard_write: bool,
     pane_scrollbars: bool,
+    desktop_notifications: bool,
+    notify_on_done: bool,
+    notify_only_when_unfocused: bool,
+    integrations: Vec<crate::agent_integrations::IntegrationInfo>,
     error: Option<String>,
 }
 
@@ -667,6 +671,7 @@ struct NotificationItem {
     terminal: Option<String>,
     time_ms: u64,
     unread: bool,
+    tag: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -775,6 +780,7 @@ fn push_agent_rows(rows: &mut Vec<SidebarRow>, terminals: &[&Terminal], in_card:
 enum AgentIconKind {
     Claude,
     OpenCode,
+    Copilot,
     Pi,
     Codex,
     Doc,
@@ -805,6 +811,8 @@ fn agent_icon_kind(terminal: Option<&Terminal>, status: Option<&AgentStatus>) ->
         AgentIconKind::Claude
     } else if key.contains("opencode") || key.contains("open-code") || key.contains("open code") {
         AgentIconKind::OpenCode
+    } else if key.contains("copilot") {
+        AgentIconKind::Copilot
     } else if has("pi") || has("omp") || key.contains("oh-my-pi") || key.contains("oh my pi") || key.contains("ohmy") {
         AgentIconKind::Pi
     } else if key.contains("codex") {
@@ -823,6 +831,7 @@ fn agent_icon_kind_for_id(id: &str) -> AgentIconKind {
         "claude" => AgentIconKind::Claude,
         "codex" => AgentIconKind::Codex,
         "opencode" => AgentIconKind::OpenCode,
+        "copilot" => AgentIconKind::Copilot,
         "pi" => AgentIconKind::Pi,
         _ => AgentIconKind::Generic,
     }
@@ -832,6 +841,7 @@ fn agent_icon_element(kind: AgentIconKind) -> AnyElement {
     match kind {
         AgentIconKind::Claude => icons::icon(icons::STAR, 14.0, 14.0, color(observed::CLAUDE_ACCENT)).into_any_element(),
         AgentIconKind::OpenCode => img(icons::opencode_image()).w(px(11.0)).h(px(14.0)).into_any_element(),
+        AgentIconKind::Copilot => icons::icon(icons::ROBOT, 16.0, 15.0, color(declared::TEXT_PRIMARY)).into_any_element(),
         AgentIconKind::Pi => icons::icon(icons::PI, 15.0, 15.0, color(declared::TEXT_PRIMARY)).into_any_element(),
         AgentIconKind::Codex => icons::icon(icons::DIAMOND, 14.0, 16.0, color(observed::SIDEBAR_CODEX_ICON)).into_any_element(),
         AgentIconKind::Doc => icons::icon(icons::DOC, 13.0, 15.0, color(declared::TEXT_PRIMARY)).into_any_element(),
@@ -1317,27 +1327,36 @@ impl Shell {
             SessionEvent::Upsert(terminal) => {
                 let id = terminal.id.clone();
                 let old = self.store.position(&id).and_then(|row| self.store.get(row)).cloned();
-                if let Some(previous) = old.as_ref() {
-                    let previous_state = previous.status.as_ref().map(|status| &status.state);
+                if terminal.parent.is_none() {
+                    let previous_state = old.as_ref().and_then(|previous| previous.status.as_ref()).map(|status| &status.state);
                     let next_state = terminal.status.as_ref().map(|status| &status.state);
-                    if previous_state != next_state {
-                        if let Some(state @ (AgentState::Blocked | AgentState::Failed)) = next_state {
-                            let title = format!("{} {}", terminal.label(), state.label().to_lowercase());
-                            let body = terminal
-                                .status
-                                .as_ref()
-                                .and_then(|status| status.message.clone())
-                                .filter(|message| !message.trim().is_empty())
-                                .unwrap_or_else(|| format!("{} needs attention.", terminal.label()));
-                            self.add_notification(title, body, Some(id.as_str().to_owned()));
-                        }
+                    let looking = window.is_window_active()
+                        && self.visible_terminals().iter().any(|address| address == id.as_str());
+                    let settings = crate::settings::get();
+                    if let Some(kind) =
+                        crate::notifications::alert_for(previous_state, next_state, looking, settings.notify_on_done)
+                    {
+                        let label = terminal.label().to_owned();
+                        let message = terminal
+                            .status
+                            .as_ref()
+                            .and_then(|status| status.message.clone())
+                            .filter(|message| !message.trim().is_empty());
+                        let (title, body) = match kind {
+                            crate::notifications::AlertKind::Done => (
+                                format!("{label} finished"),
+                                message.unwrap_or_else(|| "The agent finished its turn.".to_owned()),
+                            ),
+                            crate::notifications::AlertKind::Blocked | crate::notifications::AlertKind::Failed => {
+                                let state = terminal.status.as_ref().map(|status| status.state.label().to_lowercase()).unwrap_or_else(|| "blocked".into());
+                                (format!("{label} {state}"), message.unwrap_or_else(|| format!("{label} needs attention.")))
+                            }
+                        };
+                        let tag = crate::notifications::notification_tag(id.as_str(), kind);
+                        let post_os = settings.desktop_notifications
+                            && (!settings.notify_only_when_unfocused || !looking);
+                        self.add_notification_with_tag(title, body, Some(id.as_str().to_owned()), Some(tag), post_os, cx);
                     }
-                } else if let Some(state @ (AgentState::Blocked | AgentState::Failed)) = terminal.status.as_ref().map(|status| &status.state) {
-                    self.add_notification(
-                        format!("{} {}", terminal.label(), state.label().to_lowercase()),
-                        terminal.status.as_ref().and_then(|status| status.message.clone()).unwrap_or_else(|| "Needs attention.".to_owned()),
-                        Some(id.as_str().to_owned()),
-                    );
                 }
                 let structural = old.as_ref().is_none_or(|previous| {
                     previous.parent != terminal.parent
@@ -1482,7 +1501,7 @@ impl Shell {
         match event {
             TerminalEvent::Notice { title, body } => {
                 self.notice = Some(format!("{title}: {body}").into());
-                self.add_notification(title.clone(), body.clone(), None);
+                self.add_notification(title.clone(), body.clone(), None, cx);
                 cx.notify();
             }
             TerminalEvent::Link(click) => {
@@ -3070,8 +3089,55 @@ impl Shell {
             copy_on_select: settings.copy_on_select,
             clipboard_write: settings.clipboard_write,
             pane_scrollbars: settings.pane_scrollbars,
+            desktop_notifications: settings.desktop_notifications,
+            notify_on_done: settings.notify_on_done,
+            notify_only_when_unfocused: settings.notify_only_when_unfocused,
+            integrations: Vec::new(),
             error: None,
         }));
+        self.refresh_integrations(window, cx);
+        cx.notify();
+    }
+
+    fn refresh_integrations(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let task = cx.background_executor().spawn(async { crate::agent_integrations::statuses() });
+        cx.spawn_in(window, async move |this, cx| {
+            let integrations = task.await;
+            let _ = this.update_in(cx, |this, _, cx| {
+                if let Some(ToolOverlay::Settings(dialog)) = this.tool.as_mut() {
+                    dialog.integrations = integrations;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn integration_action(&mut self, agent_id: &'static str, install_action: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let paths = crate::agent_integrations::IntegrationPaths::current();
+        let task = cx.background_executor().spawn(async move {
+            if install_action {
+                crate::agent_integrations::install(agent_id, &paths)
+            } else {
+                crate::agent_integrations::uninstall(agent_id, &paths)
+            }
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                match result {
+                    Ok(message) => this.notice = Some(message.into()),
+                    Err(error) => {
+                        if let Some(ToolOverlay::Settings(dialog)) = this.tool.as_mut() {
+                            dialog.error = Some(error);
+                        }
+                    }
+                }
+                this.refresh_integrations(window, cx);
+                cx.notify();
+            });
+        })
+        .detach();
         cx.notify();
     }
 
@@ -3114,6 +3180,8 @@ impl Shell {
             return;
         }
         let (copy_on_select, clipboard_write, pane_scrollbars) = (dialog.copy_on_select, dialog.clipboard_write, dialog.pane_scrollbars);
+        let (desktop_notifications, notify_on_done, notify_only_when_unfocused) =
+            (dialog.desktop_notifications, dialog.notify_on_done, dialog.notify_only_when_unfocused);
         let mut next = (*crate::settings::get()).clone();
         next.font_size = font_size;
         next.terminal_scroll_speed = scroll_speed;
@@ -3121,6 +3189,9 @@ impl Shell {
         next.copy_on_select = copy_on_select;
         next.clipboard_write = clipboard_write;
         next.pane_scrollbars = pane_scrollbars;
+        next.desktop_notifications = desktop_notifications;
+        next.notify_on_done = notify_on_done;
+        next.notify_only_when_unfocused = notify_only_when_unfocused;
         crate::settings::set(next.clone());
         for attached in self.views.values() {
             attached.view.update(cx, |_, cx| cx.notify());
@@ -3177,6 +3248,7 @@ impl Shell {
         for notification in &mut self.notifications {
             notification.unread = false;
         }
+        self.dismiss_notification_toasts(cx);
         self.set_tool(ToolOverlay::Notifications);
         cx.notify();
     }
@@ -3300,20 +3372,86 @@ impl Shell {
         cx.notify();
     }
 
-    fn add_notification(&mut self, title: impl Into<String>, body: impl Into<String>, terminal: Option<String>) {
+    fn add_notification(&mut self, title: impl Into<String>, body: impl Into<String>, terminal: Option<String>, cx: &mut Context<Self>) {
+        self.add_notification_with_tag(title, body, terminal, None, false, cx);
+    }
+
+    fn add_notification_with_tag(
+        &mut self,
+        title: impl Into<String>,
+        body: impl Into<String>,
+        terminal: Option<String>,
+        tag: Option<String>,
+        post_os: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let title = title.into();
+        let body = body.into();
         self.notification_seq = self.notification_seq.wrapping_add(1);
         self.notifications.insert(
             0,
             NotificationItem {
                 id: self.notification_seq,
-                title: title.into(),
-                body: body.into(),
+                title: title.clone(),
+                body: body.clone(),
                 terminal,
                 time_ms: now_ms(),
                 unread: true,
+                tag: tag.clone(),
             },
         );
         self.notifications.truncate(60);
+        if post_os && let Some(tag) = tag {
+            cx.show_system_notification(SystemNotification {
+                tag: tag.into(),
+                title: title.into(),
+                body: body.into(),
+                actions: Vec::new(),
+            });
+        }
+    }
+
+    fn dismiss_notification_toasts(&self, cx: &mut Context<Self>) {
+        for tag in self.notifications.iter().filter_map(|notification| notification.tag.as_deref()) {
+            cx.dismiss_system_notification(tag).detach();
+        }
+    }
+
+    pub fn handle_system_notification_response(&mut self, tag: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if tag == crate::notifications::TEST_NOTIFICATION_TAG {
+            return;
+        }
+        cx.dismiss_system_notification(tag).detach();
+        let Some((_kind, terminal)) = crate::notifications::parse_notification_tag(tag) else { return };
+        for notification in &mut self.notifications {
+            if notification.tag.as_deref() == Some(tag) || notification.terminal.as_deref() == Some(terminal) {
+                notification.unread = false;
+            }
+        }
+        if matches!(self.tool, Some(ToolOverlay::Notifications)) {
+            self.tool = None;
+        }
+        let id = TerminalId::new(terminal.to_owned());
+        if self.store.contains(&id) {
+            self.open_terminal(id, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn send_test_notification(&mut self, cx: &mut Context<Self>) {
+        if !crate::settings::get().desktop_notifications {
+            self.notice = Some("Desktop notifications are turned off in Settings.".into());
+            cx.notify();
+            return;
+        }
+        cx.show_system_notification(SystemNotification {
+            tag: crate::notifications::TEST_NOTIFICATION_TAG.into(),
+            title: "Sasori test notification".into(),
+            body: "Native desktop notifications are ready.".into(),
+            actions: Vec::new(),
+        });
+        self.notice = Some("Test notification sent.".into());
+        cx.notify();
     }
 
     fn close_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -11466,10 +11604,14 @@ impl Shell {
                                 .child(Input::new(&input)),
                         )
                 };
-                let body = div()
+                let integrations = dialog.integrations.clone();
+                let settings_content = div()
+                    .id("settings-scroll")
                     .flex()
                     .flex_col()
-                    .gap(px(10.0))
+                    .gap(px(7.0))
+                    .max_h(px(500.0))
+                    .overflow_y_scroll()
                     .child(div().text_size(px(12.0)).text_color(color(observed::TEXT_MUTED)).child("Terminal preferences are saved in the Sasori home and apply to open terminals."))
                     .child(setting_row("settings-font-size", "Terminal font size (8-32)", font_input))
                     .child(setting_row("settings-scroll-speed", "Scroll speed (0.1-5.0)", scroll_input))
@@ -11492,6 +11634,110 @@ impl Shell {
                         }
                         cx.notify();
                     })))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(11.0)).text_color(color(observed::TEXT_MUTED)).child("NOTIFICATIONS"))
+                    .child(setting_toggle("settings-desktop-notifications", "Desktop notifications", dialog.desktop_notifications, cx.listener(|this, _, _, cx| {
+                        if let Some(ToolOverlay::Settings(dialog)) = this.tool.as_mut() {
+                            dialog.desktop_notifications = !dialog.desktop_notifications;
+                        }
+                        cx.notify();
+                    })))
+                    .child(setting_toggle("settings-notify-done", "Notify when an agent finishes", dialog.notify_on_done, cx.listener(|this, _, _, cx| {
+                        if let Some(ToolOverlay::Settings(dialog)) = this.tool.as_mut() {
+                            dialog.notify_on_done = !dialog.notify_on_done;
+                        }
+                        cx.notify();
+                    })))
+                    .child(setting_toggle("settings-notify-unfocused", "Only when Sasori is not looking at that terminal", dialog.notify_only_when_unfocused, cx.listener(|this, _, _, cx| {
+                        if let Some(ToolOverlay::Settings(dialog)) = this.tool.as_mut() {
+                            dialog.notify_only_when_unfocused = !dialog.notify_only_when_unfocused;
+                        }
+                        cx.notify();
+                    })))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(button("settings-test-notification", "Send test notification", true, cx.listener(|this, _, _, cx| this.send_test_notification(cx))))
+                            .child(div().text_size(px(11.0)).text_color(color(observed::FILES_TREE_MUTED)).child("Uses the native OS notification center.")),
+                    )
+                    .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(11.0)).text_color(color(observed::TEXT_MUTED)).child("AGENT INTEGRATIONS"))
+                    .child(div().text_size(px(11.5)).text_color(color(observed::FILES_TREE_MUTED)).child("Optional hooks let Claude Code, OpenCode and GitHub Copilot report working/blocked/done status to Sasori. Non-Sasori hooks are preserved."))
+                    .children(if integrations.is_empty() {
+                        Some(div().text_size(px(11.5)).text_color(color(observed::FILES_TREE_MUTED)).child("Reading installed integrations\u{2026}"))
+                    } else {
+                        None
+                    })
+                    .children(integrations.into_iter().map(|integration| {
+                        let agent_id = integration.id;
+                        let installable = !matches!(integration.status, crate::agent_integrations::IntegrationStatus::Installed);
+                        let action_label = if installable {
+                            if matches!(integration.status, crate::agent_integrations::IntegrationStatus::Outdated) { "Update" } else { "Install" }
+                        } else {
+                            "Remove"
+                        };
+                        let action_selector = format!("integration-{}-{agent_id}", if installable { "install" } else { "remove" });
+                        let action_selector_for_element = action_selector.clone();
+                        let row_selector = format!("settings-integration-{agent_id}");
+                        let tone = match integration.status {
+                            crate::agent_integrations::IntegrationStatus::Installed => observed::STATUS_DONE,
+                            crate::agent_integrations::IntegrationStatus::Outdated => observed::STATUS_WORKING,
+                            crate::agent_integrations::IntegrationStatus::Error => declared::STATUS_ERROR,
+                            crate::agent_integrations::IntegrationStatus::NotInstalled => observed::FILES_TREE_MUTED,
+                        };
+                        div()
+                            .id(SharedString::from(row_selector.clone()))
+                            .debug_selector(move || row_selector.clone())
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .px(px(8.0))
+                            .py(px(5.0))
+                            .rounded(px(5.0))
+                            .border_1()
+                            .border_color(color(observed::BORDER))
+                            .bg(color(observed::SURFACE_TERMINAL))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(6.0))
+                                            .child(div().font_weight(FontWeight::SEMIBOLD).text_color(color(observed::TITLEBAR_TEXT)).child(integration.label))
+                                            .child(div().text_size(px(10.5)).text_color(color(observed::FILES_TREE_MUTED)).child(if integration.detected { "CLI detected" } else { "CLI not found" }))
+                                            .child(div().text_size(px(10.5)).text_color(color(tone)).child(integration.status.label())),
+                                    )
+                                    .child(div().truncate().text_size(px(10.5)).text_color(color(observed::FILES_TREE_MUTED)).child(integration.detail)),
+                            )
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("integration-action-{agent_id}")))
+                                    .debug_selector(move || action_selector_for_element.clone())
+                                    .flex_none()
+                                    .px(px(10.0))
+                                    .py(px(3.0))
+                                    .rounded(px(declared::RADIUS_CONTROL))
+                                    .border_1()
+                                    .border_color(color(observed::BORDER))
+                                    .text_color(color(declared::TEXT_PRIMARY))
+                                    .cursor_pointer()
+                                    .hover(|style| style.bg(color(observed::SURFACE_HOVER)))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.integration_action(agent_id, installable, window, cx);
+                                    }))
+                                    .child(action_label),
+                            )
+                    }));
+                let body = div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .child(settings_content)
                     .children(error.map(|error| div().text_size(px(11.5)).text_color(color(declared::STATUS_ERROR)).child(error)))
                     .child(
                         div()
@@ -11502,7 +11748,7 @@ impl Shell {
                             .child(button("settings-save", "Save settings", true, cx.listener(|this, _, window, cx| this.save_settings(window, cx)))),
                     )
                     .into_any_element();
-                Some(self.tool_frame("settings", "Settings", 520.0, body, cx))
+                Some(self.tool_frame("settings", "Settings", 680.0, body, cx))
             }
             ToolOverlay::Insights(dialog) => {
                 let live = self.store.len();
@@ -11589,6 +11835,7 @@ impl Shell {
                 }
                 for item in notifications {
                     let terminal = item.terminal.clone();
+                    let toast_tag = item.tag.clone();
                     let selector = format!("notification-{}", item.id);
                     list = list.child(
                         div()
@@ -11607,6 +11854,9 @@ impl Shell {
                                 row.cursor_pointer().hover(|style| style.bg(color(observed::SURFACE_HOVER)))
                             })
                             .on_click(cx.listener(move |this, _, window, cx| {
+                                if let Some(tag) = toast_tag.as_deref() {
+                                    cx.dismiss_system_notification(tag).detach();
+                                }
                                 if let Some(address) = terminal.as_deref() {
                                     let id = TerminalId::new(address.to_owned());
                                     if this.store.contains(&id) {
@@ -11637,6 +11887,7 @@ impl Shell {
                             .justify_between()
                             .child(div().text_size(px(12.0)).text_color(color(observed::TEXT_MUTED)).child("Agent attention changes and recent app notices."))
                             .child(button("notifications-clear", "Clear all", !self.notifications.is_empty(), cx.listener(|this, _, _, cx| {
+                                this.dismiss_notification_toasts(cx);
                                 this.notifications.clear();
                                 cx.notify();
                             }))),
@@ -12016,6 +12267,7 @@ fn setting_toggle(
         .child(
             div()
                 .id(SharedString::from(format!("{id}-value")))
+                .debug_selector(move || format!("{id}-value"))
                 .flex()
                 .items_center()
                 .gap(px(6.0))
@@ -12186,7 +12438,7 @@ fn parse_machines(value: &Value) -> Vec<MachineInfo> {
 mod tests {
     use super::{
         AgentIconKind, AiState, Command, DiffState, EditorBarMode, FilesClipMode, HistoryState, InspectorMode, OpenFileView,
-        ProjectInfo, Prompt, Shell, SidebarRow, SearchStatus, TAB_BAR_HEIGHT, ToolOverlay, WORKSPACE_DOC, agent_icon_kind,
+        ProjectInfo, Prompt, Shell, SidebarRow, SearchStatus, TAB_BAR_HEIGHT, ToolOverlay, WORKSPACE_DOC, agent_icon_kind, agent_icon_kind_for_id,
         clamp_inspector_width, clamp_sidebar_width, parse_machines, relative_activity, space_title, tab_overflow_window,
     };
     use crate::editors::EditorInfo;
@@ -12756,6 +13008,8 @@ mod tests {
         assert_eq!(agent_icon_kind(Some(&t), Some(&status("pi"))), AgentIconKind::Pi);
         assert_eq!(agent_icon_kind(Some(&t), Some(&status("claude"))), AgentIconKind::Claude);
         assert_eq!(agent_icon_kind(Some(&t), Some(&status("codex"))), AgentIconKind::Codex);
+        assert_eq!(agent_icon_kind(Some(&t), Some(&status("copilot"))), AgentIconKind::Copilot);
+        assert_eq!(agent_icon_kind_for_id("copilot"), AgentIconKind::Copilot);
     }
 
     #[test]
@@ -13945,6 +14199,116 @@ mod tests {
             assert!(!shell.notifications[0].unread);
         });
         assert!(cx.debug_bounds("tool-notifications").is_some());
+    }
+
+    #[gpui::test]
+    fn native_os_notifications_follow_focus_rules_and_route_clicks(cx: &mut TestAppContext) {
+        let (shell, cx) = loaded_shell(cx);
+        cx.cx.update(|cx| cx.set_app_identity("dev.sasori.desktop", "Sasori"));
+        let original_settings = (*crate::settings::get()).clone();
+        let root = crate::test_tmp().join(format!("sasori-native-notify-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let mut workspace = Workspace::default();
+        let (_project, space) = workspace.add_project("repo", root.to_str().unwrap(), None);
+        workspace.add_tab(&space, "one", "t1").unwrap();
+        workspace.add_tab(&space, "two", "t2").unwrap();
+        let (space_id, tab_two) = workspace
+            .tab_for_terminal("t2")
+            .map(|(space, tab)| (space.id.clone(), tab.id.clone()))
+            .unwrap();
+        workspace.select_space(&space_id);
+        let (space_id, tab_one) = workspace
+            .tab_for_terminal("t1")
+            .map(|(space, tab)| (space.id.clone(), tab.id.clone()))
+            .unwrap();
+        workspace.select_tab(&space_id, &tab_one);
+        shell.update(cx, |shell, _| {
+            shell.workspace = workspace;
+            shell.workspace_loaded = true;
+            shell.rebuild_sidebar();
+        });
+        apply(&shell, cx, SessionEvent::Reset(vec![terminal("t1", "OpenCode", r"C:\repo", None), terminal("t2", "pwsh", r"C:\repo", None)]));
+        draw(cx);
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+
+        // Focused on t1: blocked is recorded in-app, but no OS toast is posted.
+        apply(&shell, cx, SessionEvent::Upsert(statused(terminal("t1", "OpenCode", r"C:\repo", None), AgentState::Blocked)));
+        assert!(cx.shown_system_notifications().is_empty(), "focused terminal does not post a toast");
+        shell.read_with(cx, |shell, _| {
+            assert_eq!(shell.notifications.len(), 1);
+            assert!(shell.notifications[0].title.contains("blocked"));
+        });
+        apply(&shell, cx, SessionEvent::Upsert(statused(terminal("t1", "OpenCode", r"C:\repo", None), AgentState::Working)));
+        apply(&shell, cx, SessionEvent::Upsert(statused(terminal("t1", "OpenCode", r"C:\repo", None), AgentState::Done)));
+        assert!(cx.shown_system_notifications().is_empty(), "finished while looking does not alert");
+
+        // Switch to t2 and leave the window: working -> done for t1 now posts a toast.
+        shell.update(cx, |shell, _| {
+            if let Some((space, tab)) = shell.workspace.tab_for_terminal("t2").map(|(space, tab)| (space.id.clone(), tab.id.clone())) {
+                shell.workspace.select_tab(&space, &tab);
+                shell.rebuild_sidebar();
+            }
+        });
+        draw(cx);
+        cx.deactivate_window();
+        apply(&shell, cx, SessionEvent::Upsert(statused(terminal("t1", "OpenCode", r"C:\repo", None), AgentState::Working)));
+        apply(&shell, cx, SessionEvent::Upsert(statused(terminal("t1", "OpenCode", r"C:\repo", None), AgentState::Done)));
+        shell.read_with(cx, |shell, _| {
+            assert_eq!(shell.notifications.len(), 2);
+            assert!(shell.notifications[0].title.contains("finished"));
+        });
+        assert_eq!(cx.shown_system_notifications().last().map(|n| n.tag.as_ref()), Some("sasori/agent/done/t1"));
+
+        apply(&shell, cx, SessionEvent::Upsert(statused(terminal("t1", "OpenCode", r"C:\repo", None), AgentState::Working)));
+        apply(&shell, cx, SessionEvent::Upsert(statused(terminal("t1", "OpenCode", r"C:\repo", None), AgentState::Blocked)));
+        assert_eq!(cx.shown_system_notifications().last().map(|n| n.tag.as_ref()), Some("sasori/agent/blocked/t1"));
+        let blocked_tag = crate::notifications::notification_tag("t1", crate::notifications::AlertKind::Blocked);
+        cx.update(|window, app| {
+            shell.update(app, |shell, cx| shell.handle_system_notification_response(&blocked_tag, window, cx));
+        });
+        cx.run_until_parked();
+        shell.read_with(cx, |shell, _| {
+            assert_eq!(shell.workspace.active_terminal().as_deref(), Some("t1"), "clicking the toast opens its terminal");
+            assert!(shell.notifications.iter().all(|notification| !notification.unread));
+        });
+        assert!(cx.dismissed_system_notifications().iter().any(|tag| tag.as_ref() == blocked_tag));
+        let _ = tab_two;
+        crate::settings::set(original_settings);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[gpui::test]
+    fn settings_sends_test_notification_and_persists_notification_toggles(cx: &mut TestAppContext) {
+        let (shell, cx) = loaded_shell(cx);
+        cx.cx.update(|cx| cx.set_app_identity("dev.sasori.desktop", "Sasori"));
+        let original_settings = (*crate::settings::get()).clone();
+        draw(cx);
+        click(cx, "open-settings");
+        draw(cx);
+        cx.run_until_parked();
+        draw(cx);
+        assert!(cx.debug_bounds("settings-desktop-notifications").is_some());
+        assert!(cx.debug_bounds("settings-integration-claude").is_some());
+        assert!(cx.debug_bounds("settings-integration-opencode").is_some());
+        assert!(cx.debug_bounds("settings-integration-copilot").is_some());
+        click(cx, "settings-test-notification");
+        cx.run_until_parked();
+        assert_eq!(cx.shown_system_notifications().last().map(|n| n.tag.as_ref()), Some("sasori/test"));
+        click(cx, "settings-notify-done-value");
+        click(cx, "settings-desktop-notifications-value");
+        cx.update(|window, app| {
+            shell.update(app, |shell, cx| shell.save_settings(window, cx));
+        });
+        cx.run_until_parked();
+        draw(cx);
+        let saved = crate::settings::get().clone();
+        assert!(!saved.notify_on_done, "the finished toggle persists");
+        assert!(!saved.desktop_notifications, "the desktop toggle persists");
+        assert!(saved.notify_only_when_unfocused);
+        crate::settings::set(original_settings);
+        let _ = std::fs::remove_file(crate::settings::home_path());
     }
 
     #[gpui::test]

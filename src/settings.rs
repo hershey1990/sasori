@@ -57,6 +57,12 @@ pub struct Settings {
     pub clipboard_write: bool,
     pub copy_on_select: bool,
     pub minimum_contrast: f32,
+    /// Post agent attention and completion alerts as native OS notifications.
+    pub desktop_notifications: bool,
+    /// Also notify when an agent stops working (done/idle) while not focused.
+    pub notify_on_done: bool,
+    /// Withhold desktop toasts while the window is focused on that terminal.
+    pub notify_only_when_unfocused: bool,
 }
 
 impl Default for Settings {
@@ -79,6 +85,9 @@ impl Default for Settings {
             clipboard_write: true,
             copy_on_select: true,
             minimum_contrast: 1.0,
+            desktop_notifications: true,
+            notify_on_done: true,
+            notify_only_when_unfocused: true,
         }
     }
 }
@@ -265,6 +274,9 @@ mod tests {
         assert!(!loaded.copy_on_select);
         assert_eq!(loaded.terminal_opacity, 0.8);
         assert_eq!(loaded.font_family, DEFAULT_FONT);
+        assert!(loaded.desktop_notifications, "notification defaults apply to old settings files");
+        assert!(loaded.notify_on_done);
+        assert!(loaded.notify_only_when_unfocused);
         assert!(save_to(&path, &loaded).is_ok());
         assert_eq!(load_from(&path), loaded);
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);

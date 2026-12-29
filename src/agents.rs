@@ -34,6 +34,11 @@ const SPECS: &[AgentSpec] = &[
         names: &["opencode.exe", "opencode.cmd", "opencode.bat", "opencode"],
     },
     AgentSpec {
+        id: "copilot",
+        label: "Copilot",
+        names: &["copilot.exe", "copilot.cmd", "copilot.bat", "copilot"],
+    },
+    AgentSpec {
         id: "pi",
         label: "Pi",
         names: &["pi.exe", "pi.cmd", "pi.bat", "pi", "omp.exe", "omp.cmd", "omp.bat", "omp"],
@@ -131,8 +136,14 @@ mod tests {
         let found = detect_from(Some(&path), &[]);
         let ids: Vec<&str> = found.iter().map(|agent| agent.id.as_str()).collect();
         assert_eq!(ids, vec!["claude", "pi"]);
-        assert_eq!(found[0].command, claude);
-        assert_eq!(found[1].command, omp);
+        let copilot = dir.join(if cfg!(windows) { "copilot.cmd" } else { "copilot" });
+        std::fs::write(&copilot, "fake").unwrap();
+        let found = detect_from(Some(&path), &[]);
+        let ids: Vec<&str> = found.iter().map(|agent| agent.id.as_str()).collect();
+        assert_eq!(ids, vec!["claude", "copilot", "pi"]);
+        assert_eq!(found.iter().find(|agent| agent.id == "claude").unwrap().command, claude);
+        assert_eq!(found.iter().find(|agent| agent.id == "copilot").unwrap().command, copilot);
+        assert_eq!(found.iter().find(|agent| agent.id == "pi").unwrap().command, omp);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -1,7 +1,9 @@
-//! Finding herdr-core (`hc`) on this machine. Sasori doesn't carry, install or
-//! update one: it uses the core people installed. From herdr-app.
+//! Finding herdr-core (`hc`) on this machine. The Windows installer bundles a
+//! copy beside Sasori so a fresh install works without a separate herdr-core
+//! install; otherwise Sasori uses the core people installed. From herdr-app.
 //!
-//! Where it looks, in order: a configured path; this process's PATH; the usual
+//! Where it looks, in order: a configured path; the folder beside Sasori.exe;
+//! this process's PATH; the usual
 //! install places; the person's login shell's PATH. A candidate counts only if
 //! `--version` says `hc …`: some window managers ship an unrelated `hc`.
 
@@ -73,8 +75,23 @@ fn find_host(configured: Option<&str>) -> Option<PathBuf> {
     }
     // The quick places first; the login shell (slow) only if they have none.
     let path = std::env::var_os("PATH").unwrap_or_default();
-    let quick: Vec<PathBuf> = dirs_on(&path).chain(usual_dirs(&home)).flat_map(|d| names(&d)).collect();
+    let quick: Vec<PathBuf> = bundled_dirs()
+        .into_iter()
+        .chain(dirs_on(&path))
+        .chain(usual_dirs(&home))
+        .flat_map(|d| names(&d))
+        .collect();
     pick(quick).or_else(|| pick(dirs_on(&login_shell_path()?).flat_map(|d| names(&d)).collect()))
+}
+
+/// A core bundled beside Sasori by the installer, so a fresh install works
+/// without a separate herdr-core install.
+fn bundled_dirs() -> Vec<PathBuf> {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf))
+        .into_iter()
+        .collect()
 }
 
 fn expand(p: &str, home: &Path) -> PathBuf {

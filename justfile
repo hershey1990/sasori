@@ -7,9 +7,13 @@ default:
 build:
     . .\scripts\env-windows.ps1; cargo build --locked
 
-# Build a release app and install it for the current Windows user.
+# Release build and installed Sasori for the current Windows user.
 install:
     . .\scripts\env-windows.ps1; powershell -NoProfile -ExecutionPolicy Bypass -File scripts\install-windows.ps1
+
+# Package release artifacts for one architecture (arm64 or x64).
+package target="arm64" *args:
+    . .\scripts\env-windows.ps1; powershell -NoProfile -ExecutionPolicy Bypass -File scripts\package-windows.ps1 -Target {{target}} {{args}}
 
 # Run the app on its own core and home under .dev/, never the real ones.
 dev *args:

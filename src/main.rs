@@ -2,6 +2,7 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
 mod action;
+mod agent_integrations;
 mod agents;
 mod app_home;
 mod bench;
@@ -18,6 +19,7 @@ mod keys;
 #[allow(dead_code)]
 mod links;
 mod notes;
+mod notifications;
 mod services;
 mod settings;
 mod spawn;
@@ -103,6 +105,7 @@ fn main() {
     bench::start();
 
     gpui_platform::application().run(|cx| {
+        cx.set_app_identity(APP_ID, "Sasori");
         let fonts = settings::BUNDLED_FONTS.iter().map(|f| std::borrow::Cow::Borrowed(*f)).collect();
         if let Err(e) = cx.text_system().add_fonts(fonts) {
             tracing::warn!("bundled fonts not loaded: {e:#}");
@@ -117,6 +120,15 @@ fn main() {
             }
         })
         .detach();
+        cx.on_system_notification_response(|response, cx| {
+            cx.activate(true);
+            if let Some(handle) = cx.windows().into_iter().find_map(|window| window.downcast::<views::Shell>()) {
+                let _ = handle.update(cx, |shell, window, cx| {
+                    window.activate_window();
+                    shell.handle_system_notification_response(&response.tag, window, cx);
+                });
+            }
+        });
         open_window(cx);
     });
 }
