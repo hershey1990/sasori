@@ -38,6 +38,8 @@ use std::time::Duration;
 const SIZE_HINT: (u16, u16) = (120, 40);
 const SIDEBAR_PROJECT_HEIGHT: f32 = 33.0;
 const SIDEBAR_INACTIVE_PROJECT_HEIGHT: f32 = 36.0;
+const SIDEBAR_ROW_PADDING: f32 = 8.0;
+const SIDEBAR_FOLDER_CHILD_INDENT: f32 = 16.0;
 const SIDEBAR_CARD_TOP_HEIGHT: f32 = 70.0;
 const SIDEBAR_CARD_AGENT_HEIGHT: f32 = 26.0;
 const SIDEBAR_CARD_BOTTOM_HEIGHT: f32 = 11.0;
@@ -2200,7 +2202,15 @@ impl Shell {
                         }
                     }
                 }
-                for project in projects.iter().copied().filter(|project| project.folder_id.is_none()) {
+                let ungrouped: Vec<&sasori_domain::Project> = projects
+                    .iter()
+                    .copied()
+                    .filter(|project| project.folder_id.is_none())
+                    .collect();
+                if !ungrouped.is_empty() && !self.workspace.folders.is_empty() {
+                    rows.push(SidebarRow::Gap { height: 10 });
+                }
+                for project in ungrouped {
                     push_project(&mut rows, project);
                 }
             } else {
@@ -8863,6 +8873,7 @@ impl Shell {
                 let drop_folder_id = folder_id.clone();
                 let can_drop_folder_id = folder_id.clone();
                 let folder_drop_id = folder_id.clone();
+                let chevron_selector = format!("folder-chevron-{folder_id}");
                 div()
                     .id(SharedString::from(format!("folder-row-{folder_id}")))
                     .debug_selector(move || format!("folder-{folder_id}"))
@@ -8870,9 +8881,9 @@ impl Shell {
                     .flex()
                     .flex_none()
                     .items_center()
-                    .gap(px(6.0))
+                    .gap(px(7.0))
                     .h(px(30.0))
-                    .pl(px(8.0))
+                    .pl(px(SIDEBAR_ROW_PADDING))
                     .pr(px(14.0))
                     .cursor_pointer()
                     .hover(|style| style.bg(color(observed::SIDEBAR_HOVER)))
@@ -8916,12 +8927,29 @@ impl Shell {
                             this.drag_folder_onto_folder(&drag.folder_id, &folder_id, window, cx);
                         })
                     })
-                    .child(if collapsed {
-                        icons::icon(chevron, 5.0, 8.0, color(observed::SIDEBAR_ICON)).into_any_element()
-                    } else {
-                        icons::icon(chevron, 8.0, 5.0, color(observed::SIDEBAR_ICON)).into_any_element()
-                    })
-                    .child(icons::icon(icons::FOLDER, 13.0, 13.0, color(observed::SIDEBAR_ICON)))
+                    .child(
+                        div()
+                            .debug_selector(move || chevron_selector.clone())
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .justify_center()
+                            .size(px(16.0))
+                            .child(if collapsed {
+                                icons::icon(chevron, 5.0, 8.0, color(observed::SIDEBAR_ICON)).into_any_element()
+                            } else {
+                                icons::icon(chevron, 8.0, 5.0, color(observed::SIDEBAR_ICON)).into_any_element()
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .justify_center()
+                            .size(px(18.0))
+                            .child(icons::icon(icons::FOLDER, 13.0, 13.0, color(observed::SIDEBAR_ICON))),
+                    )
                     .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).text_color(color(observed::SIDEBAR_WORKTREE_TEXT)).child(name))
                     .child(div().flex_none().text_color(color(observed::SIDEBAR_COUNT)).child(projects.to_string()))
                     .into_any_element()
@@ -8957,8 +8985,11 @@ impl Shell {
                 } else {
                     div().flex_none().text_color(color(observed::SIDEBAR_COUNT)).child(agent_count.to_string())
                 };
+                let row_padding = SIDEBAR_ROW_PADDING
+                    + if project.folder_id.is_some() { SIDEBAR_FOLDER_CHILD_INDENT } else { 0.0 };
                 let row = if active {
                     let toggle_project = project_id.clone();
+                    let toggle_selector = format!("project-toggle-{project_id}");
                     let chevron = if project.collapsed { icons::CHEVRON_RIGHT } else { icons::CHEVRON_DOWN };
                     div()
                         .id(SharedString::from(format!("project-{project_id}")))
@@ -8968,7 +8999,7 @@ impl Shell {
                         .items_center()
                         .gap(px(7.0))
                         .h(px(SIDEBAR_PROJECT_HEIGHT))
-                        .pl(px(10.0))
+                        .pl(px(row_padding))
                         .pr(px(15.0))
                         .cursor_pointer()
                         .hover(|style| style.bg(color(observed::SURFACE_HOVER)))
@@ -8976,6 +9007,7 @@ impl Shell {
                         .child(
                             div()
                                 .id(SharedString::from(format!("project-toggle-{project_id}")))
+                                .debug_selector(move || toggle_selector.clone())
                                 .flex()
                                 .flex_none()
                                 .items_center()
@@ -9007,6 +9039,7 @@ impl Shell {
                         .child(count)
                 } else {
                     let toggle_project = project_id.clone();
+                    let toggle_selector = format!("project-toggle-{project_id}");
                     let chevron = if project.collapsed { icons::CHEVRON_RIGHT } else { icons::CHEVRON_DOWN };
                     div()
                         .id(SharedString::from(format!("project-{project_id}")))
@@ -9016,7 +9049,7 @@ impl Shell {
                         .items_center()
                         .gap(px(7.0))
                         .h(px(SIDEBAR_INACTIVE_PROJECT_HEIGHT))
-                        .pl(px(10.0))
+                        .pl(px(row_padding))
                         .pr(px(15.0))
                         .cursor_pointer()
                         .hover(|style| style.bg(color(observed::SURFACE_HOVER)))
@@ -9024,6 +9057,7 @@ impl Shell {
                         .child(
                             div()
                                 .id(SharedString::from(format!("project-toggle-{project_id}")))
+                                .debug_selector(move || toggle_selector.clone())
                                 .flex()
                                 .flex_none()
                                 .items_center()
@@ -13714,6 +13748,32 @@ mod tests {
         assert!(cx.debug_bounds("project-menu-ungroup").is_some());
         click(cx, "project-menu-ungroup");
         shell.read_with(cx, |shell, _| assert!(shell.workspace.project(&project).unwrap().folder_id.is_none()));
+    }
+
+    #[gpui::test]
+    #[gpui::test]
+    fn ungrouped_projects_align_with_folders_and_grouped_projects_are_indented(cx: &mut TestAppContext) {
+        let (shell, cx) = loaded_shell(cx);
+        let mut workspace = Workspace::default();
+        let (grouped, _space_grouped) = workspace.add_project("grouped", r"C:\grouped", None);
+        let (ungrouped, space_ungrouped) = workspace.add_project("ungrouped", r"C:\ungrouped", None);
+        let folder = workspace.add_folder("Clients");
+        workspace.set_project_folder(&grouped, Some(&folder));
+        workspace.select_space(&space_ungrouped);
+        shell.update(cx, |shell, _| {
+            shell.workspace = workspace;
+            shell.workspace_loaded = true;
+            shell.rebuild_sidebar();
+        });
+        draw(cx);
+        let folder_chevron: &'static str = Box::leak(format!("folder-chevron-{folder}").into_boxed_str());
+        let grouped_toggle: &'static str = Box::leak(format!("project-toggle-{grouped}").into_boxed_str());
+        let ungrouped_toggle: &'static str = Box::leak(format!("project-toggle-{ungrouped}").into_boxed_str());
+        let folder_x = cx.debug_bounds(folder_chevron).expect("folder chevron").origin.x;
+        let grouped_x = cx.debug_bounds(grouped_toggle).expect("grouped project toggle").origin.x;
+        let ungrouped_x = cx.debug_bounds(ungrouped_toggle).expect("ungrouped project toggle").origin.x;
+        assert_eq!(ungrouped_x, folder_x, "ungrouped projects share the folder left edge");
+        assert!(grouped_x > ungrouped_x, "projects inside a folder are indented");
     }
 
     fn drag(cx: &mut VisualTestContext, from: gpui::Point<gpui::Pixels>, to: gpui::Point<gpui::Pixels>) {
