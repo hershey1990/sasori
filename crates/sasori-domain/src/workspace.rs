@@ -552,11 +552,20 @@ impl Workspace {
 
     pub fn add_terminal_tab(&mut self, terminal: &Terminal, activate: bool) -> Option<(String, String, String)> {
         let space_id = self.project_space_for_terminal(terminal);
+        let previous_active_space = self.active_space.clone();
+        let previous_active_tab = self.space(&space_id).and_then(|space| space.active_tab.clone());
         let (tab_id, pane_id) = self.add_tab(&space_id, terminal.label(), terminal.id.as_str())?;
         if activate {
             self.active_space = Some(space_id.clone());
             if let Some(space) = self.space_mut(&space_id) {
                 space.active_tab = Some(tab_id.clone());
+            }
+        } else {
+            if let Some(space) = self.space_mut(&space_id) {
+                space.active_tab = previous_active_tab.or(Some(tab_id.clone()));
+            }
+            if previous_active_space.is_some() {
+                self.active_space = previous_active_space;
             }
         }
         Some((space_id, tab_id, pane_id))
@@ -750,6 +759,8 @@ impl Workspace {
         }
         tab.focused = Some(pane_id.clone());
         tab.zoomed = None;
+        space.active_tab = Some(tab_id.to_owned());
+        self.active_space = Some(space_id.to_owned());
         Some(pane_id)
     }
 
@@ -1082,6 +1093,35 @@ mod tests {
     fn documents_without_changes_width_default_it() {
         let ws: Workspace = serde_json::from_value(serde_json::json!({ "version": 1 })).unwrap();
         assert_eq!(ws.changes_width, crate::DEFAULT_CHANGES_WIDTH);
+    }
+
+    #[test]
+    fn splitting_a_later_tab_keeps_that_tab_and_its_new_pane_focused() {
+        let mut ws = Workspace::default();
+        let (_, space) = ws.add_project("repo", r"C:\repo", None);
+        ws.add_tab(&space, "one", "t1").unwrap();
+        let (second, pane) = ws.add_tab(&space, "two", "t2").unwrap();
+        ws.add_tab(&space, "three", "t3").unwrap();
+        assert!(ws.select_tab(&space, &second));
+        let new_pane = ws.split_pane(&space, &second, &pane, SplitAxis::Row, "t4").unwrap();
+        assert_eq!(ws.active_space_id().as_deref(), Some(space.as_str()));
+        assert_eq!(ws.active_tab().map(|(_, tab)| tab.id.as_str()), Some(second.as_str()));
+        assert_eq!(ws.active_tab().and_then(|(_, tab)| tab.focused_pane_id()).as_deref(), Some(new_pane.as_str()));
+        assert_eq!(ws.active_terminal().as_deref(), Some("t4"));
+    }
+
+    #[test]
+    fn adopting_a_new_root_terminal_does_not_steal_the_active_tab() {
+        let mut ws = Workspace::default();
+        let (_, space) = ws.add_project("repo", r"C:\repo", None);
+        ws.add_tab(&space, "one", "t1").unwrap();
+        let (second, _) = ws.add_tab(&space, "two", "t2").unwrap();
+        assert!(ws.select_tab(&space, &second));
+        let live = [terminal("t1", r"C:\repo", None), terminal("t2", r"C:\repo", None), terminal("t3", r"C:\repo", None)];
+        assert!(ws.reconcile(&live));
+        assert_eq!(ws.active_tab().map(|(_, tab)| tab.id.as_str()), Some(second.as_str()), "adopting a root terminal must not switch away from the active tab");
+        assert!(ws.forget_terminal("t3"), "the transient tab can be cleaned up");
+        assert_eq!(ws.active_tab().map(|(_, tab)| tab.id.as_str()), Some(second.as_str()), "removing the transient tab keeps the original active tab");
     }
 
     #[test]
