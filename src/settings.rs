@@ -1,13 +1,17 @@
 //! What the inherited terminal reads: fonts, padding and colors. Replaces
 //! herdr-app's settings, themes and layouts.
 
+use crate::app_home;
 use crate::theme::{declared, observed};
 use crate::vt::Rgb;
 use gpui::{Hsla, Rgba};
+use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Bundled (OFL), so the grid never falls back to a proportional font.
 pub const DEFAULT_FONT: &str = "JetBrains Mono";
@@ -28,7 +32,8 @@ const ANSI: [u32; 16] = [
     0xcbb7e6, 0xa4d5db, 0xf0f0f2,
 ];
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Settings {
     pub font_family: String,
     pub font_size: f32,
@@ -152,9 +157,7 @@ pub fn color(name: &str) -> Hsla {
     theme().get(name).and_then(|v| parse_hex(v)).unwrap_or_else(gpui::red)
 }
 
-/// Installs new settings; returns whether anything changed. Only tests change
-/// them until preferences exist.
-#[cfg(test)]
+/// Installs new settings; returns whether anything changed.
 pub fn set(settings: Settings) -> bool {
     CURRENT.with(|c| {
         if *c.borrow().0 == settings {
@@ -164,6 +167,57 @@ pub fn set(settings: Settings) -> bool {
         *c.borrow_mut() = (Rc::new(settings), Rc::new(theme));
         true
     })
+}
+
+pub fn home_path() -> PathBuf {
+    app_home::dir().join("settings.json")
+}
+
+pub fn load_from(path: &Path) -> Settings {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<Settings>(&text).ok())
+        .map(|settings| settings.sanitized())
+        .unwrap_or_default()
+}
+
+pub fn save_to(path: &Path, settings: &Settings) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| format!("Couldn't create the settings folder: {error}"))?;
+    }
+    let json = serde_json::to_string_pretty(settings).map_err(|error| format!("Couldn't encode settings: {error}"))?;
+    let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("settings.json");
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let temp = parent.join(format!(".{name}.sasori-{}-{}.tmp", std::process::id(), TMP_COUNTER.fetch_add(1, Ordering::Relaxed)));
+    std::fs::write(&temp, json).map_err(|error| format!("Couldn't write settings: {error}"))?;
+    std::fs::rename(&temp, path).map_err(|error| {
+        let _ = std::fs::remove_file(&temp);
+        format!("Couldn't replace settings: {error}")
+    })
+}
+
+static TMP_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+impl Settings {
+    fn sanitized(mut self) -> Self {
+        self.font_size = if self.font_size.is_finite() { self.font_size.clamp(8.0, 32.0) } else { Settings::default().font_size };
+        self.zoom = if self.zoom.is_finite() { self.zoom.clamp(0.5, 2.5) } else { 1.0 };
+        self.terminal_scroll_speed = if self.terminal_scroll_speed.is_finite() { self.terminal_scroll_speed.clamp(0.1, 5.0) } else { 1.0 };
+        self.terminal_opacity = if self.terminal_opacity.is_finite() { self.terminal_opacity.clamp(0.3, 1.0) } else { 1.0 };
+        self.minimum_contrast = if self.minimum_contrast.is_finite() { self.minimum_contrast.clamp(1.0, 21.0) } else { 1.0 };
+        self.font_family = if self.font_family.trim().is_empty() { DEFAULT_FONT.into() } else { self.font_family.clone() };
+        self
+    }
+}
+
+/// Loads preferences from the app home, falling back to defaults.
+pub fn load_home() {
+    set(load_from(&home_path()));
+}
+
+pub fn save_home(settings: &Settings) -> Result<(), String> {
+    let sanitized = settings.clone().sanitized();
+    save_to(&home_path(), &sanitized)
 }
 
 pub fn zoom() -> f32 {
@@ -192,5 +246,28 @@ pub fn terminal_font() -> String {
     match FONTS.lock().unwrap().as_ref() {
         Some(have) if !have.contains(&family.to_lowercase()) => DEFAULT_FONT.into(),
         _ => family,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preferences_round_trip_and_fill_missing_fields_with_defaults() {
+        let dir = crate::test_tmp().join(format!("sasori-settings-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("settings.json");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&path, r#"{"font_size": 99, "copy_on_select": false, "terminal_opacity": 0.8}"#).unwrap();
+        let loaded = load_from(&path);
+        assert_eq!(loaded.font_size, 32.0, "invalid sizes are clamped");
+        assert!(!loaded.copy_on_select);
+        assert_eq!(loaded.terminal_opacity, 0.8);
+        assert_eq!(loaded.font_family, DEFAULT_FONT);
+        assert!(save_to(&path, &loaded).is_ok());
+        assert_eq!(load_from(&path), loaded);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
