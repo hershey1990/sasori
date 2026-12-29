@@ -16,6 +16,7 @@ use gpui::{prelude::FluentBuilder as _, *};
 use gpui_base::input::{
     Editor, EditorState, Input, InputEditorStyle, InputEvent, InputState, Position, RopeExt as _, Textarea, TextareaState,
 };
+use gpui_base::{Scrollbar, ScrollbarMode};
 use sasori_domain::{
     AgentState, AgentStatus, Change, ConnectionState, DEFAULT_CHANGES_WIDTH, DEFAULT_EDITOR_WIDTH, DEFAULT_FILES_WIDTH,
     DEFAULT_SEARCH_WIDTH, DEFAULT_SIDEBAR_WIDTH, PaneNode, SplitAxis, Tab, Terminal, TerminalId, TerminalStore, Workspace,
@@ -326,7 +327,7 @@ impl FilesState {
             nodes: HashMap::new(),
             expanded: HashSet::new(),
             rows: Vec::new(),
-            tree_list: ListState::new(0, ListAlignment::Top, px(400.0)),
+            tree_list: ListState::new(0, ListAlignment::Top, px(400.0)).with_uniform_item_height(px(FILES_ROW_HEIGHT)),
             git: RepoStatus::default(),
             git_generation: 0,
             mode: InspectorMode::Files,
@@ -1324,7 +1325,11 @@ impl Shell {
                             } else {
                                 this.workspace.split_pane(&space_id, &tab_id, &target_pane, axis, &address)
                             };
-                            if split.is_none() {
+                            if let Some(pane_id) = split {
+                                // Keep the split inside the tab the person started from,
+                                // even if adopting the new terminal briefly touched tabs.
+                                this.workspace.focus_pane(&space_id, &tab_id, &pane_id);
+                            } else {
                                 this.workspace.add_terminal_tab(
                                     &Terminal {
                                         id: TerminalId::new(address.clone()),
@@ -2407,13 +2412,23 @@ impl Shell {
     }
 
     fn rebuild_tree_rows(&mut self) {
+        let anchor = self.files.tree_list.logical_scroll_top();
+        let anchor_rel = self.files.rows.get(anchor.item_ix).map(|row| row.rel.clone());
+        let anchor_offset = anchor.offset_in_item;
         let mut rows = Vec::new();
         if self.files.root.is_some() {
             let mut budget = 20_000usize;
             collect_tree_rows(&mut rows, &self.files.nodes, &self.files.expanded, &self.files.git, "", 0, &mut budget);
         }
         self.files.rows = rows;
-        self.files.tree_list.reset(self.files.rows.len());
+        self.files.tree_list.reset_with_uniform_height(self.files.rows.len(), px(FILES_ROW_HEIGHT));
+        if !self.files.rows.is_empty() && (anchor.item_ix > 0 || anchor_offset > px(0.)) {
+            let item_ix = anchor_rel
+                .and_then(|rel| self.files.rows.iter().position(|row| row.rel == rel))
+                .unwrap_or(anchor.item_ix)
+                .min(self.files.rows.len() - 1);
+            self.files.tree_list.scroll_to(ListOffset { item_ix, offset_in_item: anchor_offset });
+        }
     }
 
     fn activate_tree_row(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -5365,8 +5380,11 @@ impl Shell {
                     .child(inspector_message("No files in this folder.", None, observed::FILES_TREE_MUTED)),
             );
         } else {
+            let tree_list = self.files.tree_list.clone();
+            let scrollbar_list = tree_list.clone();
             panel = panel.child(
                 div()
+                    .relative()
                     .flex()
                     .flex_1()
                     .min_h_0()
@@ -5379,7 +5397,19 @@ impl Shell {
                             this.open_files_menu(event.position.x, event.position.y, String::new(), name, true, cx);
                         }),
                     )
-                    .child(list(self.files.tree_list.clone(), cx.processor(|this, index, _, cx| this.tree_row_element(index, cx))).flex_1().min_h_0()),
+                    .child(list(tree_list, cx.processor(|this, index, _, cx| this.tree_row_element(index, cx))).flex_1().min_h_0())
+                    .child(
+                        Scrollbar::vertical(&scrollbar_list)
+                            .mode(ScrollbarMode::Hover)
+                            .styles(|styles| {
+                                styles
+                                    .track(|track| track.width(px(10.0)))
+                                    .track_hover(|track| track.width(px(10.0)).bg(color(observed::FILES_ROW_HOVER)))
+                                    .thumb(|thumb| thumb.bg(color(observed::FILES_TREE_MUTED)).width(px(6.0)).inset(px(2.0)).radius(px(3.0)))
+                                    .thumb_hover(|thumb| thumb.bg(color(observed::FILES_TREE_TEXT)).width(px(7.0)).inset(px(1.5)).radius(px(3.5)))
+                                    .thumb_active(|thumb| thumb.bg(color(observed::FILES_TITLE)).width(px(7.0)).inset(px(1.5)).radius(px(3.5)))
+                            }),
+                    ),
             );
         }
         panel
@@ -7100,7 +7130,7 @@ impl Shell {
         tab.terminals().into_iter().find_map(|address| self.store.position(&TerminalId::new(address)).and_then(|row| self.store.get(row)).and_then(|terminal| terminal.status.clone()))
     }
 
-    fn window_controls() -> Div {
+    fn window_controls() -> Stateful<Div> {
         let control = |id: &'static str,
                        icon: &'static [u8],
                        area: WindowControlArea,
@@ -7120,6 +7150,8 @@ impl Shell {
                 .child(icons::icon(icon, 10.0, 10.0, color(observed::WINDOW_CONTROL_ICON)))
         };
         div()
+            .id("window-controls")
+            .debug_selector(|| "window-controls".to_owned())
             .flex()
             .flex_none()
             .items_center()
@@ -7239,6 +7271,7 @@ impl Shell {
             let enabled = can_create;
             div()
                 .id("new-tab")
+                .debug_selector(|| "new-tab".to_owned())
                 .flex()
                 .flex_none()
                 .items_center()
@@ -7261,10 +7294,8 @@ impl Shell {
             let mut bar = div()
                 .flex()
                 .flex_none()
-                .items_center()
-                .gap_2()
+                .items_stretch()
                 .h(px(TAB_BAR_HEIGHT))
-                .px(px(12.0))
                 .bg(color(observed::TAB_BAR_BG))
                 .border_b_1()
                 .border_color(color(observed::BORDER));
@@ -7279,10 +7310,11 @@ impl Shell {
                     div()
                         .flex()
                         .flex_1()
+                        .min_w_0()
                         .h_full()
                         .items_center()
+                        .pl(px(12.0))
                         .window_control_area(WindowControlArea::Drag)
-                        
                         .text_color(color(observed::TAB_TEXT))
                         .child("No tabs in this space"),
                 )
@@ -7294,7 +7326,19 @@ impl Shell {
         let files_width = if self.files_panel_visible(viewport) { self.inspector_width(viewport) } else { 0.0 };
         let editor_width = if self.editor_panel_visible(viewport) { self.editor_panel_width(viewport) } else { 0.0 };
         let sidebar_width = if self.sidebar_collapsed { 0.0 } else { self.sidebar_width(viewport) };
-        let available = (viewport - sidebar_width - editor_width - files_width - 138.0 - 32.0).max(160.0);
+        let sidebar_toggle_width = if self.sidebar_collapsed { 20.0 } else { 0.0 };
+        let changes_width = if changes_center_open { 160.0 } else { 0.0 };
+        // Open with + new tab + the three window controls stay pinned on the
+        // right, so reserve them before deciding how many tabs fit.
+        let right_controls_width = 86.0 + 28.0 + 138.0 + 8.0;
+        let available = (viewport
+            - sidebar_width
+            - editor_width
+            - files_width
+            - sidebar_toggle_width
+            - changes_width
+            - right_controls_width)
+            .max(118.0);
         let capacity = ((available / 148.0).floor() as usize).max(1);
         let active_index = tabs.iter().find(|(_, _, _, active, _)| *active).map(|(index, _, _, _, _)| *index);
         let (visible, overflow) = tab_overflow_window(tabs.len(), active_index, capacity);
@@ -7391,8 +7435,6 @@ impl Shell {
         if changes_center_open {
             bar = bar.child(self.changes_center_tab(cx));
         }
-        bar = bar.child(self.open_with_selector(cx));
-        bar = bar.child(add_tab(cx));
         if overflow {
             let hidden = tabs.len().saturating_sub(visible_count);
             bar = bar.child(button(
@@ -7406,6 +7448,8 @@ impl Shell {
             ));
         }
         bar.child(div().flex_1().min_w_0().h_full().window_control_area(WindowControlArea::Drag))
+            .child(self.open_with_selector(cx))
+            .child(add_tab(cx))
             .child(Self::window_controls())
     }
 
@@ -8539,7 +8583,7 @@ mod tests {
     use crate::editors::EditorInfo;
     use crate::files::{GitChange, RepoStatus};
     use crate::git::CommitAiProvider;
-    use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px};
+    use gpui::{Entity, Modifiers, MouseButton, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px};
     use sasori_domain::{AgentState, AgentStatus, ConnectionState, SplitAxis, Terminal, TerminalId, Workspace};
     use sasori_protocol::SessionEvent;
 
@@ -8816,6 +8860,36 @@ mod tests {
         cx.simulate_keystrokes("escape");
         draw(cx);
         shell.read_with(cx, |shell, _| assert!(!shell.editor_menu_open));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    fn open_with_and_new_tab_stay_pinned_when_a_terminal_tab_is_active(cx: &mut TestAppContext) {
+        let dir = crate::test_tmp().join(format!("corte2-open-with-tabbar-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (shell, cx) = loaded_shell(cx);
+        let mut workspace = Workspace::default();
+        let (_, space_id) = workspace.add_project("repo", dir.to_str().unwrap(), None);
+        workspace.select_space(&space_id);
+        shell.update(cx, |shell, _| {
+            shell.workspace = workspace;
+            shell.workspace_loaded = true;
+        });
+        draw(cx);
+        let empty_open = cx.debug_bounds("open-with").expect("Open with without tabs");
+        let empty_add = cx.debug_bounds("new-tab").expect("new tab without tabs");
+        shell.update(cx, |shell, _| {
+            shell.workspace.add_tab(&space_id, "one", "t1").unwrap();
+        });
+        draw(cx);
+        let open = cx.debug_bounds("open-with").expect("Open with with an active tab");
+        let add = cx.debug_bounds("new-tab").expect("new tab with an active tab");
+        let controls = cx.debug_bounds("window-controls").expect("window controls");
+        assert!(open.origin.x <= empty_open.origin.x + px(1.0), "Open with must not move left when tabs appear: {open:?} vs {empty_open:?}");
+        assert!(add.origin.x <= empty_add.origin.x + px(1.0), "new tab must not move left when tabs appear: {add:?} vs {empty_add:?}");
+        assert!(open.right() <= controls.left() + px(1.0), "Open with stays beside the window controls");
+        assert!(add.right() <= controls.left() + px(1.0), "new tab stays beside the window controls");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -9117,6 +9191,48 @@ mod tests {
         assert!(cx.debug_bounds("editor-panel").is_some(), "editor opens in its own dock");
         assert!(cx.debug_bounds("editor-cursor").is_some());
         assert!(cx.debug_bounds("editor-language").is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    fn files_tree_scrolls_to_the_last_row(cx: &mut TestAppContext) {
+        let dir = crate::test_tmp().join(format!("sasori-shell-files-scroll-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for index in 0..80 {
+            std::fs::write(dir.join(format!("file-{index:02}.txt")), "x\n").unwrap();
+        }
+        let (shell, cx) = loaded_shell(cx);
+        let mut workspace = Workspace::default();
+        let (_, space_id) = workspace.add_project("repo", dir.to_str().unwrap(), None);
+        workspace.select_space(&space_id);
+        shell.update(cx, |shell, _| {
+            shell.workspace = workspace;
+            shell.workspace_loaded = true;
+        });
+        draw(cx);
+        cx.run_until_parked();
+        draw(cx);
+        cx.run_until_parked();
+        let anchor = cx.debug_bounds("file-row-file-00.txt").expect("tree row");
+        for _ in 0..40 {
+            cx.simulate_event(ScrollEvent {
+                position: anchor.center(),
+                delta: ScrollDelta::Pixels(point(px(0.), px(-120.))),
+                ..Default::default()
+            });
+            draw(cx);
+        }
+        assert!(cx.debug_bounds("file-row-file-79.txt").is_some(), "the last row is reachable by scrolling");
+        let scrolled = shell.read_with(cx, |shell, _| shell.files.tree_list.logical_scroll_top());
+        assert!(scrolled.item_ix > 0, "the tree scrolled away from the top");
+        shell.update(cx, |shell, _| shell.rebuild_tree_rows());
+        draw(cx);
+        shell.read_with(cx, |shell, _| {
+            let after = shell.files.tree_list.logical_scroll_top();
+            assert_eq!(after.item_ix, scrolled.item_ix, "rebuilding rows keeps the tree scroll position");
+        });
+        assert!(cx.debug_bounds("file-row-file-79.txt").is_some(), "the last row stays visible after a row rebuild");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
