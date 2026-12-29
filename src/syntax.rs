@@ -27,7 +27,17 @@ fn shade(value: u32) -> Hsla {
 /// The editor token for a file name. Unknown files fall back to `plaintext`.
 pub fn language_for_file(name: &str) -> &'static str {
     let lower = name.to_ascii_lowercase();
-    let extension = lower.rsplit_once('.').map(|(_, extension)| extension).unwrap_or("");
+    let file_name = lower.rsplit(['/', '\\']).next().unwrap_or(lower.as_str());
+    if file_name == ".env" || file_name == "env" || file_name.starts_with(".env.") {
+        return "dotenv";
+    }
+    if file_name == "dockerfile" || file_name.starts_with("dockerfile.") || file_name.ends_with(".dockerfile") {
+        return "dockerfile";
+    }
+    if matches!(file_name, "makefile" | "gnumakefile" | "ocamlmakefile") {
+        return "makefile";
+    }
+    let extension = file_name.rsplit_once('.').map(|(_, extension)| extension).unwrap_or("");
     match extension {
         "rs" => "rust",
         "toml" => "toml",
@@ -48,6 +58,13 @@ pub fn language_for_file(name: &str) -> &'static str {
         "java" => "java",
         "php" | "phtml" | "php3" | "php4" | "php5" | "php7" | "phps" | "phpt" => "php",
         "vue" => "vue",
+        "env" => "dotenv",
+        "htaccess" => "apache",
+        "ini" | "editorconfig" | "gitconfig" | "gitmodules" | "npmrc" => "ini",
+        "cfg" | "conf" | "cnf" => "config",
+        "properties" => "properties",
+        "gitignore" | "dockerignore" | "npmignore" | "eslintignore" | "prettierignore" | "gitattributes" => "ignore",
+        "mk" => "makefile",
         _ => "plaintext",
     }
 }
@@ -74,11 +91,24 @@ pub fn language_label(language: &str) -> &'static str {
         "java" => "Java",
         "php" => "PHP",
         "vue" => "Vue",
+        "dotenv" => "Dotenv",
+        "apache" => "Apache",
+        "ini" => "INI",
+        "config" => "Config",
+        "properties" => "Properties",
+        "dockerfile" => "Dockerfile",
+        "makefile" => "Makefile",
+        "ignore" => "Ignore",
         _ => "Plain Text",
     }
 }
 
 fn find_syntax(language: &str) -> Option<&'static SyntaxReference> {
+    if language == "makefile" {
+        return SYNTAX_SET
+            .find_syntax_by_token("Makefile")
+            .or_else(|| SYNTAX_SET.find_syntax_by_extension("mk"));
+    }
     let extension = match language {
         "rust" => "rs",
         "toml" => "toml",
@@ -178,9 +208,13 @@ pub struct SyntectHighlighter {
 
 impl SyntectHighlighter {
     pub fn new(language: &str) -> Option<Self> {
-        // Syntect's default bundle has no TOML or Vue grammars. TOML uses a
-        // native tokenizer; Vue composes its bundled HTML, JS and CSS grammars.
-        if language == "toml" || language == "vue" {
+        // Syntect's default bundle has no TOML, Vue, dotenv, Apache, INI/config,
+        // Dockerfile or ignore-file grammars. TOML and the config formats use
+        // native tokenizers; Vue composes its bundled HTML, JS and CSS grammars.
+        if matches!(
+            language,
+            "toml" | "vue" | "dotenv" | "apache" | "ini" | "config" | "properties" | "dockerfile" | "ignore"
+        ) {
             return Some(Self {
                 language: language.to_owned().into(),
                 syntax: None,
@@ -314,6 +348,348 @@ impl SyntectHighlighter {
                 "constant"
             };
             self.push(base + start..base + index, name);
+        }
+    }
+
+    fn push_value_tokens(&mut self, base: usize, text: &str) {
+        let bytes = text.as_bytes();
+        let mut index = 0;
+        while index < bytes.len() {
+            let byte = bytes[index];
+            if byte.is_ascii_whitespace() {
+                index += 1;
+                continue;
+            }
+            if matches!(byte, b'"' | b'\'') {
+                let quote = byte;
+                let start = index;
+                index += 1;
+                let mut escaped = false;
+                while index < bytes.len() {
+                    let current = bytes[index];
+                    if escaped {
+                        escaped = false;
+                    } else if current == b'\\' && quote == b'"' {
+                        escaped = true;
+                    } else if current == quote {
+                        index += 1;
+                        break;
+                    }
+                    index += 1;
+                }
+                if quote == b'"' {
+                    let inner_start = start + 1;
+                    let inner_end = if index > start + 1 && bytes[index - 1] == b'"' { index - 1 } else { index };
+                    let mut cursor = inner_start;
+                    let mut scan = inner_start;
+                    self.push(base + start..base + inner_start, "string");
+                    while scan < inner_end {
+                        let current = bytes[scan];
+                        if current == b'\\' {
+                            scan += 2;
+                            continue;
+                        }
+                        if current == b'$' || (current == b'%' && bytes.get(scan + 1) == Some(&b'{')) {
+                            let var_start = scan;
+                            let mut var_end = scan + 1;
+                            if var_end < inner_end && bytes[var_end] == b'{' {
+                                while var_end < inner_end && bytes[var_end] != b'}' {
+                                    var_end += 1;
+                                }
+                                if var_end < inner_end {
+                                    var_end += 1;
+                                }
+                            } else {
+                                while var_end < inner_end
+                                    && (bytes[var_end].is_ascii_alphanumeric() || bytes[var_end] == b'_')
+                                {
+                                    var_end += 1;
+                                }
+                            }
+                            if var_end > var_start + 1 {
+                                if cursor < var_start {
+                                    self.push(base + cursor..base + var_start, "string");
+                                }
+                                self.push(base + var_start..base + var_end, "escape");
+                                cursor = var_end;
+                                scan = var_end;
+                                continue;
+                            }
+                        }
+                        scan += 1;
+                    }
+                    if cursor < inner_end {
+                        self.push(base + cursor..base + inner_end, "string");
+                    }
+                    self.push(base + inner_end..base + index, "string");
+                } else {
+                    self.push(base + start..base + index, "string");
+                }
+                continue;
+            }
+            if byte == b'$' || (byte == b'%' && bytes.get(index + 1) == Some(&b'{')) {
+                let start = index;
+                index += 1;
+                if index < bytes.len() && bytes[index] == b'{' {
+                    while index < bytes.len() && bytes[index] != b'}' {
+                        index += 1;
+                    }
+                    if index < bytes.len() {
+                        index += 1;
+                    }
+                } else {
+                    while index < bytes.len() && (bytes[index].is_ascii_alphanumeric() || bytes[index] == b'_') {
+                        index += 1;
+                    }
+                }
+                if index > start + 1 {
+                    self.push(base + start..base + index, "escape");
+                    continue;
+                }
+                index = start;
+            }
+            if matches!(byte, b'[' | b']' | b'{' | b'}' | b'(' | b')' | b';' | b',') {
+                self.push(base + index..base + index + 1, "punctuation");
+                index += 1;
+                continue;
+            }
+            if byte == b'=' {
+                self.push(base + index..base + index + 1, "operator");
+                index += 1;
+                continue;
+            }
+            let start = index;
+            while index < bytes.len() {
+                let current = bytes[index];
+                if current.is_ascii_whitespace()
+                    || matches!(
+                        current,
+                        b'"' | b'\'' | b'$' | b'[' | b']' | b'{' | b'}' | b'(' | b')' | b';' | b',' | b'='
+                    )
+                    || (current == b'%' && bytes.get(index + 1) == Some(&b'{'))
+                {
+                    break;
+                }
+                index += 1;
+            }
+            if index == start {
+                index += 1;
+                continue;
+            }
+            let token = &text[start..index];
+            let name = classify_config_token(token);
+            self.push(base + start..base + index, name);
+        }
+    }
+
+    fn parse_dotenv(&mut self, text: &str) {
+        let mut offset = 0usize;
+        for raw_line in LinesWithEndings::from(text) {
+            let line = raw_line.trim_end_matches(['\r', '\n']);
+            let comment = find_comment_start(line, &[b'#'], true);
+            let code_end = comment.unwrap_or(line.len());
+            let code = &line[..code_end];
+            let mut start = code.len() - code.trim_start().len();
+            if start < code.len() {
+                let trimmed = &line[start..code_end];
+                if let Some(rest) = trimmed.strip_prefix("export")
+                    && rest.as_bytes().first().is_some_and(|byte| byte.is_ascii_whitespace())
+                {
+                    self.push(offset + start..offset + start + 6, "keyword");
+                    start += 6;
+                    while start < code_end && line.as_bytes()[start].is_ascii_whitespace() {
+                        start += 1;
+                    }
+                }
+                if let Some(equals) = find_unquoted_char(&line[start..code_end], b'=') {
+                    let equals = start + equals;
+                    let key = line[start..equals].trim_end();
+                    if !key.is_empty() {
+                        self.push(offset + start..offset + start + key.len(), "property");
+                    }
+                    self.push(offset + equals..offset + equals + 1, "operator");
+                    self.push_value_tokens(offset + equals + 1, &line[equals + 1..code_end]);
+                } else {
+                    self.push_value_tokens(offset + start, &line[start..code_end]);
+                }
+            }
+            if let Some(comment) = comment {
+                self.push(offset + comment..offset + line.len(), "comment");
+            }
+            offset += raw_line.len();
+        }
+    }
+
+    fn parse_apache(&mut self, text: &str) {
+        let mut offset = 0usize;
+        for raw_line in LinesWithEndings::from(text) {
+            let line = raw_line.trim_end_matches(['\r', '\n']);
+            let comment = find_comment_start(line, &[b'#'], true);
+            let code_end = comment.unwrap_or(line.len());
+            let start = line[..code_end].len() - line[..code_end].trim_start().len();
+            if start < code_end {
+                if line.as_bytes()[start] == b'<' {
+                    if let Some(gt) = find_unquoted_char(&line[start..code_end], b'>') {
+                        let gt = start + gt;
+                        let closing = line.as_bytes().get(start + 1) == Some(&b'/');
+                        let open_end = start + if closing { 2 } else { 1 };
+                        self.push(offset + start..offset + open_end, "punctuation");
+                        let mut name_end = open_end;
+                        while name_end < gt && !line.as_bytes()[name_end].is_ascii_whitespace() {
+                            name_end += 1;
+                        }
+                        if name_end > open_end {
+                            self.push(offset + open_end..offset + name_end, "tag");
+                        }
+                        if name_end < gt {
+                            self.push_value_tokens(offset + name_end, &line[name_end..gt]);
+                        }
+                        self.push(offset + gt..offset + gt + 1, "punctuation");
+                    } else {
+                        self.push_apache_directive(offset, line, start, code_end);
+                    }
+                } else {
+                    self.push_apache_directive(offset, line, start, code_end);
+                }
+            }
+            if let Some(comment) = comment {
+                self.push(offset + comment..offset + line.len(), "comment");
+            }
+            offset += raw_line.len();
+        }
+    }
+
+    fn push_apache_directive(&mut self, offset: usize, line: &str, start: usize, code_end: usize) {
+        let mut word_end = start;
+        while word_end < code_end && !line.as_bytes()[word_end].is_ascii_whitespace() {
+            word_end += 1;
+        }
+        if word_end > start {
+            self.push(offset + start..offset + word_end, "keyword");
+        }
+        self.push_value_tokens(offset + word_end, &line[word_end..code_end]);
+    }
+
+    fn parse_config(&mut self, text: &str) {
+        let language = self.language.as_ref();
+        let properties = language == "properties";
+        let markers: &[u8] = if properties {
+            &[b'#', b';', b'!']
+        } else if language == "ini" {
+            &[b'#', b';']
+        } else {
+            &[b'#']
+        };
+        let allow_spaced_equal = properties || language == "ini";
+        let mut offset = 0usize;
+        for raw_line in LinesWithEndings::from(text) {
+            let line = raw_line.trim_end_matches(['\r', '\n']);
+            let comment = find_comment_start(line, markers, true);
+            let code_end = comment.unwrap_or(line.len());
+            let start = line[..code_end].len() - line[..code_end].trim_start().len();
+            if start < code_end {
+                let bytes = line.as_bytes();
+                if bytes[start] == b'[' {
+                    if let Some(close) = line[start..code_end].find(']') {
+                        let close = start + close;
+                        let inner = &line[start + 1..close];
+                        let inner_trimmed = inner.trim();
+                        self.push(offset + start..offset + start + 1, "punctuation");
+                        if !inner_trimmed.is_empty() {
+                            let lead = inner.find(inner_trimmed).unwrap_or(0);
+                            let inner_start = start + 1 + lead;
+                            self.push(offset + inner_start..offset + inner_start + inner_trimmed.len(), "type");
+                        }
+                        self.push(offset + close..offset + close + 1, "punctuation");
+                        if close + 1 < code_end {
+                            self.push_value_tokens(offset + close + 1, &line[close + 1..code_end]);
+                        }
+                    }
+                } else if let Some(separator) = find_config_separator(&line[start..code_end], allow_spaced_equal) {
+                    let separator = start + separator;
+                    let key = line[start..separator].trim_end();
+                    if !key.is_empty() {
+                        self.push(offset + start..offset + start + key.len(), "property");
+                    }
+                    self.push(offset + separator..offset + separator + 1, "operator");
+                    self.push_value_tokens(offset + separator + 1, &line[separator + 1..code_end]);
+                } else {
+                    let mut word_end = start;
+                    while word_end < code_end
+                        && !bytes[word_end].is_ascii_whitespace()
+                        && !matches!(bytes[word_end], b'(' | b')' | b'[' | b']' | b'{' | b'}' | b';')
+                    {
+                        word_end += 1;
+                    }
+                    if word_end > start {
+                        self.push(offset + start..offset + word_end, "keyword");
+                    }
+                    self.push_value_tokens(offset + word_end, &line[word_end..code_end]);
+                }
+            }
+            if let Some(comment) = comment {
+                self.push(offset + comment..offset + line.len(), "comment");
+            }
+            offset += raw_line.len();
+        }
+    }
+
+    fn parse_dockerfile(&mut self, text: &str) {
+        let mut offset = 0usize;
+        for raw_line in LinesWithEndings::from(text) {
+            let line = raw_line.trim_end_matches(['\r', '\n']);
+            let start = line.len() - line.trim_start().len();
+            if start < line.len() {
+                let bytes = line.as_bytes();
+                if bytes[start] == b'#' {
+                    self.push(offset + start..offset + line.len(), "comment");
+                } else {
+                    let mut word_end = start;
+                    while word_end < line.len() && !bytes[word_end].is_ascii_whitespace() {
+                        word_end += 1;
+                    }
+                    let word = &line[start..word_end];
+                    if is_docker_instruction(word) {
+                        self.push(offset + start..offset + word_end, "keyword");
+                        self.push_value_tokens(offset + word_end, &line[word_end..]);
+                    } else {
+                        self.push_value_tokens(offset + start, &line[start..]);
+                    }
+                }
+            }
+            offset += raw_line.len();
+        }
+    }
+
+    fn parse_ignore(&mut self, text: &str) {
+        let mut offset = 0usize;
+        for raw_line in LinesWithEndings::from(text) {
+            let line = raw_line.trim_end_matches(['\r', '\n']);
+            let start = line.len() - line.trim_start().len();
+            if start < line.len() {
+                let bytes = line.as_bytes();
+                if bytes[start] == b'#' {
+                    self.push(offset + start..offset + line.len(), "comment");
+                } else {
+                    let mut index = start;
+                    if bytes[index] == b'!' {
+                        self.push(offset + index..offset + index + 1, "operator");
+                        index += 1;
+                    }
+                    while index < line.len() {
+                        if matches!(bytes[index], b'*' | b'?') {
+                            let run_start = index;
+                            while index < line.len() && matches!(bytes[index], b'*' | b'?') {
+                                index += 1;
+                            }
+                            self.push(offset + run_start..offset + index, "operator");
+                        } else {
+                            index += 1;
+                        }
+                    }
+                }
+            }
+            offset += raw_line.len();
         }
     }
 
@@ -495,6 +871,11 @@ impl SyntectHighlighter {
         match self.language.as_ref() {
             "toml" => self.parse_toml(text),
             "vue" => self.parse_vue(text),
+            "dotenv" => self.parse_dotenv(text),
+            "apache" => self.parse_apache(text),
+            "ini" | "config" | "properties" => self.parse_config(text),
+            "dockerfile" => self.parse_dockerfile(text),
+            "ignore" => self.parse_ignore(text),
             _ => {
                 if let Some(syntax) = self.syntax {
                     self.parse_slice(syntax, text, 0);
@@ -609,6 +990,113 @@ fn find_toml_equals(code: &str) -> Option<usize> {
     None
 }
 
+fn find_unquoted_char(text: &str, needle: u8) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut quote = None;
+    let mut escaped = false;
+    for (index, &byte) in bytes.iter().enumerate() {
+        if let Some(active) = quote {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' && active == b'"' {
+                escaped = true;
+            } else if byte == active {
+                quote = None;
+            }
+        } else if byte == b'"' || byte == b'\'' {
+            quote = Some(byte);
+        } else if byte == needle {
+            return Some(index);
+        }
+    }
+    None
+}
+
+fn find_comment_start(line: &str, markers: &[u8], require_boundary: bool) -> Option<usize> {
+    let bytes = line.as_bytes();
+    let mut quote = None;
+    let mut escaped = false;
+    for (index, &byte) in bytes.iter().enumerate() {
+        if let Some(active) = quote {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' && active == b'"' {
+                escaped = true;
+            } else if byte == active {
+                quote = None;
+            }
+        } else if byte == b'"' || byte == b'\'' {
+            quote = Some(byte);
+        } else if markers.contains(&byte) {
+            if !require_boundary || index == 0 || bytes[index - 1].is_ascii_whitespace() {
+                return Some(index);
+            }
+        }
+    }
+    None
+}
+
+fn find_config_separator(text: &str, allow_spaced_equal: bool) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut quote = None;
+    let mut escaped = false;
+    for (index, &byte) in bytes.iter().enumerate() {
+        if let Some(active) = quote {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' && active == b'"' {
+                escaped = true;
+            } else if byte == active {
+                quote = None;
+            }
+        } else if byte == b'"' || byte == b'\'' {
+            quote = Some(byte);
+        } else if byte == b'=' {
+            if allow_spaced_equal || !bytes[..index].iter().any(|b| b.is_ascii_whitespace()) {
+                return Some(index);
+            }
+        } else if byte == b':' && !bytes[..index].iter().any(|b| b.is_ascii_whitespace()) {
+            return Some(index);
+        }
+    }
+    None
+}
+
+fn classify_config_token(token: &str) -> &'static str {
+    let lower = token.to_ascii_lowercase();
+    if matches!(lower.as_str(), "true" | "false" | "yes" | "no" | "on" | "off") {
+        "boolean"
+    } else if token.parse::<f64>().is_ok() {
+        "number"
+    } else {
+        "constant"
+    }
+}
+
+fn is_docker_instruction(word: &str) -> bool {
+    matches!(
+        word.to_ascii_uppercase().as_str(),
+        "ADD"
+            | "ARG"
+            | "CMD"
+            | "COPY"
+            | "ENTRYPOINT"
+            | "ENV"
+            | "EXPOSE"
+            | "FROM"
+            | "HEALTHCHECK"
+            | "LABEL"
+            | "MAINTAINER"
+            | "ONBUILD"
+            | "RUN"
+            | "SHELL"
+            | "STOPSIGNAL"
+            | "USER"
+            | "VOLUME"
+            | "WORKDIR"
+    )
+}
+
 #[derive(Default)]
 pub struct SasoriHighlightStyles;
 
@@ -690,6 +1178,14 @@ mod tests {
             "java",
             "php",
             "vue",
+            "dotenv",
+            "apache",
+            "ini",
+            "config",
+            "properties",
+            "dockerfile",
+            "makefile",
+            "ignore",
         ] {
             assert!(SyntectHighlighter::new(language).is_some(), "{language} has a syntax definition");
         }
@@ -697,6 +1193,29 @@ mod tests {
         assert_eq!(language_label("vue"), "Vue");
         assert_eq!(language_for_file("index.php"), "php");
         assert_eq!(language_label("php"), "PHP");
+        assert_eq!(language_for_file(".env"), "dotenv");
+        assert_eq!(language_for_file(".env.local"), "dotenv");
+        assert_eq!(language_for_file("/repo/.env.production"), "dotenv");
+        assert_eq!(language_for_file("prod.env"), "dotenv");
+        assert_eq!(language_for_file("docker-compose.yml"), "yaml");
+        assert_eq!(language_for_file("config.yaml"), "yaml");
+        assert_eq!(language_for_file(".htaccess"), "apache");
+        assert_eq!(language_for_file("app.ini"), "ini");
+        assert_eq!(language_for_file(".editorconfig"), "ini");
+        assert_eq!(language_for_file(".gitconfig"), "ini");
+        assert_eq!(language_for_file(".npmrc"), "ini");
+        assert_eq!(language_for_file("settings.cfg"), "config");
+        assert_eq!(language_for_file("nginx.conf"), "config");
+        assert_eq!(language_for_file("app.properties"), "properties");
+        assert_eq!(language_for_file("Dockerfile"), "dockerfile");
+        assert_eq!(language_for_file("Dockerfile.dev"), "dockerfile");
+        assert_eq!(language_for_file("Makefile"), "makefile");
+        assert_eq!(language_for_file(".gitignore"), "ignore");
+        assert_eq!(language_for_file(".dockerignore"), "ignore");
+        assert_eq!(language_label("dotenv"), "Dotenv");
+        assert_eq!(language_label("apache"), "Apache");
+        assert_eq!(language_label("yaml"), "YAML");
+        assert_eq!(language_label("dockerfile"), "Dockerfile");
         assert!(SyntectHighlighter::new("plaintext").is_none());
     }
 
@@ -776,6 +1295,109 @@ mod tests {
         let mut only = SyntectHighlighter::new("vue").unwrap();
         only.parse_text(text);
         assert!(only.highlights.iter().any(|(range, _)| range.start > 0));
+    }
+
+    #[test]
+    fn dotenv_highlights_keys_values_and_comments() {
+        let mut highlighter = SyntectHighlighter::new("dotenv").unwrap();
+        highlighter.parse_text(
+            "# local env\nexport API_URL=\"https://example.com/$HOST\"\nPORT=3000\nDEBUG=true\nNAME='sasori'\n",
+        );
+        let names: Vec<&str> = highlighter.highlights.iter().map(|(_, name)| *name).collect();
+        assert!(names.contains(&"comment"), "comments: {names:?}");
+        assert!(names.contains(&"keyword"), "export keyword: {names:?}");
+        assert!(names.contains(&"property"), "keys: {names:?}");
+        assert!(names.contains(&"operator"), "equals signs: {names:?}");
+        assert!(names.contains(&"string"), "quoted values: {names:?}");
+        assert!(names.contains(&"number"), "numeric values: {names:?}");
+        assert!(names.contains(&"boolean"), "boolean values: {names:?}");
+        assert!(names.contains(&"escape"), "variable references: {names:?}");
+        assert!(
+            highlighter.highlights.windows(2).all(|pair| pair[0].0.end <= pair[1].0.start),
+            "highlights stay ordered and non-overlapping"
+        );
+    }
+
+    #[test]
+    fn yaml_highlights_keys_values_and_comments() {
+        for language in ["yaml", language_for_file("docker-compose.yml")] {
+            let mut highlighter = SyntectHighlighter::new(language).unwrap();
+            highlighter.parse_text("services:\n  web:\n    image: \"nginx:latest\"\n    ports: 8080\n# note\n");
+            let names: Vec<&str> = highlighter.highlights.iter().map(|(_, name)| *name).collect();
+            assert!(names.contains(&"comment"), "yaml comments: {names:?}");
+            assert!(names.contains(&"string"), "yaml strings: {names:?}");
+            assert!(names.contains(&"number"), "yaml numbers: {names:?}");
+            assert!(!highlighter.highlights.is_empty(), "yaml has visible tokens");
+        }
+    }
+
+    #[test]
+    fn apache_highlights_directives_blocks_and_quotes() {
+        let mut highlighter = SyntectHighlighter::new("apache").unwrap();
+        highlighter.parse_text(
+            "# rewrite rules\nRewriteEngine On\nRewriteCond %{REQUEST_FILENAME} !-f\nRewriteRule ^(.*)$ index.php [L,QSA]\n<IfModule mod_headers.c>\nHeader set X-Test \"value\"\n</IfModule>\n",
+        );
+        let names: Vec<&str> = highlighter.highlights.iter().map(|(_, name)| *name).collect();
+        assert!(names.contains(&"comment"), "apache comments: {names:?}");
+        assert!(names.contains(&"keyword"), "apache directives: {names:?}");
+        assert!(names.contains(&"tag"), "apache blocks: {names:?}");
+        assert!(names.contains(&"string"), "apache quoted strings: {names:?}");
+        assert!(names.contains(&"escape"), "apache variables: {names:?}");
+        assert!(
+            highlighter.highlights.windows(2).all(|pair| pair[0].0.end <= pair[1].0.start),
+            "highlights stay ordered and non-overlapping"
+        );
+    }
+
+    #[test]
+    fn ini_config_and_properties_highlight_sections_and_pairs() {
+        let mut ini = SyntectHighlighter::new("ini").unwrap();
+        ini.parse_text("[core]\neditor = \"sasori\"\nwidth=1280\ntabs = false\n; note\n");
+        let names: Vec<&str> = ini.highlights.iter().map(|(_, name)| *name).collect();
+        assert!(names.contains(&"type"), "section names: {names:?}");
+        assert!(names.contains(&"property"), "keys: {names:?}");
+        assert!(names.contains(&"operator"), "separators: {names:?}");
+        assert!(names.contains(&"string"), "quoted values: {names:?}");
+        assert!(names.contains(&"number"), "numeric values: {names:?}");
+        assert!(names.contains(&"boolean"), "boolean values: {names:?}");
+        assert!(names.contains(&"comment"), "comments: {names:?}");
+
+        let mut config = SyntectHighlighter::new("config").unwrap();
+        config.parse_text("server {\n  listen 8080;\n  server_name example.com;\n  # proxy\n  proxy_pass http://backend;\n}\n");
+        let names: Vec<&str> = config.highlights.iter().map(|(_, name)| *name).collect();
+        assert!(names.contains(&"keyword"), "directives: {names:?}");
+        assert!(names.contains(&"number"), "numbers: {names:?}");
+        assert!(names.contains(&"constant"), "arguments: {names:?}");
+        assert!(names.contains(&"punctuation"), "braces and semicolons: {names:?}");
+        assert!(names.contains(&"comment"), "comments: {names:?}");
+
+        let mut properties = SyntectHighlighter::new("properties").unwrap();
+        properties.parse_text("! header\napp.name = Sasori\napp.port: 9000\n");
+        let names: Vec<&str> = properties.highlights.iter().map(|(_, name)| *name).collect();
+        assert!(names.contains(&"comment"), "properties comments: {names:?}");
+        assert!(names.contains(&"property"), "properties keys: {names:?}");
+        assert!(names.contains(&"number"), "properties numbers: {names:?}");
+    }
+
+    #[test]
+    fn dockerfile_makefile_and_ignore_files_highlight_common_tokens() {
+        let mut dockerfile = SyntectHighlighter::new("dockerfile").unwrap();
+        dockerfile.parse_text("# image\nFROM rust:1.85 AS build\nENV PORT=$PORT\nRUN cargo build --release\n");
+        let names: Vec<&str> = dockerfile.highlights.iter().map(|(_, name)| *name).collect();
+        assert!(names.contains(&"comment"), "docker comments: {names:?}");
+        assert!(names.contains(&"keyword"), "docker instructions: {names:?}");
+        assert!(names.contains(&"escape"), "docker variables: {names:?}");
+
+        let mut makefile = SyntectHighlighter::new("makefile").unwrap();
+        makefile.parse_text("# build\nall: app\n\tcargo build\n");
+        let names: Vec<&str> = makefile.highlights.iter().map(|(_, name)| *name).collect();
+        assert!(names.contains(&"comment"), "make comments: {names:?}");
+
+        let mut ignore = SyntectHighlighter::new("ignore").unwrap();
+        ignore.parse_text("# outputs\ntarget/\n!important.log\n*.tmp\n");
+        let names: Vec<&str> = ignore.highlights.iter().map(|(_, name)| *name).collect();
+        assert!(names.contains(&"comment"), "ignore comments: {names:?}");
+        assert!(names.contains(&"operator"), "negation and globs: {names:?}");
     }
 
     #[test]
