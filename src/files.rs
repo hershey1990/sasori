@@ -171,7 +171,7 @@ pub struct RepoStatus {
 /// Reads `git status --porcelain` for the workspace root off the UI thread.
 pub fn git_status(root: &str) -> Option<RepoStatus> {
     let output = crate::spawn::command("git")
-        .args(["-C", root, "status", "--porcelain=v1", "-z", "--untracked-files=all"])
+        .args(["--no-optional-locks", "-C", root, "status", "--porcelain=v1", "-z", "--untracked-files=all"])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()

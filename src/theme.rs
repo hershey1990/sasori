@@ -121,6 +121,20 @@ pub mod observed {
     pub const FILES_WARNING: u32 = 0xE5B980;
     /// Highlight for sidebar and split drag handles while hovered or dragged.
     pub const RESIZE_HANDLE: u32 = 0x4A4D52;
+    // Changes inspector and split diff observed in screens 02, 04 and 10-13.
+    pub const CHANGES_SECTION_BG: u32 = 0x1A1C20;
+    pub const CHANGES_CARD_BG: u32 = 0x16171A;
+    pub const CHANGES_ROW_SELECTED: u32 = 0x24262B;
+    pub const CHANGES_FILE_HEADER_BG: u32 = 0x1D1F23;
+    pub const CHANGES_HUNK_BG: u32 = 0x1A1D21;
+    pub const CHANGES_ADDED: u32 = 0x55BC8E;
+    pub const CHANGES_DELETED: u32 = 0xFF9B9B;
+    pub const CHANGES_DIFF_ADDED_BG: u32 = 0x1F3329;
+    pub const CHANGES_DIFF_DELETED_BG: u32 = 0x3A2228;
+    pub const CHANGES_DIFF_ADDED_TEXT: u32 = 0xD4E8D8;
+    pub const CHANGES_DIFF_DELETED_TEXT: u32 = 0xF2D5D9;
+    pub const CHANGES_GUTTER_TEXT: u32 = 0x7F8794;
+    pub const CHANGES_AI_ACCENT: u32 = 0xC3A6E8;
     // Syntax tokens for the native code editor, aligned with the dark palette.
     pub const SYNTAX_COMMENT: u32 = 0x707883;
     pub const SYNTAX_STRING: u32 = 0xA6BD91;

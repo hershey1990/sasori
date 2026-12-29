@@ -66,7 +66,7 @@ pub fn project_favicon(path: &str) -> Option<Favicon> {
 pub fn git_info(path: &str) -> Option<GitInfo> {
     // `--path-format=absolute` keeps a subdirectory's relative common dir comparable to git-dir.
     let output = crate::spawn::command("git")
-        .args(["-C", path, "rev-parse", "--abbrev-ref", "HEAD", "--path-format=absolute", "--git-dir", "--git-common-dir"])
+        .args(["--no-optional-locks", "-C", path, "rev-parse", "--abbrev-ref", "HEAD", "--path-format=absolute", "--git-dir", "--git-common-dir"])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
@@ -91,7 +91,7 @@ fn parse_git_info(output: &str) -> Option<GitInfo> {
 /// Local branches of a project checkout, read off the UI thread.
 pub fn git_branches(path: &str) -> Vec<String> {
     let output = crate::spawn::command("git")
-        .args(["-C", path, "for-each-ref", "--sort=refname", "--format=%(refname:short)", "refs/heads"])
+        .args(["--no-optional-locks", "-C", path, "for-each-ref", "--sort=refname", "--format=%(refname:short)", "refs/heads"])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()

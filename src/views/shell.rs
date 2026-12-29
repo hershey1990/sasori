@@ -7,20 +7,25 @@ use super::icons;
 use super::widgets::{attention, button, color, scrim, status_dot, status_dot_sized};
 use crate::action::ShellAction;
 use crate::files::{self, FsWatcher, LoadedFile, RepoStatus, SaveError, SearchOptions, SearchOutcome, TreeEntry};
+use crate::git::{self, CommitAiProvider, DiffCell, DiffFile, DiffKind, DiffRow, HistoryEntry, RepoChanges};
 use crate::syntax;
 use crate::terminal::{TerminalEvent, TerminalView};
 use crate::theme::{self, declared, observed};
 use gpui::{prelude::FluentBuilder as _, *};
-use gpui_base::input::{Editor, EditorState, Input, InputEditorStyle, InputEvent, InputState, Position, RopeExt as _};
+use gpui_base::input::{
+    Editor, EditorState, Input, InputEditorStyle, InputEvent, InputState, Position, RopeExt as _, Textarea, TextareaState,
+};
 use sasori_domain::{
-    AgentState, AgentStatus, Change, ConnectionState, DEFAULT_EDITOR_WIDTH, DEFAULT_FILES_WIDTH, DEFAULT_SEARCH_WIDTH,
-    DEFAULT_SIDEBAR_WIDTH, PaneNode, SplitAxis, Tab, Terminal, TerminalId, TerminalStore, Workspace, WORKSPACE_DOC,
+    AgentState, AgentStatus, Change, ConnectionState, DEFAULT_CHANGES_WIDTH, DEFAULT_EDITOR_WIDTH, DEFAULT_FILES_WIDTH,
+    DEFAULT_SEARCH_WIDTH, DEFAULT_SIDEBAR_WIDTH, PaneNode, SplitAxis, Tab, Terminal, TerminalId, TerminalStore, Workspace,
+    WORKSPACE_DOC,
 };
 use sasori_protocol::{Core, Session, SessionEvent};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 const SIZE_HINT: (u16, u16) = (120, 40);
@@ -243,6 +248,7 @@ struct EditorBar {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum InspectorMode {
     Files,
+    Changes,
     Search,
 }
 
@@ -348,6 +354,132 @@ impl FilesState {
             watched_dirs: HashSet::new(),
             watch_task: None,
         }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ChangeSelection {
+    rel: String,
+    staged: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ChangesTab {
+    Changes,
+    History,
+}
+
+enum DiffState {
+    Empty,
+    Loading,
+    Ready(DiffFile),
+    Error(String),
+    Cancelled,
+}
+
+enum HistoryState {
+    Idle,
+    Loading,
+    Ready(Vec<HistoryEntry>),
+    Error(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ChangeOp {
+    Stage,
+    Unstage,
+    StageAll,
+    UnstageAll,
+    Commit,
+    CommitPush,
+    Push,
+}
+
+impl ChangeOp {
+    fn busy_label(self) -> &'static str {
+        match self {
+            Self::Stage | Self::Unstage => "Staging.",
+            Self::StageAll | Self::UnstageAll => "Staging all.",
+            Self::Commit => "Committing.",
+            Self::CommitPush => "Committing and pushing.",
+            Self::Push => "Pushing.",
+        }
+    }
+}
+
+enum ChangeOpOutcome {
+    Ok,
+    Message(String),
+    Err(String),
+    CommitPush(git::CommitPushResult),
+}
+
+enum AiState {
+    Idle,
+    Working,
+    Ready,
+    Error,
+}
+
+struct ChangesState {
+    root: Option<String>,
+    status_generation: u64,
+    status: Option<RepoChanges>,
+    status_loaded: bool,
+    absent: bool,
+    tab: ChangesTab,
+    selected: Option<ChangeSelection>,
+    center_open: bool,
+    diff_generation: u64,
+    diff: DiffState,
+    history_generation: u64,
+    history: HistoryState,
+    message_input: Option<Entity<TextareaState>>,
+    message: String,
+    provider: CommitAiProvider,
+    provider_menu_open: bool,
+    ai_generation: u64,
+    ai_cancel: Option<Arc<AtomicBool>>,
+    ai: AiState,
+    op: Option<ChangeOp>,
+    op_generation: u64,
+    error: Option<String>,
+    success: Option<String>,
+    commit_menu_open: bool,
+}
+
+impl ChangesState {
+    fn new() -> Self {
+        Self {
+            root: None,
+            status_generation: 0,
+            status: None,
+            status_loaded: false,
+            absent: false,
+            tab: ChangesTab::Changes,
+            selected: None,
+            center_open: false,
+            diff_generation: 0,
+            diff: DiffState::Empty,
+            history_generation: 0,
+            history: HistoryState::Idle,
+            message_input: None,
+            message: String::new(),
+            provider: CommitAiProvider::Local,
+            provider_menu_open: false,
+            ai_generation: 0,
+            ai_cancel: None,
+            ai: AiState::Idle,
+            op: None,
+            op_generation: 0,
+            error: None,
+            success: None,
+            commit_menu_open: false,
+        }
+    }
+
+    fn busy(&self) -> bool {
+        self.op.is_some() || matches!(self.ai, AiState::Working)
     }
 }
 
@@ -557,6 +689,7 @@ enum Command {
     EditorReload,
     CloseEditor,
     NewScratchFile,
+    ShowChanges,
     Refresh,
 }
 
@@ -584,6 +717,7 @@ impl Command {
         Command::EditorReload,
         Command::CloseEditor,
         Command::NewScratchFile,
+        Command::ShowChanges,
         Command::Refresh,
     ];
 
@@ -611,6 +745,7 @@ impl Command {
             Self::EditorReload => "Reload open file",
             Self::CloseEditor => "Close editor",
             Self::NewScratchFile => "New scratch file",
+            Self::ShowChanges => "Show changes (git)",
             Self::Refresh => "Refresh workspace",
         }
     }
@@ -639,6 +774,7 @@ impl Command {
             Self::EditorReload => "",
             Self::CloseEditor => "",
             Self::NewScratchFile => "",
+            Self::ShowChanges => "",
             Self::Refresh => "",
         }
     }
@@ -667,6 +803,7 @@ impl Command {
             Self::EditorReload => "reload refresh open file editor",
             Self::CloseEditor => "close editor file panel",
             Self::NewScratchFile => "new scratch file note editor tmp",
+            Self::ShowChanges => "changes git diff stage commit history changes",
             Self::Refresh => "refresh reload workspace",
         }
     }
@@ -726,6 +863,7 @@ pub struct Shell {
     files_menu: Option<FilesMenu>,
     files_clipboard: Option<FileClipboard>,
     files: FilesState,
+    changes: ChangesState,
     focus: FocusHandle,
     _window_observers: Vec<Subscription>,
 }
@@ -784,6 +922,7 @@ impl Shell {
             files_menu: None,
             files_clipboard: None,
             files: FilesState::new(),
+            changes: ChangesState::new(),
             focus,
             _window_observers: Vec::new(),
         };
@@ -1006,6 +1145,7 @@ impl Shell {
 
     fn select_space(&mut self, space_id: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.selector_open = false;
+        self.changes.center_open = false;
         if self.workspace.select_space(space_id) {
             self.last_focused_terminal = None;
             self.rebuild_sidebar();
@@ -1016,6 +1156,7 @@ impl Shell {
     }
 
     fn select_tab(&mut self, space_id: &str, tab_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.changes.center_open = false;
         if self.workspace.select_tab(space_id, tab_id) {
             self.tab_menu_open = false;
             self.last_focused_terminal = None;
@@ -1726,6 +1867,7 @@ impl Shell {
             Command::EditorReload => self.request_reload_open_file(window, cx),
             Command::CloseEditor => self.close_open_file(window, cx),
             Command::NewScratchFile => self.create_scratch_file(window, cx),
+            Command::ShowChanges => self.open_changes(window, cx),
             Command::Refresh => self.refresh_after_activation(window, cx),
         }
     }
@@ -1833,7 +1975,12 @@ impl Shell {
 
     fn root_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if event.keystroke.key == "escape" {
-            if self.palette.is_some() {
+            if self.changes.provider_menu_open || self.changes.commit_menu_open {
+                self.changes.provider_menu_open = false;
+                self.changes.commit_menu_open = false;
+                cx.notify();
+                cx.stop_propagation();
+            } else if self.palette.is_some() {
                 self.close_palette(window, cx);
                 cx.stop_propagation();
             } else if self.prompt.is_some() {
@@ -1930,6 +2077,7 @@ impl Shell {
     fn inspector_width(&self, viewport: f32) -> f32 {
         let (stored, default) = match self.files.mode {
             InspectorMode::Search => (self.workspace.search_width, DEFAULT_SEARCH_WIDTH),
+            InspectorMode::Changes => (self.workspace.changes_width, DEFAULT_CHANGES_WIDTH),
             InspectorMode::Files => (self.workspace.files_width, DEFAULT_FILES_WIDTH),
         };
         let stored = if stored.is_finite() && stored > 0.0 { stored } else { default };
@@ -1940,6 +2088,7 @@ impl Shell {
     fn set_inspector_width(&mut self, width: f32) {
         match self.files.mode {
             InspectorMode::Search => self.workspace.search_width = width,
+            InspectorMode::Changes => self.workspace.changes_width = width,
             InspectorMode::Files => self.workspace.files_width = width,
         }
     }
@@ -1949,6 +2098,10 @@ impl Shell {
             InspectorMode::Search => {
                 let stored = self.workspace.search_width;
                 if stored.is_finite() && stored > 0.0 { stored } else { DEFAULT_SEARCH_WIDTH }
+            }
+            InspectorMode::Changes => {
+                let stored = self.workspace.changes_width;
+                if stored.is_finite() && stored > 0.0 { stored } else { DEFAULT_CHANGES_WIDTH }
             }
             InspectorMode::Files => {
                 let stored = self.workspace.files_width;
@@ -2032,18 +2185,22 @@ impl Shell {
         if self.files.mode == InspectorMode::Search && self.files.search_input.is_none() {
             self.ensure_search_inputs(window, cx);
         }
+        if self.files.mode == InspectorMode::Changes {
+            self.ensure_changes_message_input(window, cx);
+        }
     }
 
     fn reset_files_root(&mut self, root: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         self.files.generation = self.files.generation.wrapping_add(1);
         self.files.git_generation = self.files.git_generation.wrapping_add(1);
         self.files.search_generation = self.files.search_generation.wrapping_add(1);
-        self.files.root = root;
+        self.files.root = root.clone();
         self.files.nodes.clear();
         self.files.expanded.clear();
         self.files.rows.clear();
         self.files.tree_list.reset(0);
         self.files.git = RepoStatus::default();
+        self.reset_changes_root(root, window, cx);
         self.files.search_status = SearchStatus::Idle;
         self.files.search_rows.clear();
         self.files.search_list.reset(0);
@@ -2264,6 +2421,7 @@ impl Shell {
     }
 
     fn load_git_status(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.load_changes_status(window, cx);
         self.files.git_generation = self.files.git_generation.wrapping_add(1);
         let generation = self.files.git_generation;
         let Some(root) = self.files.root.clone() else {
@@ -2284,6 +2442,411 @@ impl Shell {
             });
         })
         .detach();
+    }
+
+    fn reset_changes_root(&mut self, root: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.changes.status_generation = self.changes.status_generation.wrapping_add(1);
+        self.changes.diff_generation = self.changes.diff_generation.wrapping_add(1);
+        self.changes.history_generation = self.changes.history_generation.wrapping_add(1);
+        self.changes.op_generation = self.changes.op_generation.wrapping_add(1);
+        self.changes.ai_generation = self.changes.ai_generation.wrapping_add(1);
+        if let Some(cancel) = self.changes.ai_cancel.take() {
+            cancel.store(true, Ordering::Release);
+        }
+        self.changes.root = root;
+        self.changes.status = None;
+        self.changes.status_loaded = false;
+        self.changes.absent = false;
+        self.changes.selected = None;
+        self.changes.center_open = false;
+        self.changes.diff = DiffState::Empty;
+        self.changes.history = HistoryState::Idle;
+        self.changes.ai = AiState::Idle;
+        self.changes.op = None;
+        self.changes.error = None;
+        self.changes.success = None;
+        self.changes.provider_menu_open = false;
+        self.changes.commit_menu_open = false;
+        self.changes.message.clear();
+        if let Some(input) = self.changes.message_input.clone() {
+            input.update(cx, |state, cx| state.set_value("", window, cx));
+        }
+    }
+
+    fn open_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.selector_open = false;
+        self.tab_menu_open = false;
+        if !self.workspace.files_visible {
+            self.workspace.files_visible = true;
+            self.persist_workspace(window, cx);
+        }
+        self.files.mode = InspectorMode::Changes;
+        self.ensure_changes_message_input(window, cx);
+        self.sync_files_panel(window, cx);
+        if !self.changes.status_loaded && self.changes.root.is_some() {
+            self.load_changes_status(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn show_changes_tab(&mut self, tab: ChangesTab, window: &mut Window, cx: &mut Context<Self>) {
+        self.changes.tab = tab;
+        if tab == ChangesTab::History {
+            self.load_changes_history(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn ensure_changes_message_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.changes.message_input.is_some() {
+            return;
+        }
+        let input = cx.new(|cx| {
+            let mut state = TextareaState::new(window, cx).placeholder("Enter commit message");
+            state.set_auto_grow(2, 6, cx);
+            state.set_editor_style(search_input_style());
+            state
+        });
+        cx.subscribe_in(&input, window, |this, input, event: &InputEvent, _, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.changes.message = input.read(cx).value().to_string();
+                cx.notify();
+            }
+        })
+        .detach();
+        if !self.changes.message.is_empty() {
+            let value = self.changes.message.clone();
+            input.update(cx, |state, cx| state.set_value(value, window, cx));
+        }
+        self.changes.message_input = Some(input);
+    }
+
+    fn changes_message(&self, cx: &mut Context<Self>) -> String {
+        self.changes
+            .message_input
+            .as_ref()
+            .map(|input| input.read(cx).value().to_string())
+            .unwrap_or_else(|| self.changes.message.clone())
+    }
+
+    fn load_changes_status(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.changes.status_generation = self.changes.status_generation.wrapping_add(1);
+        let generation = self.changes.status_generation;
+        let Some(root) = self.changes.root.clone() else {
+            self.changes.status = None;
+            self.changes.status_loaded = true;
+            self.changes.absent = true;
+            self.changes.selected = None;
+            self.changes.center_open = false;
+            self.changes.diff = DiffState::Empty;
+            return;
+        };
+        let task = cx.background_executor().spawn(async move { git::status(&root) });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.changes.status_generation != generation {
+                    return;
+                }
+                this.changes.status_loaded = true;
+                this.changes.absent = result.is_none();
+                this.changes.status = result;
+                let mut reload_diff = false;
+                if let Some(selection) = this.changes.selected.clone() {
+                    let present = this
+                        .changes
+                        .status
+                        .as_ref()
+                        .is_some_and(|repo| repo.entry(&selection.rel, selection.staged).is_some());
+                    if !present {
+                        this.changes.selected = None;
+                        this.changes.center_open = false;
+                        this.changes.diff = DiffState::Empty;
+                    } else if this.changes.center_open {
+                        reload_diff = true;
+                    }
+                }
+                if reload_diff {
+                    this.load_change_diff(window, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn load_changes_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.changes.history_generation = self.changes.history_generation.wrapping_add(1);
+        let generation = self.changes.history_generation;
+        let Some(root) = self.changes.root.clone() else {
+            self.changes.history = HistoryState::Ready(Vec::new());
+            return;
+        };
+        self.changes.history = HistoryState::Loading;
+        let task = cx.background_executor().spawn(async move { git::history(&root) });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |this, _, cx| {
+                if this.changes.history_generation != generation {
+                    return;
+                }
+                this.changes.history = match result {
+                    Ok(entries) => HistoryState::Ready(entries),
+                    Err(error) => HistoryState::Error(error),
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn select_change(&mut self, rel: String, staged: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.changes.selected = Some(ChangeSelection { rel, staged });
+        self.changes.center_open = true;
+        self.changes.error = None;
+        self.load_change_diff(window, cx);
+    }
+
+    fn load_change_diff(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.changes.diff_generation = self.changes.diff_generation.wrapping_add(1);
+        let generation = self.changes.diff_generation;
+        let Some(root) = self.changes.root.clone() else { return };
+        let Some(selection) = self.changes.selected.clone() else {
+            self.changes.diff = DiffState::Empty;
+            cx.notify();
+            return;
+        };
+        self.changes.diff = DiffState::Loading;
+        let rel = selection.rel.clone();
+        let staged = selection.staged;
+        let task = cx.background_executor().spawn(async move { git::diff(&root, &rel, staged) });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |this, _, cx| {
+                if this.changes.diff_generation != generation {
+                    return;
+                }
+                this.changes.diff = match result {
+                    Ok(file) => DiffState::Ready(file),
+                    Err(message) => DiffState::Error(message),
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn cancel_change_diff(&mut self, cx: &mut Context<Self>) {
+        self.changes.diff_generation = self.changes.diff_generation.wrapping_add(1);
+        if self.changes.selected.is_some() {
+            self.changes.diff = DiffState::Cancelled;
+            cx.notify();
+        }
+    }
+
+    fn start_stage_toggle(&mut self, rel: String, staged: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if staged {
+            self.start_change_op(ChangeOp::Unstage, Some(rel), window, cx);
+        } else {
+            self.start_change_op(ChangeOp::Stage, Some(rel), window, cx);
+        }
+    }
+
+    fn start_stage_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let has_unstaged = self.changes.status.as_ref().is_some_and(|repo| repo.unstaged_count() > 0);
+        let op = if has_unstaged { ChangeOp::StageAll } else { ChangeOp::UnstageAll };
+        self.start_change_op(op, None, window, cx);
+    }
+
+    fn start_change_op(&mut self, op: ChangeOp, rel: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.changes.busy() {
+            return;
+        }
+        let Some(root) = self.changes.root.clone() else {
+            self.changes.error = Some("No project folder in this space.".to_owned());
+            cx.notify();
+            return;
+        };
+        let message = self.changes_message(cx);
+        if matches!(op, ChangeOp::Commit | ChangeOp::CommitPush) {
+            if message.trim().is_empty() {
+                self.changes.error = Some("Enter a commit message.".to_owned());
+                cx.notify();
+                return;
+            }
+            let has_staged = self.changes.status.as_ref().is_some_and(|repo| repo.staged_count() > 0);
+            if !has_staged {
+                self.changes.error = Some("Stage files before committing.".to_owned());
+                cx.notify();
+                return;
+            }
+        }
+        let branch = self.changes.status.as_ref().and_then(|repo| repo.branch.clone());
+        let publish = self.changes.status.as_ref().is_some_and(|repo| repo.upstream.is_none());
+        self.changes.op_generation = self.changes.op_generation.wrapping_add(1);
+        let generation = self.changes.op_generation;
+        self.changes.op = Some(op);
+        self.changes.error = None;
+        self.changes.success = None;
+        self.changes.commit_menu_open = false;
+        self.changes.provider_menu_open = false;
+        let background_op = op;
+        let background_rel = rel.clone();
+        let background_message = message;
+        let background_branch = branch;
+        let task = cx.background_executor().spawn(async move {
+            match background_op {
+                ChangeOp::Stage => match background_rel.as_deref().map(|rel| (rel, git::stage(&root, rel))) {
+                    Some((_, Ok(()))) => ChangeOpOutcome::Ok,
+                    Some((_, Err(error))) => ChangeOpOutcome::Err(error),
+                    None => ChangeOpOutcome::Err("No file selected.".to_owned()),
+                },
+                ChangeOp::Unstage => match background_rel.as_deref().map(|rel| (rel, git::unstage(&root, rel))) {
+                    Some((_, Ok(()))) => ChangeOpOutcome::Ok,
+                    Some((_, Err(error))) => ChangeOpOutcome::Err(error),
+                    None => ChangeOpOutcome::Err("No file selected.".to_owned()),
+                },
+                ChangeOp::StageAll => git::stage_all(&root).map(|()| ChangeOpOutcome::Ok).unwrap_or_else(ChangeOpOutcome::Err),
+                ChangeOp::UnstageAll => git::unstage_all(&root).map(|()| ChangeOpOutcome::Ok).unwrap_or_else(ChangeOpOutcome::Err),
+                ChangeOp::Commit => match git::commit(&root, &background_message) {
+                    Ok(hash) => ChangeOpOutcome::Message(format!("Committed {hash}.")),
+                    Err(error) => ChangeOpOutcome::Err(error),
+                },
+                ChangeOp::CommitPush => ChangeOpOutcome::CommitPush(git::commit_and_push(
+                    &root,
+                    &background_message,
+                    background_branch.as_deref(),
+                    publish,
+                )),
+                ChangeOp::Push => git::push(&root, background_branch.as_deref(), publish)
+                    .map(|()| ChangeOpOutcome::Ok)
+                    .unwrap_or_else(ChangeOpOutcome::Err),
+            }
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let outcome = task.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.changes.op_generation != generation {
+                    return;
+                }
+                this.changes.op = None;
+                let mut committed = false;
+                match outcome {
+                    ChangeOpOutcome::Ok => {
+                        this.changes.success = Some(match op {
+                            ChangeOp::Push => "Pushed.".to_owned(),
+                            _ => "Updated staging area.".to_owned(),
+                        });
+                    }
+                    ChangeOpOutcome::Message(message) => {
+                        committed = true;
+                        this.changes.success = Some(message);
+                    }
+                    ChangeOpOutcome::Err(error) => {
+                        this.changes.error = Some(error);
+                    }
+                    ChangeOpOutcome::CommitPush(result) => {
+                        if let Some(hash) = result.committed.clone() {
+                            committed = true;
+                            if result.pushed {
+                                this.changes.success = Some(format!("Committed {hash} and pushed."));
+                            } else {
+                                this.changes.error = Some(format!(
+                                    "Committed {hash}, but push failed: {}. The commit is kept; try Publish again.",
+                                    result.error.unwrap_or_else(|| "unknown push error".to_owned())
+                                ));
+                            }
+                        } else {
+                            this.changes.error = Some(result.error.unwrap_or_else(|| "Commit failed.".to_owned()));
+                        }
+                    }
+                }
+                if committed {
+                    this.changes.message.clear();
+                    if let Some(input) = this.changes.message_input.clone() {
+                        input.update(cx, |state, cx| state.set_value("", window, cx));
+                    }
+                    this.changes.ai = AiState::Idle;
+                    this.changes.selected = None;
+                    this.changes.center_open = false;
+                    this.changes.diff = DiffState::Empty;
+                }
+                this.load_changes_status(window, cx);
+                this.load_changes_history(window, cx);
+                if let Some(success) = this.changes.success.clone() {
+                    this.notice = Some(success.into());
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn request_ai_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.changes.busy() {
+            return;
+        }
+        let Some(root) = self.changes.root.clone() else {
+            self.changes.error = Some("No project folder in this space.".to_owned());
+            cx.notify();
+            return;
+        };
+        let has_staged = self.changes.status.as_ref().is_some_and(|repo| repo.staged_count() > 0);
+        if !has_staged {
+            self.changes.error = Some("Stage files before generating a commit message.".to_owned());
+            cx.notify();
+            return;
+        }
+        let provider = self.changes.provider;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.changes.ai_generation = self.changes.ai_generation.wrapping_add(1);
+        let generation = self.changes.ai_generation;
+        self.changes.ai_cancel = Some(cancel.clone());
+        self.changes.ai = AiState::Working;
+        self.changes.error = None;
+        self.changes.provider_menu_open = false;
+        let task = cx.background_executor().spawn(async move { git::generate_commit_message(&root, provider, cancel) });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.changes.ai_generation != generation {
+                    return;
+                }
+                this.changes.ai_cancel = None;
+                match result {
+                    Ok(message) => {
+                        this.changes.ai = AiState::Ready;
+                        this.changes.message = message.clone();
+                        if let Some(input) = this.changes.message_input.clone() {
+                            input.update(cx, |state, cx| state.set_value(message, window, cx));
+                        }
+                    }
+                    Err(error) if error == "Generation cancelled." => {
+                        this.changes.ai = AiState::Idle;
+                    }
+                    Err(error) => {
+                        this.changes.ai = AiState::Error;
+                        this.changes.error = Some(error);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn cancel_ai_message(&mut self, cx: &mut Context<Self>) {
+        if let Some(cancel) = self.changes.ai_cancel.take() {
+            cancel.store(true, Ordering::Release);
+        }
+        self.changes.ai_generation = self.changes.ai_generation.wrapping_add(1);
+        self.changes.ai = AiState::Idle;
+        cx.notify();
     }
 
     fn ensure_search_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3644,6 +4207,7 @@ impl Shell {
         let width = self.inspector_width(viewport);
         let content: AnyElement = match self.files.mode {
             InspectorMode::Search => self.search_panel(window, cx).into_any_element(),
+            InspectorMode::Changes => self.changes_panel(window, cx).into_any_element(),
             InspectorMode::Files => self.files_tree_panel(cx).into_any_element(),
         };
         let handle = self.resize_handle(SidebarEdge::Right, cx);
@@ -3662,6 +4226,907 @@ impl Shell {
                 .child(self.inspector_nav(cx))
                 .child(handle),
         )
+    }
+
+    fn changes_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        self.ensure_changes_message_input(window, cx);
+        let total = self.changes.status.as_ref().map(|repo| repo.entries.len()).unwrap_or(0);
+        let tab = self.changes.tab;
+        let mut tabs = div()
+            .flex()
+            .flex_none()
+            .items_stretch()
+            .h(px(FILES_HEADER_HEIGHT))
+            .border_b_1()
+            .border_color(color(observed::BORDER))
+            .bg(color(observed::FILES_PANEL_BG));
+        for (kind, label, id) in [
+            (ChangesTab::Changes, format!("Changes ({total})"), "changes-tab-changes"),
+            (ChangesTab::History, "History".to_owned(), "changes-tab-history"),
+        ] {
+            let selected = tab == kind;
+            tabs = tabs.child(
+                div()
+                    .id(id)
+                    .debug_selector(move || id.to_owned())
+                    .flex()
+                    .flex_1()
+                    .h_full()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .when(selected, |item| {
+                        item.bg(color(observed::FILES_NAV_ACTIVE)).border_b_2().border_color(color(observed::TAB_ACTIVE_INDICATOR))
+                    })
+                    .when(!selected, |item| {
+                        item.hover(|style| style.bg(color(observed::FILES_ROW_HOVER)))
+                    })
+                    .text_size(px(12.0))
+                    .font_weight(if selected { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
+                    .text_color(color(if selected { observed::FILES_TITLE } else { observed::FILES_NAV_ICON }))
+                    .on_click(cx.listener(move |this, _, window, cx| this.show_changes_tab(kind, window, cx)))
+                    .child(label),
+            );
+        }
+        let body = match tab {
+            ChangesTab::Changes => self.changes_tab_body(window, cx),
+            ChangesTab::History => self.history_tab_body(window, cx),
+        };
+        div().flex().flex_col().flex_1().min_h_0().child(tabs).child(body)
+    }
+
+    fn changes_tab_body(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> Div {
+        if let Some(input) = self.changes.message_input.clone() {
+            self.changes.message = input.read(cx).value().to_string();
+        }
+        if self.changes.root.is_none() {
+            return inspector_message("No project folder in this space.", Some("Add a folder with + to see its changes."), observed::TEXT_MUTED);
+        }
+        if !self.changes.status_loaded {
+            return inspector_message("Loading changes.", None, observed::FILES_TREE_MUTED);
+        }
+        let Some(repo) = self.changes.status.clone() else {
+            return inspector_message("Not a git repository.", Some("Changes and commits need a git checkout."), observed::TEXT_MUTED);
+        };
+        let staged: Vec<_> = repo.staged().cloned().collect();
+        let unstaged: Vec<_> = repo.unstaged().cloned().collect();
+        let busy = self.changes.busy();
+        let op = self.changes.op;
+        let mut body = div().flex().flex_col().flex_1().min_h_0();
+        if let Some(op) = op {
+            body = body.child(
+                div()
+                    .id("changes-busy")
+                    .debug_selector(|| "changes-busy".to_owned())
+                    .flex_none()
+                    .px(px(10.0))
+                    .py(px(4.0))
+                    .text_size(px(10.5))
+                    .text_color(color(observed::STATUS_WORKING))
+                    .child(op.busy_label()),
+            );
+        }
+        body = body.child(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_between()
+                .h(px(30.0))
+                .px(px(10.0))
+                .text_size(px(11.0))
+                .child(div().text_color(color(observed::FILES_TITLE)).child("Uncommitted"))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(div().text_color(color(observed::CHANGES_ADDED)).child(format!("+{}", repo.total_added())))
+                        .child(div().text_color(color(observed::CHANGES_DELETED)).child(format!("-{}", repo.total_deleted()))),
+                ),
+        );
+        let has_unstaged = !unstaged.is_empty();
+        let can_stage_all = !busy && (has_unstaged || !staged.is_empty());
+        let stage_label = if has_unstaged { "Stage all" } else { "Unstage all" };
+        body = body.child(
+            div().flex().flex_none().items_center().h(px(30.0)).px(px(10.0)).child(
+                div()
+                    .id("changes-stage-all")
+                    .debug_selector(|| "changes-stage-all".to_owned())
+                    .flex()
+                    .items_center()
+                    .h(px(24.0))
+                    .px(px(8.0))
+                    .rounded(px(4.0))
+                    .border_1()
+                    .border_color(color(observed::BORDER))
+                    .bg(color(observed::CHANGES_SECTION_BG))
+                    .text_size(px(11.0))
+                    .text_color(color(if can_stage_all { observed::FILES_TITLE } else { observed::TEXT_MUTED }))
+                    .when(can_stage_all, |button| {
+                        button
+                            .cursor_pointer()
+                            .hover(|style| style.bg(color(observed::SURFACE_SELECTED)))
+                            .on_click(cx.listener(|this, _, window, cx| this.start_stage_all(window, cx)))
+                    })
+                    .child(stage_label),
+            ),
+        );
+
+        let mut list = div().id("changes-lists").flex().flex_col().flex_1().min_h_0().overflow_y_scroll();
+        if staged.is_empty() && unstaged.is_empty() {
+            list = list.child(inspector_message("No uncommitted changes.", Some("The working tree is clean."), observed::FILES_TREE_MUTED));
+        } else {
+            for (label, is_staged, entries) in [("STAGED", true, staged), ("UNSTAGED", false, unstaged)] {
+                let count = entries.len();
+                list = list.child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(px(6.0))
+                        .h(px(24.0))
+                        .px(px(10.0))
+                        .text_size(px(10.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(color(observed::FILES_TREE_MUTED))
+                        .child(label)
+                        .child(div().text_color(color(observed::SEARCH_LINE_NUMBER)).child(count.to_string())),
+                );
+                for entry in entries {
+                    let rel = entry.rel.clone();
+                    let name = entry.name().to_owned();
+                    let selected = self.changes.selected == Some(ChangeSelection { rel: rel.clone(), staged: is_staged });
+                    let (added, deleted) = if is_staged {
+                        (entry.staged_added, entry.staged_deleted)
+                    } else {
+                        (entry.unstaged_added, entry.unstaged_deleted)
+                    };
+                    let side = if is_staged { "staged" } else { "unstaged" };
+                    let row_id = format!("change-row-{side}-{rel}");
+                    let row_selector = row_id.clone();
+                    let toggle_id = format!("change-toggle-{side}-{rel}");
+                    let toggle_selector = toggle_id.clone();
+                    let rel_for_select = rel.clone();
+                    let rel_for_toggle = rel.clone();
+                    let toggle = div()
+                        .id(SharedString::from(toggle_id))
+                        .debug_selector(move || toggle_selector.clone())
+                        .flex_none()
+                        .size(px(13.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(2.0))
+                        .border_1()
+                        .border_color(color(if is_staged { observed::FILES_NAV_ICON_ACTIVE } else { observed::FILES_TREE_MUTED }))
+                        .when(is_staged, |check| check.bg(color(observed::FILES_NAV_ACTIVE)))
+                        .when(!busy, |check| check.cursor_pointer())
+                        .when(!busy, |check| {
+                            check.on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.start_stage_toggle(rel_for_toggle.clone(), is_staged, window, cx);
+                            }))
+                        })
+                        .when(is_staged, |check| {
+                            check.child(
+                                div()
+                                    .text_size(px(9.0))
+                                    .line_height(relative(1.0))
+                                    .text_color(color(observed::FILES_TITLE))
+                                    .child("✓"),
+                            )
+                        });
+                    list = list.child(
+                        div()
+                            .id(SharedString::from(row_id))
+                            .debug_selector(move || row_selector.clone())
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap(px(6.0))
+                            .h(px(26.0))
+                            .pl(px(10.0))
+                            .pr(px(8.0))
+                            .cursor_pointer()
+                            .when(selected, |row| row.bg(color(observed::CHANGES_ROW_SELECTED)))
+                            .when(!selected, |row| row.hover(|style| style.bg(color(observed::FILES_ROW_HOVER))))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.select_change(rel_for_select.clone(), is_staged, window, cx);
+                            }))
+                            .child(file_icon(&name))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(12.0))
+                                    .text_color(color(if selected { observed::FILES_TITLE } else { observed::FILES_TREE_TEXT }))
+                                    .child(name),
+                            )
+                            .child(change_stats(added, deleted))
+                            .child(toggle),
+                    );
+                }
+            }
+        }
+        body = body.child(list);
+
+        let branch = repo.branch.clone().unwrap_or_else(|| "detached HEAD".to_owned());
+        let publish_label = if repo.upstream.is_none() { "Publish" } else { "Push" };
+        let can_push = !busy && (repo.upstream.is_some() || repo.branch.is_some());
+        let mut divergence = String::new();
+        if repo.ahead > 0 {
+            divergence.push_str(&format!("↑{} ", repo.ahead));
+        }
+        if repo.behind > 0 {
+            divergence.push_str(&format!("↓{}", repo.behind));
+        }
+        let mut branch_bar = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(6.0))
+            .h(px(32.0))
+            .px(px(10.0))
+            .border_t_1()
+            .border_b_1()
+            .border_color(color(observed::BORDER))
+            .bg(color(observed::CHANGES_SECTION_BG))
+            .text_size(px(11.0))
+            .child(icons::icon(icons::BRANCH, 11.0, 13.0, color(observed::FILES_NAV_ICON)))
+            .child(div().flex_1().min_w_0().truncate().text_color(color(observed::FILES_TREE_TEXT)).child(branch));
+        if !divergence.is_empty() {
+            branch_bar = branch_bar.child(div().flex_none().text_color(color(observed::FILES_TREE_MUTED)).child(divergence));
+        }
+        branch_bar = branch_bar.child(
+            div()
+                .id("changes-publish")
+                .debug_selector(|| "changes-publish".to_owned())
+                .flex()
+                .flex_none()
+                .items_center()
+                .h(px(22.0))
+                .px(px(8.0))
+                .rounded(px(4.0))
+                .border_1()
+                .border_color(color(observed::BORDER))
+                .text_size(px(10.5))
+                .text_color(color(if can_push { observed::FILES_TITLE } else { observed::TEXT_MUTED }))
+                .when(can_push, |button| {
+                    button
+                        .cursor_pointer()
+                        .hover(|style| style.bg(color(observed::SURFACE_SELECTED)))
+                        .on_click(cx.listener(|this, _, window, cx| this.start_change_op(ChangeOp::Push, None, window, cx)))
+                })
+                .child(publish_label),
+        );
+        body = body.child(branch_bar);
+
+        let message = self.changes_message(cx);
+        let staged_count = repo.staged_count();
+        let can_commit = !busy && staged_count > 0 && !message.trim().is_empty();
+        let mut commit_section = div()
+            .flex()
+            .flex_none()
+            .flex_col()
+            .gap(px(6.0))
+            .px(px(8.0))
+            .py(px(8.0))
+            .bg(color(observed::CHANGES_CARD_BG));
+        if let Some(error) = &self.changes.error {
+            commit_section = commit_section.child(
+                div()
+                    .id("changes-error")
+                    .debug_selector(|| "changes-error".to_owned())
+                    .text_size(px(10.5))
+                    .line_height(relative(1.35))
+                    .text_color(color(observed::FILES_ERROR))
+                    .child(error.clone()),
+            );
+        }
+        if let Some(success) = &self.changes.success {
+            commit_section = commit_section.child(
+                div()
+                    .id("changes-success")
+                    .debug_selector(|| "changes-success".to_owned())
+                    .text_size(px(10.5))
+                    .line_height(relative(1.35))
+                    .text_color(color(observed::CHANGES_ADDED))
+                    .child(success.clone()),
+            );
+        }
+        if matches!(self.changes.ai, AiState::Working) {
+            commit_section = commit_section.child(
+                div()
+                    .id("changes-ai-status")
+                    .debug_selector(|| "changes-ai-status".to_owned())
+                    .text_size(px(10.5))
+                    .text_color(color(observed::CHANGES_AI_ACCENT))
+                    .child(format!("Generating commit message with {}…", self.changes.provider.label())),
+            );
+        } else if matches!(self.changes.ai, AiState::Ready) {
+            commit_section = commit_section.child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(color(observed::FILES_TREE_MUTED))
+                    .child("Draft ready — review it before committing."),
+            );
+        }
+        if let Some(input) = &self.changes.message_input {
+            commit_section = commit_section.child(
+                div()
+                    .id("changes-message")
+                    .debug_selector(|| "changes-message".to_owned())
+                    .flex()
+                    .w_full()
+                    .min_h(px(64.0))
+                    .px(px(8.0))
+                    .py(px(6.0))
+                    .rounded(px(4.0))
+                    .border_1()
+                    .border_color(color(observed::BORDER))
+                    .bg(color(observed::SEARCH_INPUT_BG))
+                    .child(div().w_full().child(Textarea::new(input))),
+            );
+        }
+        if self.changes.provider_menu_open {
+            let mut menu = div()
+                .id("changes-provider-menu")
+                .debug_selector(|| "changes-provider-menu".to_owned())
+                .flex()
+                .flex_col()
+                .rounded(px(4.0))
+                .border_1()
+                .border_color(color(observed::BORDER))
+                .bg(color(observed::SURFACE_STATUS))
+                .p(px(3.0));
+            for provider in CommitAiProvider::ALL {
+                let provider = *provider;
+                let selected = self.changes.provider == provider;
+                let id = format!("changes-provider-{}", provider.id());
+                let selector = id.clone();
+                menu = menu.child(
+                    div()
+                        .id(SharedString::from(id))
+                        .debug_selector(move || selector.clone())
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .h(px(24.0))
+                        .px(px(6.0))
+                        .rounded(px(3.0))
+                        .cursor_pointer()
+                        .when(selected, |row| row.bg(color(observed::SURFACE_SELECTED)))
+                        .hover(|style| style.bg(color(observed::SURFACE_SELECTED)))
+                        .text_size(px(11.0))
+                        .text_color(color(observed::FILES_TITLE))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.changes.provider = provider;
+                            this.changes.provider_menu_open = false;
+                            cx.notify();
+                        }))
+                        .child(provider.label())
+                        .child(div().text_color(color(observed::FILES_TREE_MUTED)).child(provider.model())),
+                );
+            }
+            commit_section = commit_section.child(menu);
+        }
+        if self.changes.commit_menu_open {
+            let mut menu = div()
+                .id("changes-commit-menu-list")
+                .debug_selector(|| "changes-commit-menu-list".to_owned())
+                .flex()
+                .flex_col()
+                .rounded(px(4.0))
+                .border_1()
+                .border_color(color(observed::BORDER))
+                .bg(color(observed::SURFACE_STATUS))
+                .p(px(3.0));
+            for (op, label, id) in [
+                (ChangeOp::Commit, "Commit staged", "changes-commit-menu-commit"),
+                (ChangeOp::CommitPush, "Commit & push", "changes-commit-menu-commit-push"),
+                (ChangeOp::Push, "Push", "changes-commit-menu-push"),
+            ] {
+                let enabled = !busy && (op == ChangeOp::Push || can_commit);
+                menu = menu.child(
+                    div()
+                        .id(id)
+                        .debug_selector(move || id.to_owned())
+                        .flex()
+                        .items_center()
+                        .h(px(24.0))
+                        .px(px(6.0))
+                        .rounded(px(3.0))
+                        .text_size(px(11.0))
+                        .text_color(color(if enabled { observed::FILES_TITLE } else { observed::TEXT_MUTED }))
+                        .when(enabled, |row| {
+                            row.cursor_pointer()
+                                .hover(|style| style.bg(color(observed::SURFACE_SELECTED)))
+                                .on_click(cx.listener(move |this, _, window, cx| this.start_change_op(op, None, window, cx)))
+                        })
+                        .child(label),
+                );
+            }
+            commit_section = commit_section.child(menu);
+        }
+        let provider = self.changes.provider;
+        let provider_enabled = !matches!(self.changes.ai, AiState::Working) && self.changes.op.is_none();
+        let provider_button = div()
+            .id("changes-provider")
+            .debug_selector(|| "changes-provider".to_owned())
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .items_center()
+            .justify_between()
+            .gap(px(4.0))
+            .h(px(26.0))
+            .px(px(6.0))
+            .rounded(px(4.0))
+            .border_1()
+            .border_color(color(observed::BORDER))
+            .bg(color(observed::CHANGES_SECTION_BG))
+            .text_size(px(10.5))
+            .text_color(color(if provider_enabled { observed::FILES_TREE_TEXT } else { observed::TEXT_MUTED }))
+            .when(provider_enabled, |button| {
+                button.cursor_pointer().hover(|style| style.bg(color(observed::SURFACE_SELECTED))).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.changes.provider_menu_open = !this.changes.provider_menu_open;
+                        this.changes.commit_menu_open = false;
+                        cx.notify();
+                    }),
+                )
+            })
+            .child(div().min_w_0().truncate().child(format!("{} {}", provider.label(), provider.model())))
+            .child(div().flex_none().child("▾"));
+        let generate = if matches!(self.changes.ai, AiState::Working) {
+            div()
+                .id("changes-ai-cancel")
+                .debug_selector(|| "changes-ai-cancel".to_owned())
+                .flex()
+                .flex_none()
+                .items_center()
+                .h(px(26.0))
+                .px(px(7.0))
+                .rounded(px(4.0))
+                .border_1()
+                .border_color(color(observed::BORDER))
+                .cursor_pointer()
+                .hover(|style| style.bg(color(observed::SURFACE_SELECTED)))
+                .text_size(px(10.5))
+                .text_color(color(observed::FILES_TITLE))
+                .on_click(cx.listener(|this, _, _, cx| this.cancel_ai_message(cx)))
+                .child("Cancel")
+        } else {
+            let enabled = !self.changes.op.is_some();
+            div()
+                .id("changes-ai-generate")
+                .debug_selector(|| "changes-ai-generate".to_owned())
+                .flex()
+                .flex_none()
+                .items_center()
+                .h(px(26.0))
+                .px(px(7.0))
+                .rounded(px(4.0))
+                .border_1()
+                .border_color(color(observed::BORDER))
+                .bg(color(observed::CHANGES_SECTION_BG))
+                .text_size(px(10.5))
+                .text_color(color(if enabled { observed::CHANGES_AI_ACCENT } else { observed::TEXT_MUTED }))
+                .when(enabled, |button| {
+                    button
+                        .cursor_pointer()
+                        .hover(|style| style.bg(color(observed::SURFACE_SELECTED)))
+                        .on_click(cx.listener(|this, _, window, cx| this.request_ai_message(window, cx)))
+                })
+                .child("Generate")
+        };
+        let commit_label = if op == Some(ChangeOp::Commit) { "Committing." } else { "Commit staged" };
+        let commit_button = div()
+            .id("changes-commit")
+            .debug_selector(|| "changes-commit".to_owned())
+            .flex()
+            .flex_none()
+            .items_center()
+            .h(px(26.0))
+            .px(px(8.0))
+            .rounded(px(4.0))
+            .border_1()
+            .border_color(color(observed::BORDER))
+            .bg(color(observed::CHANGES_SECTION_BG))
+            .text_size(px(10.5))
+            .text_color(color(if can_commit { observed::FILES_TITLE } else { observed::TEXT_MUTED }))
+            .when(can_commit, |button| {
+                button
+                    .cursor_pointer()
+                    .hover(|style| style.bg(color(observed::SURFACE_SELECTED)))
+                    .on_click(cx.listener(|this, _, window, cx| this.start_change_op(ChangeOp::Commit, None, window, cx)))
+            })
+            .child(commit_label);
+        let menu_enabled = !busy;
+        let menu_button = div()
+            .id("changes-commit-menu")
+            .debug_selector(|| "changes-commit-menu".to_owned())
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .w(px(22.0))
+            .h(px(26.0))
+            .rounded(px(4.0))
+            .border_1()
+            .border_color(color(observed::BORDER))
+            .bg(color(observed::CHANGES_SECTION_BG))
+            .text_size(px(10.5))
+            .text_color(color(if menu_enabled { observed::FILES_TREE_TEXT } else { observed::TEXT_MUTED }))
+            .when(menu_enabled, |button| {
+                button.cursor_pointer().hover(|style| style.bg(color(observed::SURFACE_SELECTED))).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.changes.commit_menu_open = !this.changes.commit_menu_open;
+                        this.changes.provider_menu_open = false;
+                        cx.notify();
+                    }),
+                )
+            })
+            .child("▾");
+        commit_section = commit_section.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(4.0))
+                .child(generate)
+                .child(provider_button)
+                .child(commit_button)
+                .child(menu_button),
+        );
+        commit_section = commit_section.child(
+            div()
+                .text_size(px(10.0))
+                .text_color(color(observed::FILES_TREE_MUTED))
+                .child(format!(
+                    "{staged_count} staged {} · review before committing",
+                    if staged_count == 1 { "file" } else { "files" }
+                )),
+        );
+        body = body.child(commit_section);
+        body
+    }
+
+    fn history_tab_body(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> Div {
+        match &self.changes.history {
+            HistoryState::Idle | HistoryState::Loading => inspector_message("Loading history.", None, observed::FILES_TREE_MUTED),
+            HistoryState::Error(error) => {
+                let message = error.clone();
+                let mut panel = div().flex().flex_col().flex_1().min_h_0();
+                panel = panel.child(inspector_message(message, None, observed::FILES_ERROR));
+                panel.child(
+                    div().flex().flex_none().justify_center().pb(px(12.0)).child(button(
+                        "changes-history-retry",
+                        "Retry",
+                        true,
+                        cx.listener(|this, _, window, cx| this.load_changes_history(window, cx)),
+                    )),
+                )
+            }
+            HistoryState::Ready(entries) if entries.is_empty() => {
+                inspector_message("No commits yet.", Some("Commit staged files to start the history."), observed::FILES_TREE_MUTED)
+            }
+            HistoryState::Ready(entries) => {
+                let now = now_ms();
+                let mut list = div().id("changes-history-list").flex().flex_col().flex_1().min_h_0().overflow_y_scroll();
+                for (index, entry) in entries.clone().into_iter().enumerate() {
+                    let age = relative_activity(Some(entry.time_ms), now).unwrap_or_default();
+                    let id = format!("history-row-{index}");
+                    let selector = id.clone();
+                    list = list.child(
+                        div()
+                            .id(SharedString::from(id))
+                            .debug_selector(move || selector.clone())
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .px(px(10.0))
+                            .py(px(6.0))
+                            .border_b_1()
+                            .border_color(color(observed::BORDER))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .child(div().flex_none().text_size(px(10.5)).text_color(color(observed::FILES_TREE_MUTED)).child(entry.hash))
+                                    .child(div().flex_1().min_w_0().truncate().text_size(px(11.5)).text_color(color(observed::FILES_TITLE)).child(entry.subject)),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.0))
+                                    .text_color(color(observed::FILES_TREE_MUTED))
+                                    .child(format!("{} · {}", entry.author, age)),
+                            ),
+                    );
+                }
+                div().flex().flex_col().flex_1().min_h_0().child(list)
+            }
+        }
+    }
+
+    fn changes_diff_view(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let repo = self.changes.status.clone();
+        let total = repo.as_ref().map(|repo| repo.entries.len()).unwrap_or(0);
+        let added = repo.as_ref().map(RepoChanges::total_added).unwrap_or(0);
+        let deleted = repo.as_ref().map(RepoChanges::total_deleted).unwrap_or(0);
+        let busy = self.changes.busy();
+        let file_word = if total == 1 { "file" } else { "files" };
+        let header = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(8.0))
+            .h(px(34.0))
+            .px(px(12.0))
+            .border_b_1()
+            .border_color(color(observed::BORDER))
+            .bg(color(observed::TAB_BAR_BG))
+            .text_size(px(11.5))
+            .child(icons::icon(icons::BRANCH, 12.0, 14.0, color(observed::FILES_NAV_ICON)))
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(color(observed::FILES_TITLE))
+                    .child(format!("Uncommitted changes · {total} {file_word}")),
+            )
+            .child(div().flex_1())
+            .child(div().text_color(color(observed::CHANGES_ADDED)).child(format!("+{added}")))
+            .child(div().text_color(color(observed::CHANGES_DELETED)).child(format!("-{deleted}")))
+            .child(div().px(px(4.0)).text_color(color(observed::FILES_TREE_MUTED)).child("Split"))
+            .child(
+                div()
+                    .id("changes-diff-stage-all")
+                    .debug_selector(|| "changes-diff-stage-all".to_owned())
+                    .flex()
+                    .items_center()
+                    .h(px(22.0))
+                    .px(px(8.0))
+                    .rounded(px(4.0))
+                    .border_1()
+                    .border_color(color(observed::BORDER))
+                    .text_size(px(10.5))
+                    .text_color(color(if busy || total == 0 { observed::TEXT_MUTED } else { observed::FILES_TITLE }))
+                    .when(!busy && total > 0, |button| {
+                        button
+                            .cursor_pointer()
+                            .hover(|style| style.bg(color(observed::SURFACE_SELECTED)))
+                            .on_click(cx.listener(|this, _, window, cx| this.start_stage_all(window, cx)))
+                    })
+                    .child("Stage all"),
+            );
+        let Some(selection) = self.changes.selected.clone() else {
+            let body = div().flex().flex_1().min_h_0().child(inspector_message(
+                "Select a changed file to see its diff.",
+                Some("Pick a staged or unstaged file in the Changes panel."),
+                observed::FILES_TREE_MUTED,
+            ));
+            return div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .h_full()
+                .bg(color(observed::SURFACE_TERMINAL))
+                .child(header)
+                .child(body)
+                .into_any_element();
+        };
+        let entry = repo.as_ref().and_then(|repo| repo.entry(&selection.rel, selection.staged)).cloned();
+        let (added, deleted) = entry
+            .as_ref()
+            .map(|entry| {
+                if selection.staged {
+                    (entry.staged_added, entry.staged_deleted)
+                } else {
+                    (entry.unstaged_added, entry.unstaged_deleted)
+                }
+            })
+            .unwrap_or((0, 0));
+        let (dir, name) = match selection.rel.rsplit_once('/') {
+            Some((dir, name)) => (dir.to_owned(), name.to_owned()),
+            None => (String::new(), selection.rel.clone()),
+        };
+        let rel_toggle = selection.rel.clone();
+        let rel_open = selection.rel.clone();
+        let staged = selection.staged;
+        let toggle_label = if staged { "Unstage file" } else { "Stage file" };
+        let file_header = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(8.0))
+            .h(px(32.0))
+            .px(px(12.0))
+            .border_b_1()
+            .border_color(color(observed::BORDER))
+            .bg(color(observed::CHANGES_FILE_HEADER_BG))
+            .text_size(px(11.5))
+            .child(file_icon(&name))
+            .child(div().font_weight(FontWeight::SEMIBOLD).text_color(color(observed::FILES_TITLE)).child(name))
+            .child(div().min_w_0().truncate().text_size(px(10.5)).text_color(color(observed::FILES_TREE_MUTED)).child(dir))
+            .child(div().flex_1())
+            .child(change_stats(added, deleted))
+            .child(
+                div()
+                    .id("changes-diff-toggle-stage")
+                    .debug_selector(|| "changes-diff-toggle-stage".to_owned())
+                    .flex()
+                    .items_center()
+                    .h(px(22.0))
+                    .px(px(7.0))
+                    .rounded(px(4.0))
+                    .border_1()
+                    .border_color(color(observed::BORDER))
+                    .text_size(px(10.5))
+                    .text_color(color(if busy { observed::TEXT_MUTED } else { observed::FILES_TITLE }))
+                    .when(!busy, |button| {
+                        button
+                            .cursor_pointer()
+                            .hover(|style| style.bg(color(observed::SURFACE_SELECTED)))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.start_stage_toggle(rel_toggle.clone(), staged, window, cx);
+                            }))
+                    })
+                    .child(toggle_label),
+            )
+            .child(
+                div()
+                    .id("changes-diff-open-file")
+                    .debug_selector(|| "changes-diff-open-file".to_owned())
+                    .flex()
+                    .items_center()
+                    .h(px(22.0))
+                    .px(px(7.0))
+                    .rounded(px(4.0))
+                    .border_1()
+                    .border_color(color(observed::BORDER))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(color(observed::SURFACE_SELECTED)))
+                    .text_size(px(10.5))
+                    .text_color(color(observed::FILES_TITLE))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.request_open_file(rel_open.clone(), None, window, cx);
+                    }))
+                    .child("Open file"),
+            );
+        let body = match &self.changes.diff {
+            DiffState::Empty => div().flex().flex_1().min_h_0().child(inspector_message(
+                "Select a changed file to see its diff.",
+                None,
+                observed::FILES_TREE_MUTED,
+            )),
+            DiffState::Loading => {
+                let mut panel = div().flex().flex_col().flex_1().min_h_0();
+                panel = panel.child(inspector_message("Loading diff.", None, observed::FILES_TREE_MUTED));
+                panel = panel.child(
+                    div().flex().flex_none().justify_center().pb(px(12.0)).child(button(
+                        "changes-diff-cancel",
+                        "Cancel",
+                        true,
+                        cx.listener(|this, _, _, cx| this.cancel_change_diff(cx)),
+                    )),
+                );
+                panel
+            }
+            DiffState::Cancelled => {
+                let mut panel = div().flex().flex_col().flex_1().min_h_0();
+                panel = panel.child(inspector_message("Diff cancelled.", None, observed::FILES_TREE_MUTED));
+                panel = panel.child(
+                    div().flex().flex_none().justify_center().pb(px(12.0)).child(button(
+                        "changes-diff-retry",
+                        "Retry",
+                        true,
+                        cx.listener(|this, _, window, cx| this.load_change_diff(window, cx)),
+                    )),
+                );
+                panel
+            }
+            DiffState::Error(message) => {
+                let message = message.clone();
+                let mut panel = div().flex().flex_col().flex_1().min_h_0();
+                panel = panel.child(inspector_message(message, None, observed::FILES_ERROR));
+                panel = panel.child(
+                    div().flex().flex_none().justify_center().pb(px(12.0)).child(button(
+                        "changes-diff-retry",
+                        "Retry",
+                        true,
+                        cx.listener(|this, _, window, cx| this.load_change_diff(window, cx)),
+                    )),
+                );
+                panel
+            }
+            DiffState::Ready(file) => {
+                if file.is_empty() {
+                    div().flex().flex_1().min_h_0().child(inspector_message("No changes in this view.", None, observed::FILES_TREE_MUTED))
+                } else {
+                    let rows = file.split_rows();
+                    let mut list = div()
+                        .id("changes-diff")
+                        .debug_selector(|| "changes-diff".to_owned())
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .bg(color(0x111316));
+                    let mut shown = 0usize;
+                    for row in rows {
+                        if shown >= 4000 {
+                            list = list.child(
+                                div()
+                                    .flex_none()
+                                    .px(px(12.0))
+                                    .py(px(6.0))
+                                    .text_size(px(10.5))
+                                    .text_color(color(observed::FILES_TREE_MUTED))
+                                    .child("Diff truncated after 4000 rows."),
+                            );
+                            break;
+                        }
+                        shown += 1;
+                        match row {
+                            DiffRow::Hunk(header) => {
+                                list = list.child(
+                                    div()
+                                        .flex_none()
+                                        .h(px(22.0))
+                                        .flex()
+                                        .items_center()
+                                        .px(px(12.0))
+                                        .bg(color(observed::CHANGES_HUNK_BG))
+                                        .text_size(px(11.0))
+                                        .text_color(color(observed::FILES_TREE_MUTED))
+                                        .child(header),
+                                );
+                            }
+                            DiffRow::Note(note) => {
+                                list = list.child(
+                                    div()
+                                        .flex_none()
+                                        .px(px(12.0))
+                                        .py(px(8.0))
+                                        .text_size(px(11.0))
+                                        .text_color(color(observed::FILES_TREE_MUTED))
+                                        .child(note),
+                                );
+                            }
+                            DiffRow::Line { old, new } => {
+                                list = list.child(
+                                    div()
+                                        .flex()
+                                        .flex_none()
+                                        .items_stretch()
+                                        .min_w_0()
+                                        .child(diff_cell(old, false))
+                                        .child(diff_cell(new, true)),
+                                );
+                            }
+                        }
+                    }
+                    div().flex().flex_col().flex_1().min_h_0().child(list)
+                }
+            }
+        };
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .h_full()
+            .bg(color(observed::SURFACE_TERMINAL))
+            .child(header)
+            .child(file_header)
+            .child(body)
+            .into_any_element()
     }
 
     fn files_tree_panel(&mut self, cx: &mut Context<Self>) -> Div {
@@ -4499,8 +5964,14 @@ impl Shell {
 
     fn inspector_nav(&self, cx: &mut Context<Self>) -> Div {
         let files_selected = self.files.mode == InspectorMode::Files;
+        let changes_selected = self.files.mode == InspectorMode::Changes;
         let search_selected = self.files.mode == InspectorMode::Search;
-        let changes = self.files.git.count;
+        let changes = self
+            .changes
+            .status
+            .as_ref()
+            .map(|repo| repo.entries.len())
+            .unwrap_or(self.files.git.count);
         div()
             .flex()
             .flex_none()
@@ -4549,13 +6020,22 @@ impl Shell {
                     .px(px(4.0))
                     .rounded(px(4.0))
                     .cursor_pointer()
-                    .hover(|style| style.bg(color(observed::FILES_ROW_HOVER)))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.notice = Some("Changes and diffs arrive with Corte 4.".into());
-                        cx.notify();
-                    }))
-                    .child(icons::icon(icons::BRANCH, 11.0, 13.0, color(observed::FILES_NAV_ICON)))
-                    .child(div().text_size(px(11.0)).line_height(relative(1.0)).text_color(color(observed::FILES_NAV_ICON)).child(changes.to_string())),
+                    .when(changes_selected, |button| button.bg(color(observed::FILES_NAV_ACTIVE)))
+                    .when(!changes_selected, |button| button.hover(|style| style.bg(color(observed::FILES_ROW_HOVER))))
+                    .on_click(cx.listener(|this, _, window, cx| this.open_changes(window, cx)))
+                    .child(icons::icon(
+                        icons::BRANCH,
+                        11.0,
+                        13.0,
+                        color(if changes_selected { observed::FILES_NAV_ICON_ACTIVE } else { observed::FILES_NAV_ICON }),
+                    ))
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .line_height(relative(1.0))
+                            .text_color(color(if changes_selected { observed::FILES_NAV_ICON_ACTIVE } else { observed::FILES_NAV_ICON }))
+                            .child(changes.to_string()),
+                    ),
             )
             .child(
                 div()
@@ -5506,6 +6986,73 @@ impl Shell {
             .child(control("window-close", icons::WIN_CLOSE, WindowControlArea::Close, true))
     }
 
+    fn changes_center_tab(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let active = self.changes.center_open;
+        div()
+            .id("tab-uncommitted-changes")
+            .debug_selector(|| "tab-uncommitted-changes".to_owned())
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(6.0))
+            .min_w(px(160.0))
+            .max_w(px(226.0))
+            .h_full()
+            .px(px(12.0))
+            .cursor_pointer()
+            .bg(color(if active { observed::TAB_ACTIVE_BG } else { observed::TAB_BAR_BG }))
+            .border_b_2()
+            .border_color(color(if active { observed::TAB_ACTIVE_INDICATOR } else { observed::TAB_BAR_BG }))
+            .hover(|style| style.bg(color(if active { observed::TAB_ACTIVE_BG } else { observed::SURFACE_HOVER })))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.changes.center_open = true;
+                this.changes.tab = ChangesTab::Changes;
+                cx.notify();
+            }))
+            .child(icons::icon(
+                icons::BRANCH,
+                12.0,
+                14.0,
+                color(if active { observed::TAB_ACTIVE_TEXT } else { observed::TAB_TEXT }),
+            ))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
+                    .text_color(color(if active { observed::TAB_ACTIVE_TEXT } else { observed::TAB_TEXT }))
+                    .child("Uncommitted changes"),
+            )
+            .child(
+                div()
+                    .id("tab-uncommitted-close")
+                    .debug_selector(|| "tab-uncommitted-close".to_owned())
+                    .flex_none()
+                    .w(px(16.0))
+                    .h(px(16.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(3.0))
+                    .text_size(px(13.0))
+                    .line_height(relative(1.0))
+                    .text_color(color(if active { observed::TAB_ACTIVE_TEXT } else { observed::PANE_CONTROL }))
+                    .hover(|style| style.bg(color(observed::SURFACE_SELECTED)).text_color(color(declared::TEXT_PRIMARY)))
+                    .cursor_pointer()
+                    .child("x")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.changes.center_open = false;
+                        this.focus_active_terminal(window, cx);
+                        if this.workspace.active_terminal().is_none() {
+                            this.restore_root_focus(window, cx);
+                        }
+                        cx.notify();
+                    })),
+            )
+    }
+
     fn tab_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let Some(space) = self.workspace.active_space_ref().cloned() else {
             let mut bar = div()
@@ -5523,6 +7070,7 @@ impl Shell {
                 .child(div().flex_1().h_full().window_control_area(WindowControlArea::Drag))
                 .child(Self::window_controls());
         };
+        let changes_center_open = self.changes.center_open;
         let tabs: Vec<(usize, String, AgentIconKind, bool, Option<sasori_domain::AgentStatus>)> = space
             .tabs
             .iter()
@@ -5539,7 +7087,7 @@ impl Shell {
                     Some(AgentState::Failed) => format!("{label} · error"),
                     _ => label,
                 };
-                (index, label, kind, space.active_tab.as_deref() == Some(tab.id.as_str()), status)
+                (index, label, kind, !changes_center_open && space.active_tab.as_deref() == Some(tab.id.as_str()), status)
             })
             .collect();
         let can_create = self.can_create();
@@ -5578,6 +7126,9 @@ impl Shell {
                 .border_color(color(observed::BORDER));
             if self.sidebar_collapsed {
                 bar = bar.child(self.sidebar_toggle(false, cx));
+            }
+            if self.changes.center_open {
+                bar = bar.child(self.changes_center_tab(cx));
             }
             return bar
                 .child(
@@ -5692,6 +7243,9 @@ impl Shell {
                     ),
             );
         }
+        if changes_center_open {
+            bar = bar.child(self.changes_center_tab(cx));
+        }
         bar = bar.child(add_tab(cx));
         if overflow {
             let hidden = tabs.len().saturating_sub(visible_count);
@@ -5734,7 +7288,7 @@ impl Shell {
             let tab_id = tab.id.clone();
             let space_id = space.id.clone();
             let label = self.tab_label(tab);
-            let active = space.active_tab.as_deref() == Some(tab.id.as_str());
+            let active = !self.changes.center_open && space.active_tab.as_deref() == Some(tab.id.as_str());
             menu = menu.child(
                 div()
                     .id(SharedString::from(format!("tab-menu-{tab_id}")))
@@ -5988,7 +7542,9 @@ impl Shell {
         let banner = self.banner(cx);
         let tab_bar = self.tab_bar(window, cx);
         let active = self.workspace.active_tab().map(|(space, tab)| (space.clone(), tab.clone()));
-        let center = if let Some((space, tab)) = active {
+        let center: AnyElement = if self.changes.center_open {
+            self.changes_diff_view(window, cx)
+        } else if let Some((space, tab)) = active {
             let focused = tab.focused_pane_id();
             let shown = tab.shown_root().clone();
             div()
@@ -6000,6 +7556,7 @@ impl Shell {
                 .h_full()
                 .p(px(2.0))
                 .child(self.render_pane_node(&space.id, &tab.id, &shown, focused.as_deref(), cx))
+                .into_any_element()
         } else {
             div()
                 .flex()
@@ -6015,6 +7572,7 @@ impl Shell {
                 .child(if self.workspace.projects.is_empty() { "No projects yet." } else { "No terminal in this space." })
                 .child(div().child("Add a project folder with + or start a terminal with Ctrl+Shift+T."))
                 .child(button("empty-new-terminal", "New terminal", self.can_create(), cx.listener(|this, _, window, cx| this.new_terminal(window, cx))))
+                .into_any_element()
         };
         let viewport = window.viewport_size().width.as_f32();
         let editor_visible = self.editor_panel_visible(viewport);
@@ -6447,6 +8005,12 @@ impl Shell {
             .and_then(|space| space.project_id.as_deref())
             .and_then(|id| self.project_info.get(id))
             .and_then(|info| info.branch.clone());
+        let changes = self
+            .changes
+            .status
+            .as_ref()
+            .map(|repo| repo.entries.len())
+            .unwrap_or(self.files.git.count);
         let connection = match &self.connection {
             ConnectionState::Connected { core_version } => format!("Local · herdr-core {core_version}"),
             ConnectionState::Connecting => "Connecting…".to_owned(),
@@ -6480,6 +8044,13 @@ impl Shell {
             .children(project.map(|project| div().min_w_0().truncate().child(format!("· {project}"))))
             .children(branch.map(|branch| div().min_w_0().truncate().text_color(color(observed::TEXT_MUTED)).child(format!("· {branch}"))))
             .children((!save_state.is_empty()).then(|| div().text_color(color(observed::TEXT_MUTED)).child(save_state)))
+            .children((changes > 0).then(|| {
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(color(observed::TEXT_MUTED))
+                    .child(format!("· {changes} {}", if changes == 1 { "change" } else { "changes" }))
+            }))
             .child(div().flex_1().min_w_0().children(self.notice.clone().map(|notice| {
                 div()
                     .id("notice")
@@ -6519,6 +8090,65 @@ fn search_input_style() -> InputEditorStyle {
         caret: color(declared::TEXT_PRIMARY),
         ..InputEditorStyle::default()
     }
+}
+
+fn change_stats(added: u32, deleted: u32) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(4.0))
+        .text_size(px(10.0))
+        .line_height(relative(1.0))
+        .children((added > 0).then(|| div().text_color(color(observed::CHANGES_ADDED)).child(format!("+{added}"))))
+        .children((deleted > 0).then(|| div().text_color(color(observed::CHANGES_DELETED)).child(format!("-{deleted}"))))
+}
+
+fn diff_cell(cell: Option<DiffCell>, new_side: bool) -> Div {
+    let base = div()
+        .flex()
+        .flex_1()
+        .min_w_0()
+        .h(px(20.0))
+        .border_r_1()
+        .border_color(color(observed::BORDER));
+    let Some(cell) = cell else {
+        return base.bg(color(if new_side { 0x121417 } else { 0x101214 }));
+    };
+    let (bg, fg, sign) = match cell.kind {
+        DiffKind::Delete => (Some(observed::CHANGES_DIFF_DELETED_BG), observed::CHANGES_DIFF_DELETED_TEXT, "-"),
+        DiffKind::Add => (Some(observed::CHANGES_DIFF_ADDED_BG), observed::CHANGES_DIFF_ADDED_TEXT, "+"),
+        DiffKind::Context => (None, observed::FILES_TREE_TEXT, " "),
+    };
+    let mut inner = div()
+        .flex()
+        .flex_1()
+        .min_w_0()
+        .items_center()
+        .h_full()
+        .text_size(px(12.0))
+        .line_height(relative(1.0))
+        .whitespace_nowrap()
+        .overflow_hidden();
+    if let Some(bg) = bg {
+        inner = inner.bg(color(bg));
+    }
+    base.child(
+        inner
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .justify_end()
+                    .w(px(44.0))
+                    .pr(px(8.0))
+                    .text_size(px(10.5))
+                    .text_color(color(observed::CHANGES_GUTTER_TEXT))
+                    .child(cell.line.map(|line| line.to_string()).unwrap_or_default()),
+            )
+            .child(div().flex_none().w(px(14.0)).text_color(color(fg)).child(sign))
+            .child(div().flex_1().min_w_0().whitespace_nowrap().overflow_hidden().text_color(color(fg)).child(cell.text)),
+    )
 }
 
 fn glyph(text: &'static str, tone: u32, size: f32, weight: FontWeight) -> AnyElement {
@@ -6803,11 +8433,12 @@ fn parse_machines(value: &Value) -> Vec<MachineInfo> {
 #[cfg(test)]
 mod tests {
     use super::{
-        AgentIconKind, Command, EditorBarMode, FilesClipMode, InspectorMode, OpenFileView, ProjectInfo, Prompt, Shell, SidebarRow,
-        SearchStatus, WORKSPACE_DOC, agent_icon_kind, clamp_inspector_width, clamp_sidebar_width, relative_activity, space_title,
-        tab_overflow_window,
+        AgentIconKind, AiState, Command, DiffState, EditorBarMode, FilesClipMode, HistoryState, InspectorMode, OpenFileView,
+        ProjectInfo, Prompt, Shell, SidebarRow, SearchStatus, WORKSPACE_DOC, agent_icon_kind, clamp_inspector_width,
+        clamp_sidebar_width, relative_activity, space_title, tab_overflow_window,
     };
     use crate::files::{GitChange, RepoStatus};
+    use crate::git::CommitAiProvider;
     use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px};
     use sasori_domain::{AgentState, AgentStatus, ConnectionState, SplitAxis, Terminal, TerminalId, Workspace};
     use sasori_protocol::SessionEvent;
@@ -7640,6 +9271,258 @@ mod tests {
             assert!(shell.sidebar_drag.is_none());
             assert!(shell.editor_panel_width(1280.0) < before_width, "dragging right narrows the editor dock");
         });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn git_test(dir: &std::path::Path, args: &[&str]) -> String {
+        let output = crate::spawn::command("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .output()
+            .expect("run git in test");
+        assert!(
+            output.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    }
+
+    fn changes_repo(name: &str) -> std::path::PathBuf {
+        let dir = crate::test_tmp().join(format!("sasori-shell-changes-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        git_test(&dir, &["init", "-q"]);
+        git_test(&dir, &["config", "user.name", "Sasori Test"]);
+        git_test(&dir, &["config", "user.email", "sasori@example.invalid"]);
+        git_test(&dir, &["config", "core.autocrlf", "false"]);
+        std::fs::write(dir.join("a.txt"), "one\ntwo\n").unwrap();
+        std::fs::write(dir.join("b.txt"), "keep\n").unwrap();
+        git_test(&dir, &["add", "-A"]);
+        git_test(&dir, &["commit", "-qm", "Initial commit"]);
+        std::fs::write(dir.join("a.txt"), "one\ntwo\nthree\n").unwrap();
+        git_test(&dir, &["add", "a.txt"]);
+        std::fs::write(dir.join("b.txt"), "keep\nchanged\n").unwrap();
+        std::fs::write(dir.join("notes.txt"), "hello\n").unwrap();
+        dir
+    }
+
+    fn settle_changes(cx: &mut VisualTestContext) {
+        cx.run_until_parked();
+        draw(cx);
+        cx.run_until_parked();
+        draw(cx);
+    }
+
+    fn changes_shell<'a>(
+        cx: &'a mut TestAppContext,
+        name: &str,
+    ) -> (Entity<Shell>, &'a mut VisualTestContext, std::path::PathBuf) {
+        let dir = changes_repo(name);
+        let (shell, cx) = loaded_shell(cx);
+        let mut workspace = Workspace::default();
+        let (_, space_id) = workspace.add_project("repo", dir.to_str().unwrap(), None);
+        workspace.select_space(&space_id);
+        shell.update(cx, |shell, _| {
+            shell.workspace = workspace;
+            shell.workspace_loaded = true;
+        });
+        settle_changes(cx);
+        click(cx, "files-nav-changes");
+        settle_changes(cx);
+        (shell, cx, dir)
+    }
+
+    #[gpui::test]
+    fn changes_panel_stages_diffs_and_cancels(cx: &mut TestAppContext) {
+        let (shell, cx, dir) = changes_shell(cx, "panel");
+        shell.read_with(cx, |shell, _| {
+            assert_eq!(shell.files.mode, InspectorMode::Changes);
+            assert_eq!(shell.inspector_width(1400.0), 320.0, "Changes inspector defaults to 320");
+            let repo = shell.changes.status.as_ref().expect("repository status");
+            assert_eq!(repo.staged_count(), 1);
+            assert_eq!(repo.unstaged_count(), 2);
+            assert!(shell.changes.status_loaded);
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("changes-stage-all").is_some());
+        assert!(cx.debug_bounds("change-row-staged-a.txt").is_some());
+        assert!(cx.debug_bounds("change-toggle-unstaged-b.txt").is_some());
+
+        click(cx, "change-toggle-unstaged-b.txt");
+        settle_changes(cx);
+        shell.read_with(cx, |shell, _| {
+            let repo = shell.changes.status.as_ref().unwrap();
+            assert_eq!(repo.staged_count(), 2);
+            assert_eq!(repo.unstaged_count(), 1);
+        });
+
+        click(cx, "change-toggle-staged-a.txt");
+        settle_changes(cx);
+        shell.read_with(cx, |shell, _| {
+            let repo = shell.changes.status.as_ref().unwrap();
+            assert_eq!(repo.staged_count(), 1);
+            assert_eq!(repo.unstaged_count(), 2);
+        });
+
+        click(cx, "change-row-unstaged-a.txt");
+        settle_changes(cx);
+        shell.read_with(cx, |shell, _| {
+            assert!(shell.changes.center_open);
+            assert!(matches!(shell.changes.diff, DiffState::Ready(_)));
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("tab-uncommitted-changes").is_some(), "diff opens its own tab");
+        assert!(cx.debug_bounds("changes-diff").is_some());
+        assert!(cx.debug_bounds("changes-diff-toggle-stage").is_some());
+        assert!(cx.debug_bounds("changes-diff-open-file").is_some());
+
+        cx.update(|window, app| {
+            shell.update(app, |shell, cx| {
+                shell.select_change("a.txt".into(), false, window, cx);
+                shell.cancel_change_diff(cx);
+            });
+        });
+        settle_changes(cx);
+        shell.read_with(cx, |shell, _| assert!(matches!(shell.changes.diff, DiffState::Cancelled)));
+        draw(cx);
+        assert!(cx.debug_bounds("changes-diff-retry").is_some());
+        click(cx, "changes-diff-retry");
+        settle_changes(cx);
+        shell.read_with(cx, |shell, _| assert!(matches!(shell.changes.diff, DiffState::Ready(_))));
+
+        click(cx, "changes-diff-toggle-stage");
+        settle_changes(cx);
+        shell.read_with(cx, |shell, _| {
+            assert!(!shell.changes.center_open, "staging the selected side closes the stale diff");
+            assert!(shell.changes.selected.is_none());
+            assert_eq!(shell.changes.status.as_ref().unwrap().staged_count(), 2);
+        });
+
+        click(cx, "changes-stage-all");
+        settle_changes(cx);
+        shell.read_with(cx, |shell, _| assert_eq!(shell.changes.status.as_ref().unwrap().unstaged_count(), 0));
+        click(cx, "changes-stage-all");
+        settle_changes(cx);
+        shell.read_with(cx, |shell, _| assert_eq!(shell.changes.status.as_ref().unwrap().staged_count(), 0));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    fn changes_ai_local_draft_never_commits_and_can_be_cancelled(cx: &mut TestAppContext) {
+        let (shell, cx, dir) = changes_shell(cx, "ai");
+        click(cx, "change-toggle-unstaged-b.txt");
+        settle_changes(cx);
+        click(cx, "changes-ai-generate");
+        settle_changes(cx);
+        shell.read_with(cx, |shell, cx| {
+            assert!(matches!(shell.changes.ai, AiState::Ready));
+            let message = shell.changes.message.clone();
+            assert!(message.starts_with("Update"), "local draft: {message}");
+            assert!(message.contains("a.txt") && message.contains("b.txt"));
+            let input = shell.changes.message_input.as_ref().expect("message input");
+            assert_eq!(input.read(cx).value().as_ref(), message);
+        });
+        assert_eq!(git_test(&dir, &["log", "--oneline"]).lines().count(), 1, "generating never commits");
+        shell.read_with(cx, |shell, _| assert_eq!(shell.changes.status.as_ref().unwrap().staged_count(), 2));
+
+        click(cx, "changes-provider");
+        draw(cx);
+        assert!(cx.debug_bounds("changes-provider-menu").is_some());
+        click(cx, "changes-provider-claude");
+        draw(cx);
+        shell.read_with(cx, |shell, _| assert_eq!(shell.changes.provider, CommitAiProvider::Claude));
+        click(cx, "changes-provider");
+        draw(cx);
+        click(cx, "changes-provider-local");
+        draw(cx);
+        shell.read_with(cx, |shell, _| assert_eq!(shell.changes.provider, CommitAiProvider::Local));
+
+        let before = shell.read_with(cx, |shell, _| shell.changes.message.clone());
+        cx.update(|window, app| {
+            shell.update(app, |shell, cx| {
+                shell.request_ai_message(window, cx);
+                shell.cancel_ai_message(cx);
+            });
+        });
+        settle_changes(cx);
+        shell.read_with(cx, |shell, _| {
+            assert!(matches!(shell.changes.ai, AiState::Idle));
+            assert_eq!(shell.changes.message, before, "cancelling leaves the draft untouched");
+        });
+        assert_eq!(git_test(&dir, &["log", "--oneline"]).lines().count(), 1, "cancelling never commits");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    fn changes_commit_push_failure_keeps_commit_and_history_lists_it(cx: &mut TestAppContext) {
+        let (shell, cx, dir) = changes_shell(cx, "commit");
+        click(cx, "changes-stage-all");
+        settle_changes(cx);
+        cx.update(|window, app| {
+            shell.update(app, |shell, cx| {
+                let input = shell.changes.message_input.clone().expect("commit message input");
+                input.update(cx, |state, cx| state.set_value("Add notes and update files", window, cx));
+            });
+        });
+        settle_changes(cx);
+        shell.read_with(cx, |shell, _| assert_eq!(shell.changes.message, "Add notes and update files"));
+
+        click(cx, "changes-commit-menu");
+        draw(cx);
+        assert!(cx.debug_bounds("changes-commit-menu-commit-push").is_some());
+        click(cx, "changes-commit-menu-commit-push");
+        settle_changes(cx);
+        settle_changes(cx);
+        shell.read_with(cx, |shell, _| {
+            assert!(
+                shell.changes.error.as_ref().is_some_and(|error| error.contains("push failed")),
+                "push failure is reported: {:?}",
+                shell.changes.error
+            );
+            assert!(shell.changes.message.is_empty(), "the commit happened so the message clears");
+            let repo = shell.changes.status.as_ref().unwrap();
+            assert_eq!(repo.entries.len(), 0);
+        });
+        assert_eq!(git_test(&dir, &["log", "--oneline"]).lines().count(), 2, "the commit is kept after a failed push");
+
+        click(cx, "changes-tab-history");
+        settle_changes(cx);
+        shell.read_with(cx, |shell, _| match &shell.changes.history {
+            HistoryState::Ready(entries) => {
+                assert_eq!(entries.len(), 2);
+                assert_eq!(entries[0].subject, "Add notes and update files");
+            }
+            _ => panic!("history did not load"),
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("history-row-0").is_some());
+
+        click(cx, "changes-tab-changes");
+        settle_changes(cx);
+        std::fs::write(dir.join("a.txt"), "one\ntwo\nthree\nfour\n").unwrap();
+        cx.update(|window, app| shell.update(app, |shell, cx| shell.load_git_status(window, cx)));
+        settle_changes(cx);
+        click(cx, "change-toggle-unstaged-a.txt");
+        settle_changes(cx);
+        cx.update(|window, app| {
+            shell.update(app, |shell, cx| {
+                let input = shell.changes.message_input.clone().expect("commit message input");
+                input.update(cx, |state, cx| state.set_value("Extend a", window, cx));
+            });
+        });
+        settle_changes(cx);
+        click(cx, "changes-commit");
+        settle_changes(cx);
+        settle_changes(cx);
+        shell.read_with(cx, |shell, _| {
+            assert!(shell.changes.error.is_none(), "new operation clears the old error: {:?}", shell.changes.error);
+            assert!(shell.changes.success.as_deref().is_some_and(|message| message.starts_with("Committed ")));
+            assert!(shell.changes.message.is_empty());
+            assert_eq!(shell.changes.status.as_ref().unwrap().entries.len(), 0);
+        });
+        assert_eq!(git_test(&dir, &["log", "--oneline"]).lines().count(), 3);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
