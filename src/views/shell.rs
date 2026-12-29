@@ -8424,11 +8424,11 @@ impl Shell {
             .child(
                 div()
                     .flex_none()
-                    .w(px(54.0))
-                    
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(color(observed::TITLEBAR_TEXT))
-                    .child("Sasori"),
+                    .w(px(22.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(img(icons::sasori_mark()).w(px(20.0)).h(px(20.0)).rounded(px(4.0))),
             )
             .child(
                 div()
