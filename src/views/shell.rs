@@ -38,6 +38,7 @@ use std::time::Duration;
 const SIZE_HINT: (u16, u16) = (120, 40);
 const SIDEBAR_PROJECT_HEIGHT: f32 = 33.0;
 const SIDEBAR_INACTIVE_PROJECT_HEIGHT: f32 = 36.0;
+const SIDEBAR_PROJECT_AGENT_HEIGHT: f32 = 28.0;
 const SIDEBAR_ROW_PADDING: f32 = 8.0;
 const SIDEBAR_FOLDER_CHILD_INDENT: f32 = 16.0;
 const SIDEBAR_CARD_TOP_HEIGHT: f32 = 70.0;
@@ -728,7 +729,7 @@ struct ProjectInfo {
 enum SidebarRow {
     Machine { key: String, name: String, detail: String, projects: usize, state: String },
     Folder { folder_id: String, name: String, collapsed: bool, projects: usize },
-    Project { project_id: String, active: bool, agent_count: usize, sleeping: bool },
+    Project { project_id: String, active: bool, agent_count: usize, sleeping: bool, agents: Vec<TerminalId> },
     CardTop { space_id: String, project_id: String, terminals: Vec<TerminalId> },
     Agent { terminal: TerminalId, depth: usize, in_card: bool },
     CardBottom,
@@ -2135,11 +2136,18 @@ impl Shell {
             let active = self.workspace.spaces.iter().any(|space| {
                 space.project_id.as_deref() == Some(project.id.as_str()) && active_space_id.as_deref() == Some(space.id.as_str())
             });
+            let agents: Vec<TerminalId> = project_terminals
+                .iter()
+                .copied()
+                .filter(|terminal| agent_icon_kind(Some(terminal), terminal.status.as_ref()) != AgentIconKind::Terminal)
+                .map(|terminal| terminal.id.clone())
+                .collect();
             rows.push(SidebarRow::Project {
                 project_id: project.id.clone(),
                 active,
                 agent_count: project_terminals.len(),
                 sleeping: project.sleeping,
+                agents,
             });
             if project.collapsed || project.sleeping {
                 return;
@@ -9105,7 +9113,7 @@ impl Shell {
                 .child(text)
                 .into_any_element(),
             SidebarRow::Gap { height } => div().h(px(height as f32)).into_any_element(),
-            SidebarRow::Project { project_id, active, agent_count, sleeping } => {
+            SidebarRow::Project { project_id, active, agent_count, sleeping, agents } => {
                 let Some(project) = self.workspace.project(&project_id).cloned() else { return div().into_any_element() };
                 let select_space = self
                     .workspace
@@ -9125,107 +9133,125 @@ impl Shell {
                 };
                 let row_padding = SIDEBAR_ROW_PADDING
                     + if project.folder_id.is_some() { SIDEBAR_FOLDER_CHILD_INDENT } else { 0.0 };
-                let row = if active {
-                    let toggle_project = project_id.clone();
-                    let toggle_selector = format!("project-toggle-{project_id}");
-                    let chevron = if project.collapsed { icons::CHEVRON_RIGHT } else { icons::CHEVRON_DOWN };
-                    div()
-                        .id(SharedString::from(format!("project-{project_id}")))
-                        .w_full()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .gap(px(7.0))
-                        .h(px(SIDEBAR_PROJECT_HEIGHT))
-                        .pl(px(row_padding))
-                        .pr(px(15.0))
-                        .cursor_pointer()
-                        .hover(|style| style.bg(color(observed::SURFACE_HOVER)))
-                        .on_click(on_select)
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("project-toggle-{project_id}")))
-                                .debug_selector(move || toggle_selector.clone())
-                                .flex()
-                                .flex_none()
-                                .items_center()
-                                .justify_center()
-                                .size(px(16.0))
-                                .rounded(px(4.0))
-                                .cursor_pointer()
-                                .hover(|style| style.bg(color(observed::SURFACE_SELECTED)))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    this.toggle_project(&toggle_project, window, cx);
-                                }))
-                                .child(if project.collapsed {
-                                    icons::icon(chevron, 5.0, 8.0, color(observed::SIDEBAR_ICON)).into_any_element()
-                                } else {
-                                    icons::icon(chevron, 8.0, 5.0, color(observed::SIDEBAR_ICON)).into_any_element()
-                                }),
-                        )
-                        .child(self.project_badge(Some(&project_id), &project.name, 18.0))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(color(if sleeping { observed::SIDEBAR_MUTED } else { observed::SIDEBAR_PROJECT_ACTIVE }))
-                                .child(project.name.clone()),
-                        )
-                        .child(count)
+                let header_height = if active { SIDEBAR_PROJECT_HEIGHT } else { SIDEBAR_INACTIVE_PROJECT_HEIGHT };
+                let name_color = if sleeping {
+                    observed::SIDEBAR_MUTED
+                } else if active {
+                    observed::SIDEBAR_PROJECT_ACTIVE
                 } else {
-                    let toggle_project = project_id.clone();
-                    let toggle_selector = format!("project-toggle-{project_id}");
-                    let chevron = if project.collapsed { icons::CHEVRON_RIGHT } else { icons::CHEVRON_DOWN };
-                    div()
-                        .id(SharedString::from(format!("project-{project_id}")))
+                    observed::SIDEBAR_PROJECT_INACTIVE
+                };
+                let toggle_project = project_id.clone();
+                let toggle_selector = format!("project-toggle-{project_id}");
+                let chevron = if project.collapsed { icons::CHEVRON_RIGHT } else { icons::CHEVRON_DOWN };
+                let header = div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(7.0))
+                    .h(px(header_height))
+                    .pl(px(row_padding))
+                    .pr(px(15.0))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("project-toggle-{project_id}")))
+                            .debug_selector(move || toggle_selector.clone())
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .justify_center()
+                            .size(px(16.0))
+                            .rounded(px(4.0))
+                            .cursor_pointer()
+                            .hover(|style| style.bg(color(observed::SURFACE_SELECTED)))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.toggle_project(&toggle_project, window, cx);
+                            }))
+                            .child(if project.collapsed {
+                                icons::icon(chevron, 5.0, 8.0, color(observed::SIDEBAR_ICON)).into_any_element()
+                            } else {
+                                icons::icon(chevron, 8.0, 5.0, color(observed::SIDEBAR_ICON)).into_any_element()
+                            }),
+                    )
+                    .child(self.project_badge(Some(&project_id), &project.name, 18.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(color(name_color))
+                            .child(project.name.clone()),
+                    )
+                    .child(count);
+
+                let collapsed_agents: Vec<(TerminalId, AgentIconKind, Option<AgentStatus>)> = if project.collapsed && !sleeping {
+                    agents
+                        .iter()
+                        .filter_map(|id| {
+                            let terminal = self.store.position(id).and_then(|row| self.store.get(row));
+                            let kind = agent_icon_kind(terminal, terminal.and_then(|terminal| terminal.status.as_ref()));
+                            if kind == AgentIconKind::Terminal {
+                                return None;
+                            }
+                            Some((id.clone(), kind, terminal.and_then(|terminal| terminal.status.clone())))
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                let agent_strip = if collapsed_agents.is_empty() {
+                    None
+                } else {
+                    let mut strip = div()
                         .w_full()
+                        .h(px(SIDEBAR_PROJECT_AGENT_HEIGHT))
                         .flex()
                         .flex_none()
                         .items_center()
-                        .gap(px(7.0))
-                        .h(px(SIDEBAR_INACTIVE_PROJECT_HEIGHT))
-                        .pl(px(row_padding))
+                        .gap(px(8.0))
+                        .pl(px(row_padding + 48.0))
                         .pr(px(15.0))
-                        .cursor_pointer()
-                        .hover(|style| style.bg(color(observed::SURFACE_HOVER)))
-                        .on_click(on_select)
-                        .child(
+                        .overflow_hidden();
+                    for (terminal_id, kind, status) in collapsed_agents {
+                        let address = terminal_id.as_str().to_owned();
+                        let selector = format!("project-agent-{project_id}-{address}");
+                        let selector_for_debug = selector.clone();
+                        let status_selector = format!("project-agent-status-{project_id}-{address}");
+                        let status_selector_for_debug = status_selector.clone();
+                        strip = strip.child(
                             div()
-                                .id(SharedString::from(format!("project-toggle-{project_id}")))
-                                .debug_selector(move || toggle_selector.clone())
+                                .id(SharedString::from(selector))
+                                .debug_selector(move || selector_for_debug.clone())
                                 .flex()
                                 .flex_none()
+                                .flex_col()
                                 .items_center()
                                 .justify_center()
-                                .size(px(16.0))
+                                .gap(px(2.0))
+                                .w(px(18.0))
                                 .rounded(px(4.0))
                                 .cursor_pointer()
-                                .hover(|style| style.bg(color(observed::SURFACE_SELECTED)))
+                                .hover(|style| style.bg(color(observed::SIDEBAR_HOVER)))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     cx.stop_propagation();
-                                    this.toggle_project(&toggle_project, window, cx);
+                                    this.open_terminal(TerminalId::new(address.clone()), window, cx);
                                 }))
-                                .child(if project.collapsed {
-                                    icons::icon(chevron, 5.0, 8.0, color(observed::SIDEBAR_ICON)).into_any_element()
-                                } else {
-                                    icons::icon(chevron, 8.0, 5.0, color(observed::SIDEBAR_ICON)).into_any_element()
-                                }),
-                        )
-                        .child(self.project_badge(Some(&project_id), &project.name, 18.0))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(color(if sleeping { observed::SIDEBAR_MUTED } else { observed::SIDEBAR_PROJECT_INACTIVE }))
-                                .child(project.name.clone()),
-                        )
-                        .child(count)
+                                .child(div().h(px(16.0)).flex().items_center().justify_center().child(agent_icon_element(kind)))
+                                .child(
+                                    div()
+                                        .debug_selector(move || status_selector_for_debug.clone())
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(status_dot_sized(status.as_ref(), 7.0)),
+                                ),
+                        );
+                    }
+                    Some(strip)
                 };
+
                 let info = self.project_info.get(&project_id).cloned();
                 let hover_name = project.name.clone();
                 let hover_path = project.path.clone();
@@ -9237,7 +9263,17 @@ impl Shell {
                 let drag_label = project.name.clone();
                 let can_drop_project_id = project.id.clone();
                 let drop_target_id = project.id.clone();
-                let row = row
+                let row = div()
+                    .id(SharedString::from(format!("project-{project_id}")))
+                    .w_full()
+                    .flex()
+                    .flex_none()
+                    .flex_col()
+                    .cursor_pointer()
+                    .hover(|style| style.bg(color(observed::SURFACE_HOVER)))
+                    .on_click(on_select)
+                    .child(header)
+                    .when_some(agent_strip, |row, strip| row.child(strip))
                     .debug_selector(move || row_selector.clone())
                     .on_mouse_down(
                         MouseButton::Right,
@@ -14028,6 +14064,92 @@ mod tests {
         let ungrouped_x = cx.debug_bounds(ungrouped_toggle).expect("ungrouped project toggle").origin.x;
         assert_eq!(ungrouped_x, folder_x, "ungrouped projects share the folder left edge");
         assert!(grouped_x > ungrouped_x, "projects inside a folder are indented");
+    }
+
+    #[gpui::test]
+    fn folded_projects_show_agent_icons_with_status_under_the_name(cx: &mut TestAppContext) {
+        let (shell, cx) = loaded_shell(cx);
+        let mut claude = terminal("t1", "Claude", r"C:\repo", None);
+        claude.name = Some("Claude".into());
+        claude.status = Some(AgentStatus { state: AgentState::Working, app: Some("claude".into()), message: None });
+        let mut opencode = terminal("t2", "OpenCode", r"C:\repo", None);
+        opencode.name = Some("OpenCode".into());
+        opencode.status = Some(AgentStatus { state: AgentState::Blocked, app: Some("opencode".into()), message: None });
+        let plain = terminal("t3", "pwsh", r"C:\repo", None);
+        apply(&shell, cx, SessionEvent::Reset(vec![claude, opencode, plain]));
+        shell.update(cx, |shell, _| {
+            let project = shell.workspace.projects[0].id.clone();
+            shell.workspace.toggle_project_collapsed(&project);
+            shell.rebuild_sidebar();
+        });
+        let (project_id, agents) = shell.read_with(cx, |shell, _| {
+            let (project_id, agents) = shell
+                .sidebar_rows
+                .iter()
+                .find_map(|row| match row {
+                    SidebarRow::Project { project_id, agents, .. } => Some((project_id.clone(), agents.clone())),
+                    _ => None,
+                })
+                .expect("project row");
+            (project_id, agents)
+        });
+        assert_eq!(agents, vec![TerminalId::new("t1"), TerminalId::new("t2")], "only agents get folded-strip icons");
+        let row_selector: &'static str = Box::leak(format!("project-row-{project_id}").into_boxed_str());
+        let toggle_selector: &'static str = Box::leak(format!("project-toggle-{project_id}").into_boxed_str());
+        let claude_selector: &'static str = Box::leak(format!("project-agent-{project_id}-t1").into_boxed_str());
+        let opencode_selector: &'static str = Box::leak(format!("project-agent-{project_id}-t2").into_boxed_str());
+        let claude_status_selector: &'static str = Box::leak(format!("project-agent-status-{project_id}-t1").into_boxed_str());
+        let opencode_status_selector: &'static str = Box::leak(format!("project-agent-status-{project_id}-t2").into_boxed_str());
+        let plain_selector: &'static str = Box::leak(format!("project-agent-{project_id}-t3").into_boxed_str());
+
+        draw(cx);
+        let row = cx.debug_bounds(row_selector).expect("folded project row");
+        let toggle = cx.debug_bounds(toggle_selector).expect("project toggle");
+        let claude = cx.debug_bounds(claude_selector).expect("Claude icon under the folded project");
+        let opencode = cx.debug_bounds(opencode_selector).expect("OpenCode icon under the folded project");
+        let claude_status = cx.debug_bounds(claude_status_selector).expect("Claude status indicator");
+        let opencode_status = cx.debug_bounds(opencode_status_selector).expect("OpenCode status indicator");
+        assert!(cx.debug_bounds(plain_selector).is_none(), "plain terminals do not appear in the agent strip");
+        assert!(f32::from(row.size.height) >= 56.0, "the folded project grows to fit the agent strip: {:?}", row.size);
+        assert!(claude.origin.y >= toggle.bottom(), "agent icons sit below the project name");
+        assert!(opencode.origin.y == claude.origin.y && opencode.origin.x > claude.origin.x, "icons are aligned in a row");
+        assert!((f32::from(claude_status.center().x) - f32::from(claude.center().x)).abs() < 0.5);
+        assert!((f32::from(opencode_status.center().x) - f32::from(opencode.center().x)).abs() < 0.5);
+        assert!(f32::from(claude_status.origin.y) > f32::from(claude.origin.y), "the status dot sits under its icon");
+        assert!(f32::from(opencode_status.origin.y) > f32::from(opencode.origin.y), "the status dot sits under its icon");
+        let expected_x = f32::from(row.origin.x) + 56.0;
+        assert!((f32::from(claude.origin.x) - expected_x).abs() < 0.5, "icons align with the project name column");
+
+        shell.update(cx, |shell, _| {
+            let folder = shell.workspace.add_folder("Sasori");
+            let project = shell.workspace.projects[0].id.clone();
+            shell.workspace.set_project_folder(&project, Some(&folder));
+            shell.rebuild_sidebar();
+        });
+        draw(cx);
+        let grouped = cx.debug_bounds(claude_selector).expect("the strip is still shown inside an expanded folder");
+        assert!(f32::from(grouped.origin.x) > expected_x + 15.0, "a grouped project keeps the strip aligned with its indented name");
+
+        shell.update(cx, |shell, _| {
+            let project = shell.workspace.projects[0].id.clone();
+            shell.workspace.toggle_project_collapsed(&project);
+            shell.rebuild_sidebar();
+        });
+        draw(cx);
+        assert!(cx.debug_bounds(claude_selector).is_none(), "expanded projects use their agent rows instead of the strip");
+
+        shell.update(cx, |shell, _| {
+            let project = shell.workspace.projects[0].id.clone();
+            shell.workspace.toggle_project_collapsed(&project);
+            shell.rebuild_sidebar();
+        });
+        draw(cx);
+        let opencode = cx.debug_bounds(opencode_selector).expect("collapsed strip returns");
+        cx.simulate_mouse_move(opencode.center(), None::<MouseButton>, Modifiers::default());
+        cx.simulate_click(opencode.center(), Modifiers::default());
+        shell.read_with(cx, |shell, _| {
+            assert_eq!(shell.workspace.active_terminal().as_deref(), Some("t2"), "clicking a folded agent icon opens its terminal");
+        });
     }
 
     fn drag(cx: &mut VisualTestContext, from: gpui::Point<gpui::Pixels>, to: gpui::Point<gpui::Pixels>) {
