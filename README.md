@@ -30,7 +30,7 @@ It is a fork of [`herdrdev/herdr-app`](https://github.com/herdrdev/herdr-app) `v
 - **Terminals**: tabs, resizable splits, focus and zoom controls, command palette, keyboard shortcuts and workspace persistence in the `sasori` document of `herdr-core`.
 - **Files and editor**: lazy file tree, search in files, native editor with syntax highlighting for code and common config formats, line numbers, in-file search, go to line, atomic saves and external-editor opening.
 - **Git and GitHub**: staged/unstaged changes with diffs, stage/unstage, commit, commit & push, history, worktrees from branch/issue/PR/name and GitHub issues/PRs when the `gh` CLI is available. Commit messages can be drafted with an offline local provider or an installed AI CLI; Sasori never confirms a commit for you.
-- **Agents**: detects Claude Code, Codex, OpenCode, GitHub Copilot and Pi; optional status integrations for Claude Code, OpenCode and GitHub Copilot report state via OSC 7501.
+- **Agents**: detects Claude Code, Codex, OpenCode, GitHub Copilot and Pi; optional status integrations for all five report state via OSC 7501, including Pi and Oh My Pi extensions.
 - **Notifications**: native OS toasts for blocked, error and done states, with focus-aware rules, click-to-open-terminal and configurable preferences.
 - **Windows packaging**: self-contained ARM64 and x64 installers with bundled `herdr-core`, portable ZIP archives, shortcuts and an uninstaller.
 
@@ -72,7 +72,7 @@ Sasori stores its own settings in `%APPDATA%\Sasori` unless `SASORI_HOME` is set
 | `SASORI_HOME` | Use an isolated Sasori home and core session. |
 | `SASORI_CORE` | Use a specific `herdr-core` binary instead of the bundled one. |
 
-Native notifications and their focus rules are configured in **Settings**. Agent integrations are opt-in: install, update or remove them from **Settings → Agent integrations**. Existing hooks are preserved, backups are written as `.sasori.bak`, and managed entries are marked so they can be removed cleanly.
+Native notifications and their focus rules are configured in **Settings**. Agent integrations are opt-in: install, update or remove them from **Settings → Agent integrations**. Existing hooks and extensions are preserved, JSON config backups are written as `.sasori.bak`, and managed entries are marked so they can be removed cleanly. After installing Codex hooks, approve the new hooks at Codex's startup review.
 
 ## Build from source
 
