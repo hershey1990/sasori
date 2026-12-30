@@ -11698,7 +11698,7 @@ impl Shell {
                             .child(div().text_size(px(11.0)).text_color(color(observed::FILES_TREE_MUTED)).child("Uses the native OS notification center.")),
                     )
                     .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(11.0)).text_color(color(observed::TEXT_MUTED)).child("AGENT INTEGRATIONS"))
-                    .child(div().text_size(px(11.5)).text_color(color(observed::FILES_TREE_MUTED)).child("Optional hooks let Claude Code, OpenCode and GitHub Copilot report working/blocked/done status to Sasori. Non-Sasori hooks are preserved."))
+                    .child(div().text_size(px(11.5)).text_color(color(observed::FILES_TREE_MUTED)).child("Optional hooks and extensions let Claude Code, Codex, OpenCode, GitHub Copilot and Pi report working/blocked/done status to Sasori. Non-Sasori hooks and extensions are preserved."))
                     .children(if integrations.is_empty() {
                         Some(div().text_size(px(11.5)).text_color(color(observed::FILES_TREE_MUTED)).child("Reading installed integrations\u{2026}"))
                     } else {
@@ -14415,6 +14415,8 @@ mod tests {
         assert!(cx.debug_bounds("settings-integration-claude").is_some());
         assert!(cx.debug_bounds("settings-integration-opencode").is_some());
         assert!(cx.debug_bounds("settings-integration-copilot").is_some());
+        assert!(cx.debug_bounds("settings-integration-codex").is_some());
+        assert!(cx.debug_bounds("settings-integration-pi").is_some());
         click(cx, "settings-test-notification");
         cx.run_until_parked();
         assert_eq!(cx.shown_system_notifications().last().map(|n| n.tag.as_ref()), Some("sasori/test"));

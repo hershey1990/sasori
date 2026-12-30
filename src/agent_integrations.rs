@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 
 pub const INTEGRATION_MARKER: &str = "--managed-by-sasori";
 pub const OPENCODE_PLUGIN_VERSION: u32 = 1;
+pub const PI_EXTENSION_VERSION: u32 = 1;
+const PI_EXTENSION_FILE: &str = "sasori-agent-state.ts";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IntegrationStatus {
@@ -72,12 +74,41 @@ impl IntegrationPaths {
         self.home.join(".copilot").join("config.json")
     }
 
+    fn codex_hooks(&self) -> PathBuf {
+        self.home.join(".codex").join("hooks.json")
+    }
+
     fn opencode_plugin(&self) -> PathBuf {
         self.home.join(".config").join("opencode").join("plugins").join("sasori-agent-state.js")
     }
+
+    /// Pi reads `~/.pi/agent/extensions` while Oh My Pi reads
+    /// `~/.omp/agent/extensions`. Install into the agent homes that already
+    /// exist, or default to Pi's location when neither has been created yet.
+    fn pi_extensions(&self) -> Vec<PathBuf> {
+        let pi_root = self.home.join(".pi");
+        let omp_root = self.home.join(".omp");
+        let pi = pi_root.join("agent");
+        let omp = omp_root.join("agent");
+        let has_pi = pi_root.exists();
+        let has_omp = omp_root.exists();
+        let dirs = match (has_pi, has_omp) {
+            (true, true) => vec![pi, omp],
+            (true, false) => vec![pi],
+            (false, true) => vec![omp],
+            (false, false) => vec![pi],
+        };
+        dirs.into_iter().map(|dir| dir.join("extensions").join(PI_EXTENSION_FILE)).collect()
+    }
 }
 
-pub const INTEGRATION_AGENTS: &[(&str, &str)] = &[("claude", "Claude Code"), ("opencode", "OpenCode"), ("copilot", "GitHub Copilot")];
+pub const INTEGRATION_AGENTS: &[(&str, &str)] = &[
+    ("claude", "Claude Code"),
+    ("opencode", "OpenCode"),
+    ("copilot", "GitHub Copilot"),
+    ("codex", "Codex"),
+    ("pi", "Pi"),
+];
 
 const CLAUDE_EVENTS: &[&str] = &[
     "SessionStart",
@@ -97,6 +128,17 @@ const COPILOT_EVENTS: &[&str] = &[
     "Notification",
     "PermissionRequest",
     "ErrorOccurred",
+    "Stop",
+    "SessionEnd",
+];
+
+const CODEX_EVENTS: &[&str] = &[
+    "SessionStart",
+    "UserPromptSubmit",
+    "PreToolUse",
+    "PostToolUse",
+    "PermissionRequest",
+    "Interrupt",
     "Stop",
     "SessionEnd",
 ];
@@ -127,7 +169,9 @@ pub fn integration_status(id: &str, paths: &IntegrationPaths) -> (IntegrationSta
     match id {
         "claude" => hooks_status(&paths.claude_settings(), CLAUDE_EVENTS, &paths.helper, paths),
         "copilot" => hooks_status(&paths.copilot_config(), COPILOT_EVENTS, &paths.helper, paths),
+        "codex" => codex_status(paths),
         "opencode" => opencode_status(paths),
+        "pi" => pi_status(paths),
         _ => (IntegrationStatus::Error, "Unknown integration.".to_owned()),
     }
 }
@@ -148,6 +192,14 @@ pub fn install(id: &str, paths: &IntegrationPaths) -> Result<String, String> {
         "opencode" => {
             write_opencode_plugin(paths)?;
             Ok("OpenCode integration installed.".to_owned())
+        }
+        "codex" => {
+            merge_hooks(&paths.codex_hooks(), "codex", CODEX_EVENTS, &paths.helper)?;
+            Ok("Codex integration installed. Approve the new hooks when Codex asks.".to_owned())
+        }
+        "pi" => {
+            write_pi_extension(paths)?;
+            Ok("Pi integration installed.".to_owned())
         }
         _ => Err("Unknown integration.".to_owned()),
     }
@@ -173,6 +225,14 @@ pub fn uninstall(id: &str, paths: &IntegrationPaths) -> Result<String, String> {
                 std::fs::remove_file(&plugin).map_err(|error| format!("Couldn't remove {}: {error}", plugin.display()))?;
             }
             Ok("OpenCode integration removed.".to_owned())
+        }
+        "codex" => {
+            remove_hooks(&paths.codex_hooks())?;
+            Ok("Codex integration removed.".to_owned())
+        }
+        "pi" => {
+            remove_pi_extension(paths)?;
+            Ok("Pi integration removed.".to_owned())
         }
         _ => Err("Unknown integration.".to_owned()),
     }
@@ -359,17 +419,20 @@ fn write_opencode_plugin(paths: &IntegrationPaths) -> Result<(), String> {
             return Err(format!("{} already exists and was not created by Sasori; leaving it untouched.", plugin.display()));
         }
     }
-    if let Some(parent) = plugin.parent() {
-        std::fs::create_dir_all(parent).map_err(|error| format!("Couldn't create {}: {error}", parent.display()))?;
-    }
     let helper = serde_json::to_string(&paths.helper.to_string_lossy().to_string()).map_err(|error| error.to_string())?;
     let content = opencode_plugin_source(&helper);
-    let parent = plugin.parent().unwrap_or_else(|| Path::new("."));
-    let temp = parent.join(format!(".sasori-agent-state-{}.tmp", std::process::id()));
+    write_text_atomic(&plugin, &content)
+}
+
+fn write_text_atomic(path: &Path, content: &str) -> Result<(), String> {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent).map_err(|error| format!("Couldn't create {}: {error}", parent.display()))?;
+    let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("plugin");
+    let temp = parent.join(format!(".{name}.sasori-{}.tmp", std::process::id()));
     std::fs::write(&temp, content).map_err(|error| format!("Couldn't write {}: {error}", temp.display()))?;
-    std::fs::rename(&temp, &plugin).map_err(|error| {
+    std::fs::rename(&temp, path).map_err(|error| {
         let _ = std::fs::remove_file(&temp);
-        format!("Couldn't replace {}: {error}", plugin.display())
+        format!("Couldn't replace {}: {error}", path.display())
     })
 }
 
@@ -492,6 +555,306 @@ export default {{
     )
 }
 
+fn codex_status(paths: &IntegrationPaths) -> (IntegrationStatus, String) {
+    let path = paths.codex_hooks();
+    let (status, detail) = hooks_status(&path, CODEX_EVENTS, &paths.helper, paths);
+    if matches!(status, IntegrationStatus::Installed) {
+        (status, format!("Hooks in {}; approve in Codex", path.display()))
+    } else {
+        (status, detail)
+    }
+}
+
+fn pi_status(paths: &IntegrationPaths) -> (IntegrationStatus, String) {
+    let files = paths.pi_extensions();
+    let marker = format!("SASORI_MANAGED_INTEGRATION=pi v{PI_EXTENSION_VERSION}");
+    let helper_json = serde_json::to_string(&paths.helper.to_string_lossy().to_string()).unwrap_or_default();
+    let mut current = 0usize;
+    let mut managed = 0usize;
+    for file in &files {
+        if !file.exists() {
+            continue;
+        }
+        let Ok(content) = std::fs::read_to_string(file) else {
+            return (IntegrationStatus::Error, format!("Couldn't read {}", file.display()));
+        };
+        if content.contains("SASORI_MANAGED_INTEGRATION=pi") {
+            managed += 1;
+            if content.contains(&marker) && content.contains(&helper_json) {
+                current += 1;
+            }
+        } else if !content.trim().is_empty() {
+            return (IntegrationStatus::NotInstalled, format!("Would edit {}", file.display()));
+        }
+    }
+    let label = files.iter().map(|file| file.display().to_string()).collect::<Vec<_>>().join(", ");
+    if current == files.len() {
+        (IntegrationStatus::Installed, format!("Extension at {label}"))
+    } else if managed > 0 {
+        (IntegrationStatus::Outdated, format!("Update extension at {label}"))
+    } else {
+        (IntegrationStatus::NotInstalled, format!("Would write {label}"))
+    }
+}
+
+fn write_pi_extension(paths: &IntegrationPaths) -> Result<(), String> {
+    let files = paths.pi_extensions();
+    for file in &files {
+        if !file.exists() {
+            continue;
+        }
+        let existing = std::fs::read_to_string(file).unwrap_or_default();
+        if !existing.contains("SASORI_MANAGED_INTEGRATION=pi") && !existing.trim().is_empty() {
+            return Err(format!("{} already exists and was not created by Sasori; leaving it untouched.", file.display()));
+        }
+    }
+    let helper = serde_json::to_string(&paths.helper.to_string_lossy().to_string()).map_err(|error| error.to_string())?;
+    let content = pi_extension_source(&helper);
+    for file in &files {
+        write_text_atomic(file, &content)?;
+    }
+    Ok(())
+}
+
+fn remove_pi_extension(paths: &IntegrationPaths) -> Result<(), String> {
+    let files = paths.pi_extensions();
+    let mut removable = Vec::new();
+    for file in &files {
+        if !file.exists() {
+            continue;
+        }
+        let content = std::fs::read_to_string(file).unwrap_or_default();
+        if !content.contains("SASORI_MANAGED_INTEGRATION=pi") {
+            return Err(format!("{} was not created by Sasori; leaving it untouched.", file.display()));
+        }
+        removable.push(file.clone());
+    }
+    for file in removable {
+        std::fs::remove_file(&file).map_err(|error| format!("Couldn't remove {}: {error}", file.display()))?;
+    }
+    Ok(())
+}
+
+fn pi_extension_source(helper_json: &str) -> String {
+    let template = r#"// managed by Sasori; reinstalling or updating overwrites this file.
+// SASORI_MANAGED_INTEGRATION=pi v__VERSION__
+// @ts-nocheck
+import { spawn } from "node:child_process";
+
+const HELPER = __HELPER__;
+const AGENT = "pi";
+const SETTLE_MS = 300;
+const RETRY_GRACE_MS = 2500;
+const RETRYABLE_ERROR = /overloaded|provider.?returned.?error|rate.?limit|too many requests|429|500|502|503|504|service.?unavailable|server.?error|internal.?error|network.?error|connection.?error|connection.?refused|connection.?lost|websocket.?closed|websocket.?error|other side closed|fetch failed|upstream.?connect|reset before headers|socket hang up|ended without|http2 request did not get a response|timed? out|timeout|terminated|retry delay/i;
+
+function send(args) {
+  if (!process.env.HC_TERMINAL_ID) return;
+  try {
+    const child = spawn(HELPER, ["--agent", AGENT, ...args, "--managed-by-sasori"], {
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    child.on("error", () => {});
+    child.unref();
+  } catch {}
+}
+
+function isSubagent(ctx) {
+  return ctx?.agent?.kind === "sub";
+}
+
+function lastAssistantError(event) {
+  const messages = Array.isArray(event?.messages) ? event.messages : [];
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const message = messages[i];
+    if (message?.role === "assistant") {
+      if (message.stopReason === "error") return String(message.errorMessage || "Agent error");
+      return "";
+    }
+  }
+  return "";
+}
+
+function askMessage(event) {
+  const questions = Array.isArray(event?.args?.questions) ? event.args.questions : [];
+  const first = questions.find((question) => typeof question?.question === "string");
+  return first?.question || "Waiting for user input";
+}
+
+export default function (pi) {
+  if (!process.env.HC_TERMINAL_ID) return;
+  if (process.env.OMPCODE === "1") return;
+
+  let running = false;
+  let blocked = 0;
+  let blockedKind = "question";
+  let blockedMessage = "";
+  let terminalState = { state: "idle" };
+  let lastError = "";
+  let lastKey = "";
+  let settleTimer;
+  let retryTimer;
+
+  function clearTimer(timer) {
+    if (timer) clearTimeout(timer);
+  }
+
+  function clearTimers() {
+    clearTimer(settleTimer);
+    clearTimer(retryTimer);
+    settleTimer = undefined;
+    retryTimer = undefined;
+  }
+
+  function report(state, kind, msg) {
+    const args = ["--state", state];
+    if (kind) args.push("--kind", kind);
+    if (msg && String(msg).trim()) args.push("--msg", String(msg).trim().slice(0, 240));
+    const key = args.join("|");
+    if (key === lastKey) return;
+    lastKey = key;
+    send(args);
+  }
+
+  function publish(force = false) {
+    if (force) lastKey = "";
+    if (blocked > 0) {
+      report("blocked", blockedKind, blockedMessage);
+    } else if (running) {
+      report("working");
+    } else {
+      report(terminalState.state, undefined, terminalState.msg);
+    }
+  }
+
+  function resetSession(ctx) {
+    clearTimers();
+    running = typeof ctx?.isIdle === "function" ? ctx.isIdle() === false : false;
+    blocked = 0;
+    blockedMessage = "";
+    lastError = "";
+    terminalState = running ? { state: "working" } : { state: "idle" };
+    publish(true);
+  }
+
+  function on(name, handler) {
+    try {
+      pi.on(name, handler);
+    } catch {}
+  }
+
+  on("session_start", (_event, ctx) => {
+    if (isSubagent(ctx)) return;
+    resetSession(ctx);
+  });
+  on("session_switch", (_event, ctx) => {
+    if (isSubagent(ctx)) return;
+    resetSession(ctx);
+  });
+  on("session_clear", (_event, ctx) => {
+    if (isSubagent(ctx) || running || blocked > 0) return;
+    terminalState = { state: "idle" };
+    publish();
+  });
+  on("session_shutdown", (_event, ctx) => {
+    if (isSubagent(ctx)) return;
+    clearTimers();
+    running = false;
+    blocked = 0;
+    report("clear");
+  });
+
+  on("agent_start", (_event, ctx) => {
+    if (isSubagent(ctx)) return;
+    clearTimers();
+    blocked = 0;
+    blockedMessage = "";
+    lastError = "";
+    running = true;
+    terminalState = { state: "working" };
+    publish();
+  });
+  on("agent_end", (event, ctx) => {
+    if (isSubagent(ctx) || !running) return;
+    if (event?.willContinue === true) return;
+    const error = lastAssistantError(event);
+    lastError = error;
+    if (error && RETRYABLE_ERROR.test(error)) {
+      clearTimer(settleTimer);
+      clearTimer(retryTimer);
+      retryTimer = setTimeout(() => {
+        retryTimer = undefined;
+        if (!running) return;
+        running = false;
+        terminalState = { state: "error", msg: lastError };
+        publish();
+      }, RETRY_GRACE_MS);
+      retryTimer.unref?.();
+      return;
+    }
+    clearTimer(settleTimer);
+    settleTimer = setTimeout(() => {
+      settleTimer = undefined;
+      if (!running) return;
+      running = false;
+      terminalState = lastError ? { state: "error", msg: lastError } : { state: "done" };
+      publish();
+    }, SETTLE_MS);
+    settleTimer.unref?.();
+  });
+  on("agent_settled", (event, ctx) => {
+    if (isSubagent(ctx) || !running) return;
+    clearTimers();
+    running = false;
+    terminalState = event?.aborted ? { state: "idle" } : lastError ? { state: "error", msg: lastError } : { state: "done" };
+    lastError = "";
+    publish();
+  });
+
+  function block(kind, message) {
+    blocked += 1;
+    blockedKind = kind;
+    blockedMessage = message || "";
+    publish();
+  }
+
+  function unblock() {
+    blocked = Math.max(0, blocked - 1);
+    if (blocked === 0) blockedMessage = "";
+    publish();
+  }
+
+  on("ui_prompt_start", (event, ctx) => {
+    if (isSubagent(ctx)) return;
+    block(event?.kind === "confirm" ? "permission" : "question", event?.title || "Waiting for user input");
+  });
+  on("ui_prompt_end", (_event, ctx) => {
+    if (isSubagent(ctx)) return;
+    unblock();
+  });
+  on("tool_approval_requested", (event, ctx) => {
+    if (isSubagent(ctx)) return;
+    block("permission", event?.reason || `${event?.toolName || "Tool"} approval`);
+  });
+  on("tool_approval_resolved", (_event, ctx) => {
+    if (isSubagent(ctx)) return;
+    unblock();
+  });
+  on("tool_execution_start", (event, ctx) => {
+    if (isSubagent(ctx) || event?.toolName !== "ask") return;
+    block("question", askMessage(event));
+  });
+  on("tool_execution_end", (event, ctx) => {
+    if (isSubagent(ctx) || event?.toolName !== "ask") return;
+    unblock();
+  });
+}
+"#;
+    template
+        .replace("__VERSION__", &PI_EXTENSION_VERSION.to_string())
+        .replace("__HELPER__", helper_json)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -603,5 +966,128 @@ mod tests {
         uninstall("opencode", &paths).unwrap();
         assert!(!plugin.exists());
         assert_eq!(integration_status("opencode", &paths).0, IntegrationStatus::NotInstalled);
+    }
+
+    #[test]
+    fn codex_hooks_merge_preserve_other_hooks_with_backup_and_uninstall_cleanly() {
+        let paths = paths("codex");
+        let hooks = paths.codex_hooks();
+        std::fs::create_dir_all(hooks.parent().unwrap()).unwrap();
+        std::fs::write(
+            &hooks,
+            serde_json::to_string_pretty(&json!({
+                "description": "existing hooks",
+                "hooks": {
+                    "Stop": [{"hooks": [{"type": "command", "command": "other-tool --keep"}]}],
+                    "PreToolUse": [{"matcher": "^Bash$", "hooks": [{"type": "command", "command": "other-pre --keep"}]}]
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let result = install("codex", &paths).unwrap();
+        assert!(result.contains("Codex") && result.contains("Approve"));
+        let (status, detail) = integration_status("codex", &paths);
+        assert_eq!(status, IntegrationStatus::Installed);
+        assert!(detail.contains("approve in Codex"));
+        let value = read_json(&hooks).unwrap();
+        assert_eq!(value["description"], "existing hooks");
+        assert!(value["hooks"]["Stop"].to_string().contains("other-tool --keep"));
+        assert!(value["hooks"]["PreToolUse"].to_string().contains("other-pre --keep"));
+        let start = event_commands(value["hooks"].get("SessionStart"));
+        assert!(start.iter().any(|command| command.contains(INTEGRATION_MARKER) && command.contains("--agent codex")));
+        let permission = event_commands(value["hooks"].get("PermissionRequest"));
+        assert!(permission.iter().any(|command| command.contains("--event PermissionRequest")));
+        let interrupt = event_commands(value["hooks"].get("Interrupt"));
+        assert!(interrupt.iter().any(|command| command.contains("--event Interrupt")));
+        assert!(PathBuf::from(format!("{}.sasori.bak", hooks.display())).exists());
+
+        let second = install("codex", &paths).unwrap();
+        assert!(second.contains("installed"));
+        let value = read_json(&hooks).unwrap();
+        let count = value["hooks"]["Stop"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|block| block.to_string().contains(INTEGRATION_MARKER))
+            .count();
+        assert_eq!(count, 1, "reinstalling does not duplicate hooks");
+
+        let stale = IntegrationPaths { helper: paths.helper.with_file_name("other-helper.exe"), ..paths.clone() };
+        assert_eq!(integration_status("codex", &stale).0, IntegrationStatus::Outdated);
+
+        uninstall("codex", &paths).unwrap();
+        let value = read_json(&hooks).unwrap();
+        assert!(value["hooks"].get("SessionStart").is_none());
+        assert!(value["hooks"].get("PermissionRequest").is_none());
+        assert!(value["hooks"]["Stop"].to_string().contains("other-tool --keep"));
+        assert!(value["hooks"]["PreToolUse"].to_string().contains("other-pre --keep"));
+        assert_eq!(value["description"], "existing hooks");
+    }
+
+    #[test]
+    fn pi_extension_installs_for_omp_agent_home_and_leaves_other_extensions_untouched() {
+        let paths = paths("pi-omp");
+        let omp_extensions = paths.home.join(".omp").join("agent").join("extensions");
+        std::fs::create_dir_all(&omp_extensions).unwrap();
+        let herdr = omp_extensions.join("herdr-omp-agent-state.ts");
+        std::fs::write(&herdr, "// managed by herdr").unwrap();
+        let extension = omp_extensions.join(PI_EXTENSION_FILE);
+        assert_eq!(integration_status("pi", &paths).0, IntegrationStatus::NotInstalled);
+
+        install("pi", &paths).unwrap();
+        assert_eq!(integration_status("pi", &paths).0, IntegrationStatus::Installed);
+        let content = std::fs::read_to_string(&extension).unwrap();
+        assert!(content.contains("SASORI_MANAGED_INTEGRATION=pi v1"));
+        assert!(content.contains("agent_start"));
+        assert!(content.contains("agent_settled"));
+        assert!(content.contains("ui_prompt_start"));
+        assert!(content.contains("tool_approval_requested"));
+        assert!(content.contains("--managed-by-sasori"));
+        let helper_json = serde_json::to_string(&paths.helper.to_string_lossy().to_string()).unwrap();
+        assert!(content.contains(&helper_json));
+        assert_eq!(std::fs::read_to_string(&herdr).unwrap(), "// managed by herdr");
+        assert!(!paths.home.join(".pi").exists(), "an OMP-only home does not grow a Pi directory");
+
+        let stale = IntegrationPaths { helper: paths.helper.with_file_name("new-helper.exe"), ..paths.clone() };
+        assert_eq!(integration_status("pi", &stale).0, IntegrationStatus::Outdated);
+
+        uninstall("pi", &paths).unwrap();
+        assert!(!extension.exists());
+        assert_eq!(std::fs::read_to_string(&herdr).unwrap(), "// managed by herdr");
+        assert_eq!(integration_status("pi", &paths).0, IntegrationStatus::NotInstalled);
+    }
+
+    #[test]
+    fn pi_extension_manages_both_agent_homes_and_refuses_unmanaged_files() {
+        let paths = paths("pi-both");
+        let pi_extensions = paths.home.join(".pi").join("agent").join("extensions");
+        let omp_extensions = paths.home.join(".omp").join("agent").join("extensions");
+        std::fs::create_dir_all(&pi_extensions).unwrap();
+        std::fs::create_dir_all(&omp_extensions).unwrap();
+        let pi_file = pi_extensions.join(PI_EXTENSION_FILE);
+        let omp_file = omp_extensions.join(PI_EXTENSION_FILE);
+
+        install("pi", &paths).unwrap();
+        assert!(pi_file.exists() && omp_file.exists());
+        assert_eq!(integration_status("pi", &paths).0, IntegrationStatus::Installed);
+
+        std::fs::remove_file(&omp_file).unwrap();
+        assert_eq!(integration_status("pi", &paths).0, IntegrationStatus::Outdated);
+        install("pi", &paths).unwrap();
+        assert_eq!(integration_status("pi", &paths).0, IntegrationStatus::Installed);
+
+        uninstall("pi", &paths).unwrap();
+        assert!(!pi_file.exists() && !omp_file.exists());
+
+        std::fs::write(&pi_file, "// user extension").unwrap();
+        let error = install("pi", &paths).unwrap_err();
+        assert!(error.contains("was not created by Sasori"));
+        assert!(!omp_file.exists(), "a collision does not partially install the other home");
+        assert_eq!(std::fs::read_to_string(&pi_file).unwrap(), "// user extension");
+        let error = uninstall("pi", &paths).unwrap_err();
+        assert!(error.contains("leaving it untouched"));
+        assert_eq!(std::fs::read_to_string(&pi_file).unwrap(), "// user extension");
     }
 }

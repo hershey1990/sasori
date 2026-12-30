@@ -132,6 +132,7 @@ fn resolve_report(args: &Args, payload: &Value) -> Option<Report> {
             "pretooluse" | "posttooluse" | "posttoolusefailure" | "pretool" | "posttool" | "tooluse" => "working".to_owned(),
             "notification" | "permissionrequest" | "permissionasked" | "questionasked" => "blocked".to_owned(),
             "stop" | "agentstop" | "done" => "done".to_owned(),
+            "interrupt" | "interrupted" => "idle".to_owned(),
             "erroroccurred" | "error" | "sessionerror" => "error".to_owned(),
             "sessionend" | "end" | "clear" => "clear".to_owned(),
             _ => return None,
@@ -303,6 +304,26 @@ mod tests {
             "error"
         );
         assert_eq!(resolve_report(&args(&["--agent", "copilot", "--event", "SessionEnd"]), &Value::Null).unwrap().state, "clear");
+    }
+
+    #[test]
+    fn codex_hook_events_map_to_status_reports() {
+        assert_eq!(resolve_report(&args(&["--agent", "codex", "--event", "SessionStart"]), &Value::Null).unwrap().state, "idle");
+        assert_eq!(
+            resolve_report(&args(&["--agent", "codex", "--event", "UserPromptSubmit"]), &Value::Null).unwrap().state,
+            "working"
+        );
+        assert_eq!(resolve_report(&args(&["--agent", "codex", "--event", "PreToolUse"]), &Value::Null).unwrap().state, "working");
+        let permission = resolve_report(
+            &args(&["--agent", "codex", "--event", "PermissionRequest"]),
+            &json!({"tool_name": "shell"}),
+        )
+        .unwrap();
+        assert_eq!(permission.state, "blocked");
+        assert_eq!(permission.kind.as_deref(), Some("permission"));
+        assert_eq!(resolve_report(&args(&["--agent", "codex", "--event", "Interrupt"]), &Value::Null).unwrap().state, "idle");
+        assert_eq!(resolve_report(&args(&["--agent", "codex", "--event", "Stop"]), &Value::Null).unwrap().state, "done");
+        assert_eq!(resolve_report(&args(&["--agent", "codex", "--event", "SessionEnd"]), &Value::Null).unwrap().state, "clear");
     }
 
     #[test]
