@@ -1,50 +1,131 @@
 # Sasori
 
-Front-end nativo de escritorio (Rust + GPUI) para [herdr-core](https://github.com/herdrdev/herdr-core). Plataforma principal: Windows 11 ARM64.
+Native Windows desktop app for `herdr-core`: terminals, projects, files, Git and AI agents.
 
-**Estado:** Cortes 2, 2.5, 3, 3.5, 4, 5 y 5.5 completados. Sidebar de máquinas/proyectos/worktrees/agentes, tabs, splits redimensionables, foco, zoom, paleta, atajos y persistencia del workspace en el documento `sasori` del core; panel Files con árbol perezoso, menú contextual (crear, renombrar, borrar, cortar/copiar/pegar, copy path, revelar en Explorer, abrir en terminal y scratch), búsqueda en archivos y editor nativo en un dock propio junto al árbol, con resaltado de sintaxis (incluye `.env`, `.yml`, `.htaccess` y formatos comunes de configuración), números de línea, búsqueda interna, ir a línea, guardado atómico y rechazo de sobrescritura externa. El inspector Changes muestra staged/unstaged con estadísticas, stage/unstage, Publish/Push, historial, borrador de commit asistido con selector de proveedor (Local sin conexión o CLIs instalados), Commit staged y Commit & Push; los diffs se abren en una pestaña `Uncommitted changes` con vista dividida, carga cancelable y acciones por archivo. La IA nunca confirma el commit. Corte 5.5: notificaciones nativas del OS (con reglas de foco, clic para abrir el terminal y ajustes), integraciones de estado para Claude Code, OpenCode y GitHub Copilot desde Settings, e instalador Windows autocontenido con `herdr-core` y helper de agentes incluidos.
+![Platform](https://img.shields.io/badge/platform-Windows%2011%20(ARM64%20%7C%20x64)-0078D4)
+![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)
+![Release](https://img.shields.io/github/v/release/hershey1990/sasori?display_name=tag)
 
-## Instalación (release Windows)
+Sasori is a native desktop front-end for [`herdr-core`](https://github.com/herdrdev/herdr-core), written in Rust with GPUI. It keeps terminal sessions, projects, files and Git in one keyboard-friendly workspace and runs locally on Windows 11.
 
-El release incluye un instalador autocontenido por arquitectura:
+It is a fork of [`herdrdev/herdr-app`](https://github.com/herdrdev/herdr-app) `v0.1.21` with the original JavaScript mod shell replaced by a native Rust workspace UI. Sasori is not an official Herdr product.
 
-- `Sasori-<version>-windows-arm64-setup.exe` (Windows 11 ARM64)
-- `Sasori-<version>-windows-x64-setup.exe` (si el build x64 está disponible)
+## Table of Contents
 
-El instalador copia Sasori, `sasori-agent-hook.exe` y `herdr-core.exe` en `%LOCALAPPDATA%\Programs\Sasori`, crea accesos directos en Inicio/Escritorio y registra la desinstalación en Configuración → Aplicaciones. También se publica un ZIP portable. `SASORI_CORE` sigue permitiendo usar otro `hc`/`herdr-core` si se desea.
+- [Features](#features)
+- [Install](#install)
+- [Usage](#usage)
+- [Configuration](#configuration)
+- [Build from source](#build-from-source)
+- [Project layout](#project-layout)
+- [Documentation](#documentation)
+- [Contributing](#contributing)
+- [Maintainers](#maintainers)
+- [Acknowledgements](#acknowledgements)
+- [License](#license)
 
-Las notificaciones nativas del OS se configuran en Settings (`Desktop notifications`, `Notify when an agent finishes`, `Only when Sasori is not looking at that terminal` y `Send test notification`). Las integraciones de estado para Claude Code, OpenCode y GitHub Copilot se instalan o quitan explícitamente desde Settings → Agent integrations.
+## Features
 
-Para generar los artefactos localmente: `just package arm64` o `just package x64`; salen en `dist/` con sus checksums `.sha256`. Para instalar desde el checkout: `just install`.
+- **Workspace sidebar**: folders, projects, worktrees, agents and subagents, with drag-and-drop reordering and project/folder assignment. Folded projects show compact agent icons with live status under the project name.
+- **Terminals**: tabs, resizable splits, focus and zoom controls, command palette, keyboard shortcuts and workspace persistence in the `sasori` document of `herdr-core`.
+- **Files and editor**: lazy file tree, search in files, native editor with syntax highlighting for code and common config formats, line numbers, in-file search, go to line, atomic saves and external-editor opening.
+- **Git and GitHub**: staged/unstaged changes with diffs, stage/unstage, commit, commit & push, history, worktrees from branch/issue/PR/name and GitHub issues/PRs when the `gh` CLI is available. Commit messages can be drafted with an offline local provider or an installed AI CLI; Sasori never confirms a commit for you.
+- **Agents**: detects Claude Code, Codex, OpenCode, GitHub Copilot and Pi; optional status integrations for Claude Code, OpenCode and GitHub Copilot report state via OSC 7501.
+- **Notifications**: native OS toasts for blocked, error and done states, with focus-aware rules, click-to-open-terminal and configurable preferences.
+- **Windows packaging**: self-contained ARM64 and x64 installers with bundled `herdr-core`, portable ZIP archives, shortcuts and an uninstaller.
 
-## Origen y licencia
+## Install
 
-Sasori es un fork de [herdrdev/herdr-app](https://github.com/herdrdev/herdr-app) `v0.1.21`, distribuido bajo [Apache-2.0](LICENSE) con sus avisos de terceros ([THIRD-PARTY-NOTICES](THIRD-PARTY-NOTICES)). No es un producto oficial de Herdr. Los archivos modificados respecto a upstream se listan en [docs/upstream.md](docs/upstream.md).
+Download the installer for your architecture from the [latest release](https://github.com/hershey1990/sasori/releases/latest):
 
-## Compilar y probar
+- `Sasori-<version>-windows-arm64-setup.exe` — Windows 11 ARM64
+- `Sasori-<version>-windows-x64-setup.exe` — Windows 11 x64
+- `Sasori-<version>-windows-<arch>-portable.zip` — portable build
 
-Requisitos y problemas conocidos: [docs/spike-compilacion.md](docs/spike-compilacion.md).
+```powershell
+# Example: download the ARM64 installer with the GitHub CLI
+gh release download --repo hershey1990/sasori --pattern "Sasori-*-windows-arm64-setup.exe"
+.\Sasori-<version>-windows-arm64-setup.exe
+```
+
+The installer copies `Sasori.exe`, `sasori-agent-hook.exe` and `herdr-core.exe` into `%LOCALAPPDATA%\Programs\Sasori`, creates Start Menu and Desktop shortcuts, and registers an uninstaller in Windows Settings → Apps.
+
+The installer supports `--silent` and `--no-launch` for unattended installs. To use a different core binary, set `SASORI_CORE`.
+
+## Usage
+
+Launch Sasori from the Start Menu. Add a project or folder from the sidebar, then open terminals, worktrees and agents from the project context menu.
+
+- **Files** shows the project tree, file search and the built-in editor.
+- **Changes** shows Git state, diffs, commit actions and history.
+- **Settings** configures notifications, terminal preferences and agent integrations.
+- **Notifications** lists recent agent alerts and opens the related terminal when clicked.
+
+All workspace state is stored in `herdr-core`; Sasori does not modify your existing Herdr configuration.
+
+## Configuration
+
+Sasori stores its own settings in `%APPDATA%\Sasori` unless `SASORI_HOME` is set.
+
+| Setting | Purpose |
+|---|---|
+| `SASORI_HOME` | Use an isolated Sasori home and core session. |
+| `SASORI_CORE` | Use a specific `herdr-core` binary instead of the bundled one. |
+
+Native notifications and their focus rules are configured in **Settings**. Agent integrations are opt-in: install, update or remove them from **Settings → Agent integrations**. Existing hooks are preserved, backups are written as `.sasori.bak`, and managed entries are marked so they can be removed cleanly.
+
+## Build from source
+
+Requirements: Windows 11, Rust `1.95.0` (pinned in `rust-toolchain.toml`), Visual Studio 2022 Build Tools with C++, Windows SDK, Zig, LLVM/libclang for ARM64, `cargo-deny` and [`just`](https://github.com/casey/just). Toolchain details and known issues are in [docs/spike-compilacion.md](docs/spike-compilacion.md).
 
 ```powershell
 git submodule update --init --depth 1
 just build
-just dev      # core y home aislados en .dev\
+just dev          # run against an isolated core and home under .dev/
 just test
-just compat   # pruebas contra un herdr-core privado
-just install  # compila release e instala en %LOCALAPPDATA%\Programs\Sasori
-just package  # genera ZIP portable e instalador setup.exe en dist/ (arm64 por defecto)
+just compat       # integration tests against a private herdr-core
+just install      # build release and install for the current user
+just package arm64
+just package x64
 just deny
 just schema-check
 ```
 
-Los builds de desarrollo nunca usan tu core ni tu configuración reales.
+Development and tests never use your real Herdr core, terminals or agent configuration; they run in isolated `.dev/` homes.
 
-## Documentación
+## Project layout
 
-- [Plan de implementación](docs/plan-implementacion.md)
-- [Decisiones](docs/decisiones.md)
-- [Cambios respecto a upstream](docs/upstream.md)
+| Path | Contents |
+|---|---|
+| `src/` | Application shell, terminal host, services and UI views |
+| `crates/sasori-protocol` | `herdr-core` protocol client and compatibility layer |
+| `crates/sasori-domain` | Workspace domain model |
+| `crates/ghostty-sys` | Ghostty/libghostty-vt bindings |
+| `scripts/` | Build, packaging and Windows installer scripts |
+| `docs/` | Architecture notes, decisions and implementation history |
+| `licenses/` | Third-party license texts and notices |
 
-## Flujo de trabajo
+## Documentation
 
-Git flow: `main` para versiones publicadas, `develop` como integración, ramas `feature/*` con PR hacia `develop`, `release/*` y `hotfix/*` hacia `main`.
+- [Architecture and decisions](docs/decisiones.md)
+- [Changes from upstream](docs/upstream.md)
+- [Windows build notes](docs/spike-compilacion.md)
+- [Current development notes](docs/continuar.md)
+
+## Contributing
+
+Issues and pull requests are welcome on [GitHub](https://github.com/hershey1990/sasori/issues).
+
+Git flow is used: `main` holds released versions, `develop` is the integration branch, `feature/*` branches open PRs into `develop`, and `release/*` or `hotfix/*` branches open PRs into `main`. Run `just test` before opening a pull request and keep development isolated with `just dev`.
+
+## Maintainers
+
+- Gershell Lopez — [@hershey1990](https://github.com/hershey1990)
+
+## Acknowledgements
+
+Sasori is based on [`herdrdev/herdr-app`](https://github.com/herdrdev/herdr-app) `v0.1.21`. Thanks to the Herdr, GPUI and Ghostty authors for their work. Bundled components and their licenses are listed in [THIRD-PARTY-NOTICES](THIRD-PARTY-NOTICES).
+
+## License
+
+Licensed under the [Apache License 2.0](LICENSE). See [THIRD-PARTY-NOTICES](THIRD-PARTY-NOTICES) and [`licenses/`](licenses/) for bundled third-party components.
