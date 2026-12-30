@@ -26,7 +26,7 @@ It is a fork of [`herdrdev/herdr-app`](https://github.com/herdrdev/herdr-app) `v
 
 ## Features
 
-- **Workspace sidebar**: folders, projects, worktrees, agents and subagents, with drag-and-drop reordering and project/folder assignment.
+- **Workspace sidebar**: folders, projects, worktrees, agents and subagents, with drag-and-drop reordering and project/folder assignment. Folded projects show compact agent icons with live status under the project name.
 - **Terminals**: tabs, resizable splits, focus and zoom controls, command palette, keyboard shortcuts and workspace persistence in the `sasori` document of `herdr-core`.
 - **Files and editor**: lazy file tree, search in files, native editor with syntax highlighting for code and common config formats, line numbers, in-file search, go to line, atomic saves and external-editor opening.
 - **Git and GitHub**: staged/unstaged changes with diffs, stage/unstage, commit, commit & push, history, worktrees from branch/issue/PR/name and GitHub issues/PRs when the `gh` CLI is available. Commit messages can be drafted with an offline local provider or an installed AI CLI; Sasori never confirms a commit for you.
