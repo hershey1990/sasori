@@ -26,10 +26,10 @@ It is a fork of [`herdrdev/herdr-app`](https://github.com/herdrdev/herdr-app) `v
 
 ## Features
 
-- **Workspace sidebar**: folders, projects, worktrees, agents and subagents, with drag-and-drop reordering and project/folder assignment. Folded projects show compact agent icons with live status under the project name.
+- **Workspace sidebar**: folders, projects, worktrees, agents and subagents, with drag-and-drop reordering and project/folder assignment. Project rows show live Git change counts, and project hover cards show the branch, working tree summary and GitHub links when the repository has a GitHub remote. Folded projects show compact agent icons with live status under the project name.
 - **Terminals**: tabs, resizable splits, focus and zoom controls, command palette, keyboard shortcuts and workspace persistence in the `sasori` document of `herdr-core`.
 - **Files and editor**: lazy file tree, search in files, native editor with syntax highlighting for code and common config formats, line numbers, in-file search, go to line, atomic saves and external-editor opening.
-- **Git and GitHub**: staged/unstaged changes with diffs, stage/unstage, commit, commit & push, history, worktrees from branch/issue/PR/name and GitHub issues/PRs when the `gh` CLI is available. Commit messages can be drafted with an offline local provider or an installed AI CLI; Sasori never confirms a commit for you.
+- **Git and GitHub**: staged/unstaged changes with diffs, stage/unstage, commit, commit & push, history, worktrees from branch/issue/PR/name and GitHub issues/PRs when the `gh` CLI is available. Project hover cards list open, merged/closed and suggested GitHub links, and try the other authenticated `gh` accounts when the active account cannot see the repository; non-GitHub remotes hide the GitHub links panel. Commit messages can be drafted with an offline local provider or an installed AI CLI; Sasori never confirms a commit for you.
 - **Agents**: detects Claude Code, Codex, OpenCode, GitHub Copilot and Pi; optional status integrations for all five report state via OSC 7501, including Pi and Oh My Pi extensions.
 - **Notifications**: native OS toasts for blocked, error and done states, with focus-aware rules, click-to-open-terminal and configurable preferences.
 - **Windows packaging**: self-contained ARM64 and x64 installers with bundled `herdr-core`, portable ZIP archives, shortcuts and an uninstaller.

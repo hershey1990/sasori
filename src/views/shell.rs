@@ -10,7 +10,7 @@ use crate::agents::AgentInfo;
 use crate::editors::EditorInfo;
 use crate::files::{self, FsWatcher, LoadedFile, RepoStatus, SaveError, SearchOptions, SearchOutcome, TreeEntry};
 use crate::git::{self, CommitAiProvider, DiffCell, DiffFile, DiffKind, DiffRow, HistoryEntry, RepoChanges};
-use crate::github::GithubItem;
+use crate::github::{GithubItem, GithubLinks};
 use crate::insights::PortInfo;
 use crate::notes::Note;
 use crate::syntax;
@@ -629,6 +629,7 @@ struct NotesDialog {
 
 #[derive(Clone)]
 struct GithubDialog {
+    folder: Option<String>,
     filter_input: Entity<InputState>,
     query: String,
     items: Vec<GithubItem>,
@@ -719,12 +720,47 @@ impl MachineInfo {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct GitChangeSummary {
+    files: usize,
+    added: u32,
+    deleted: u32,
+    ahead: u32,
+    behind: u32,
+}
+
 #[derive(Clone, Debug)]
 struct ProjectInfo {
     branch: Option<String>,
     worktree: bool,
     branches: Vec<String>,
     favicon: Option<Arc<Image>>,
+    changes: Option<GitChangeSummary>,
+    github: bool,
+}
+
+#[derive(Clone, Debug)]
+enum ProjectLinksState {
+    Loading,
+    Ready(GithubLinks),
+    Error(String),
+}
+
+#[derive(Clone, Debug)]
+struct ProjectLinksEntry {
+    state: ProjectLinksState,
+    generation: u64,
+    fetched_at: Option<std::time::Instant>,
+}
+
+impl ProjectLinksEntry {
+    fn fresh(&self) -> bool {
+        match &self.state {
+            ProjectLinksState::Loading => true,
+            ProjectLinksState::Ready(_) => self.fetched_at.is_some_and(|at| at.elapsed() < Duration::from_secs(60)),
+            ProjectLinksState::Error(_) => self.fetched_at.is_some_and(|at| at.elapsed() < Duration::from_secs(5)),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1147,6 +1183,10 @@ pub struct Shell {
     project_info: HashMap<String, ProjectInfo>,
     space_info: HashMap<String, ProjectInfo>,
     info_generation: u64,
+    project_links: HashMap<String, ProjectLinksEntry>,
+    project_links_generation: u64,
+    project_links_expanded: HashMap<String, bool>,
+    project_links_show_all: HashSet<String>,
     sidebar_rows: Vec<SidebarRow>,
     sidebar_list: ListState,
     notice: Option<SharedString>,
@@ -1218,6 +1258,10 @@ impl Shell {
             project_info: HashMap::new(),
             space_info: HashMap::new(),
             info_generation: 0,
+            project_links: HashMap::new(),
+            project_links_generation: 0,
+            project_links_expanded: HashMap::new(),
+            project_links_show_all: HashSet::new(),
             sidebar_rows: Vec::new(),
             sidebar_list: ListState::new(0, ListAlignment::Top, px(400.0)),
             notice: None,
@@ -2004,9 +2048,15 @@ impl Shell {
             for (id, path) in projects {
                 let git = crate::services::git_info(&path);
                 let branches = if git.is_some() { crate::services::git_branches(&path) } else { Vec::new() };
+                let changes = if git.is_some() {
+                    crate::git::status(&path).as_ref().map(summary_from_repo)
+                } else {
+                    None
+                };
+                let github = git.is_some() && crate::github::has_github_remote(&path);
                 let favicon = crate::services::project_favicon(&path);
                 if git.is_some() || favicon.is_some() {
-                    project_infos.push((id, git, branches, favicon));
+                    project_infos.push((id, git, branches, favicon, changes, github));
                 }
             }
             let mut space_infos = Vec::new();
@@ -2027,7 +2077,7 @@ impl Shell {
                 }
                 this.project_info = project_infos
                     .into_iter()
-                    .map(|(id, git, branches, favicon)| {
+                    .map(|(id, git, branches, favicon, changes, github)| {
                         let (branch, worktree) = git.map(|info| (info.branch, info.worktree)).unwrap_or((None, false));
                         let favicon = favicon.map(|favicon| {
                             let format = match favicon.kind {
@@ -2037,14 +2087,14 @@ impl Shell {
                             };
                             Arc::new(Image::from_bytes(format, favicon.bytes))
                         });
-                        (id, ProjectInfo { branch, worktree, branches, favicon })
+                        (id, ProjectInfo { branch, worktree, branches, favicon, changes, github })
                     })
                     .collect();
                 this.space_info = space_infos
                     .into_iter()
                     .map(|(id, git, branches)| {
                         let (branch, worktree) = git.map(|info| (info.branch, info.worktree)).unwrap_or((None, false));
-                        (id, ProjectInfo { branch, worktree, branches, favicon: None })
+                        (id, ProjectInfo { branch, worktree, branches, favicon: None, changes: None, github: false })
                     })
                     .collect();
                 this.rebuild_sidebar();
@@ -2932,6 +2982,10 @@ impl Shell {
     }
 
     fn open_github(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_github_for(None, window, cx);
+    }
+
+    fn open_github_for(&mut self, folder: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let input = cx.new(|cx| {
             let mut state = InputState::new(window, cx).placeholder("Filter issues and pull requests");
             state.set_editor_style(search_input_style());
@@ -2948,6 +3002,7 @@ impl Shell {
         })
         .detach();
         self.set_tool(ToolOverlay::Github(GithubDialog {
+            folder,
             filter_input: input,
             query: String::new(),
             items: Vec::new(),
@@ -2959,7 +3014,15 @@ impl Shell {
     }
 
     fn refresh_github(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(folder) = self.files_root_for_active() else {
+        let folder = self
+            .tool
+            .as_ref()
+            .and_then(|tool| match tool {
+                ToolOverlay::Github(dialog) => dialog.folder.clone(),
+                _ => None,
+            })
+            .or_else(|| self.files_root_for_active());
+        let Some(folder) = folder else {
             if let Some(ToolOverlay::Github(dialog)) = self.tool.as_mut() {
                 dialog.loading = false;
                 dialog.error = Some("Open a local project folder to list issues and PRs.".to_owned());
@@ -2990,6 +3053,54 @@ impl Shell {
             });
         })
         .detach();
+    }
+
+    fn ensure_project_links(&mut self, project_id: &str, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.project_links.get(project_id).is_some_and(ProjectLinksEntry::fresh) {
+            return;
+        }
+        self.project_links_generation = self.project_links_generation.wrapping_add(1);
+        let generation = self.project_links_generation;
+        self.project_links.insert(
+            project_id.to_owned(),
+            ProjectLinksEntry {
+                state: ProjectLinksState::Loading,
+                generation,
+                fetched_at: None,
+            },
+        );
+        let project_key = project_id.to_owned();
+        let path = path.to_owned();
+        let task = cx.background_executor().spawn(async move { crate::github::list_links(&path) });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |this, _, cx| {
+                let current = this.project_links.get(&project_key).is_some_and(|entry| entry.generation == generation);
+                if !current {
+                    return;
+                }
+                let state = match result {
+                    Ok(links) => ProjectLinksState::Ready(links),
+                    Err(error) => ProjectLinksState::Error(error),
+                };
+                this.project_links.insert(
+                    project_key,
+                    ProjectLinksEntry {
+                        state,
+                        generation,
+                        fetched_at: Some(std::time::Instant::now()),
+                    },
+                );
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn reload_project_links(&mut self, project_id: &str, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.project_links.remove(project_id);
+        self.ensure_project_links(project_id, path, window, cx);
     }
 
     fn open_machines(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -4277,6 +4388,39 @@ impl Shell {
                 this.changes.status_loaded = true;
                 this.changes.absent = result.is_none();
                 this.changes.status = result;
+                let summary = this.changes.status.as_ref().map(summary_from_repo);
+                if let Some(project_id) = this.active_project_id()
+                    && let Some(project_path) = this.workspace.project(&project_id).map(|project| project.path.clone())
+                    && this.changes.root.as_deref().is_some_and(|root| same_path(root, &project_path))
+                {
+                    let changed = match this.project_info.get_mut(&project_id) {
+                        Some(info) if info.changes != summary => {
+                            info.changes = summary;
+                            true
+                        }
+                        Some(_) => false,
+                        None => match summary {
+                            Some(changes) => {
+                                this.project_info.insert(
+                                    project_id,
+                                    ProjectInfo {
+                                        branch: None,
+                                        worktree: false,
+                                        branches: Vec::new(),
+                                        favicon: None,
+                                        changes: Some(changes),
+                                        github: false,
+                                    },
+                                );
+                                true
+                            }
+                            None => false,
+                        },
+                    };
+                    if changed {
+                        this.rebuild_sidebar();
+                    }
+                }
                 let mut reload_diff = false;
                 if let Some(selection) = this.changes.selected.clone() {
                     let present = this
@@ -9147,6 +9291,7 @@ impl Shell {
                 let toggle_project = project_id.clone();
                 let toggle_selector = format!("project-toggle-{project_id}");
                 let chevron = if project.collapsed { icons::CHEVRON_RIGHT } else { icons::CHEVRON_DOWN };
+                let info = self.project_info.get(&project_id).cloned();
                 let header = div()
                     .w_full()
                     .flex()
@@ -9186,6 +9331,12 @@ impl Shell {
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(color(name_color))
                             .child(project.name.clone()),
+                    )
+                    .when_some(
+                        info.as_ref()
+                            .and_then(|info| info.changes.clone())
+                            .filter(|changes| changes.files > 0 || changes.added > 0 || changes.deleted > 0),
+                        |header, changes| header.child(project_git_changes(&project_id, &changes)),
                     )
                     .child(count);
 
@@ -9255,11 +9406,15 @@ impl Shell {
                     Some(strip)
                 };
 
-                let info = self.project_info.get(&project_id).cloned();
                 let hover_name = project.name.clone();
                 let hover_path = project.path.clone();
                 let hover_id = project.id.clone();
                 let hover_sleeping = sleeping;
+                let hover_is_github = info.as_ref().is_some_and(|info| info.github);
+                let hover_links = self.project_links.get(&project_id).map(|entry| entry.state.clone());
+                let hover_expanded = self.project_links_expanded.clone();
+                let hover_show_all = self.project_links_show_all.clone();
+                let hover_shell = cx.weak_entity();
                 let menu_project = project_id.clone();
                 let row_selector = format!("project-row-{project_id}");
                 let drag_project_id = project.id.clone();
@@ -9302,18 +9457,36 @@ impl Shell {
                 if self.project_menu.is_some() || cx.has_active_drag() {
                     return row.into_any_element();
                 }
+                let content_id = hover_id.clone();
+                let content_path = hover_path.clone();
+                let content_shell = hover_shell.clone();
+                let open_id = hover_id.clone();
+                let open_path = hover_path.clone();
+                let open_shell = hover_shell;
                 HoverCard::new(SharedString::from(format!("project-hover-{project_id}")))
                     .trigger(row)
+                    .anchor(Anchor::LeftCenter)
                     .open_delay(Duration::from_millis(350))
+                    .on_open_change(move |open, window, cx| {
+                        if *open && hover_is_github {
+                            let project_id = open_id.clone();
+                            let path = open_path.clone();
+                            let _ = open_shell.update(cx, |shell, cx| shell.ensure_project_links(&project_id, &path, window, cx));
+                        }
+                    })
                     .content(move |_, _, _| {
                         let branch = info
                             .as_ref()
                             .and_then(|info| info.branch.clone())
                             .unwrap_or_else(|| "no git branch".to_owned());
-                        let agents = info.as_ref().map(|info| info.branches.len()).unwrap_or(0);
-                        div()
-                            .id(SharedString::from(format!("project-hover-card-{hover_id}")))
-                            .w(px(270.0))
+                        let local_branches = info.as_ref().map(|info| info.branches.len()).unwrap_or(0);
+                        let changes = info.as_ref().and_then(|info| info.changes.clone());
+                        let card_selector = format!("project-hover-card-{content_id}");
+                        let hover_debug = card_selector.clone();
+                        let mut card = div()
+                            .id(SharedString::from(card_selector))
+                            .debug_selector(move || hover_debug.clone())
+                            .w(px(330.0))
                             .flex()
                             .flex_col()
                             .gap(px(4.0))
@@ -9324,16 +9497,61 @@ impl Shell {
                             .bg(color(observed::SURFACE_STATUS))
                             .shadow_md()
                             .child(div().font_weight(FontWeight::SEMIBOLD).text_color(color(observed::TITLEBAR_TEXT)).child(hover_name))
-                            .child(div().text_size(px(11.0)).text_color(color(observed::FILES_TREE_MUTED)).child(hover_path))
+                            .child(div().text_size(px(11.0)).text_color(color(observed::FILES_TREE_MUTED)).child(content_path.clone()))
                             .child(
                                 div()
                                     .text_size(px(11.0))
                                     .text_color(color(observed::FILES_TREE_TEXT))
-                                    .child(format!("branch: {branch} \u{b7} {agents} local branches")),
-                            )
-                            .when(hover_sleeping, |card| {
-                                card.child(div().text_size(px(11.0)).text_color(color(observed::STATUS_WORKING)).child("Sleeping \u{2014} terminals keep running"))
-                            })
+                                    .child(format!("branch: {branch} \u{b7} {local_branches} local branches")),
+                            );
+                        if let Some(changes) = changes {
+                            let mut summary = div().flex().items_center().gap(px(8.0)).text_size(px(10.5));
+                            if changes.files == 0 && changes.added == 0 && changes.deleted == 0 {
+                                summary = summary.child(div().text_color(color(observed::FILES_TREE_MUTED)).child("Working tree clean"));
+                            } else {
+                                summary = summary.child(div().text_color(color(observed::FILES_TREE_TEXT)).child(format!(
+                                    "{} changed {}",
+                                    changes.files,
+                                    if changes.files == 1 { "file" } else { "files" }
+                                )));
+                                if changes.added > 0 {
+                                    summary = summary.child(div().text_color(color(observed::CHANGES_ADDED)).child(format!("+{}", format_diff_stat(changes.added))));
+                                }
+                                if changes.deleted > 0 {
+                                    summary = summary.child(div().text_color(color(observed::CHANGES_DELETED)).child(format!("-{}", format_diff_stat(changes.deleted))));
+                                }
+                            }
+                            if changes.ahead > 0 || changes.behind > 0 {
+                                let mut divergence = String::new();
+                                if changes.ahead > 0 {
+                                    divergence.push_str(&format!("\u{2191}{} ", changes.ahead));
+                                }
+                                if changes.behind > 0 {
+                                    divergence.push_str(&format!("\u{2193}{}", changes.behind));
+                                }
+                                summary = summary.child(div().text_color(color(observed::FILES_TREE_MUTED)).child(divergence.trim().to_owned()));
+                            }
+                            card = card.child(summary);
+                        }
+                        if hover_sleeping {
+                            card = card.child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(color(observed::STATUS_WORKING))
+                                    .child("Sleeping \u{2014} terminals keep running"),
+                            );
+                        }
+                        if hover_is_github {
+                            card = card.child(project_links_panel(
+                                &content_id,
+                                &content_path,
+                                hover_links.clone(),
+                                &hover_expanded,
+                                &hover_show_all,
+                                &content_shell,
+                            ));
+                        }
+                        card
                     })
                     .into_any_element()
             }
@@ -12094,6 +12312,286 @@ fn search_input_style() -> InputEditorStyle {
     }
 }
 
+fn summary_from_repo(repo: &RepoChanges) -> GitChangeSummary {
+    GitChangeSummary {
+        files: repo.entries.len(),
+        added: repo.total_added(),
+        deleted: repo.total_deleted(),
+        ahead: repo.ahead,
+        behind: repo.behind,
+    }
+}
+
+fn same_path(left: &str, right: &str) -> bool {
+    let normalize = |path: &str| path.trim_end_matches(['/', '\\']).replace('\\', "/").to_lowercase();
+    normalize(left) == normalize(right)
+}
+
+fn format_diff_stat(value: u32) -> String {
+    if value < 1000 {
+        return value.to_string();
+    }
+    let scaled = format!("{:.1}", value as f64 / 1000.0);
+    format!("{}k", scaled.strip_suffix(".0").unwrap_or(&scaled))
+}
+
+fn project_git_changes(project_id: &str, changes: &GitChangeSummary) -> Div {
+    let selector = format!("project-git-changes-{project_id}");
+    let debug = selector.clone();
+    let mut row = div()
+        .debug_selector(move || debug.clone())
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(4.0))
+        .text_size(px(10.0))
+        .line_height(relative(1.0));
+    if changes.added == 0 && changes.deleted == 0 && changes.files > 0 {
+        let label = if changes.files == 1 {
+            "1 change".to_owned()
+        } else {
+            format!("{} changes", changes.files)
+        };
+        row = row.child(div().text_color(color(observed::FILES_TREE_MUTED)).child(label));
+    }
+    if changes.added > 0 {
+        row = row.child(div().text_color(color(observed::CHANGES_ADDED)).child(format!("+{}", format_diff_stat(changes.added))));
+    }
+    if changes.deleted > 0 {
+        row = row.child(div().text_color(color(observed::CHANGES_DELETED)).child(format!("-{}", format_diff_stat(changes.deleted))));
+    }
+    row
+}
+
+fn links_message(text: &str, tone: u32) -> Div {
+    div().pl(px(14.0)).pr(px(4.0)).py(px(3.0)).text_size(px(10.5)).text_color(color(tone)).child(text.to_owned())
+}
+
+fn link_row(project_id: &str, section: &str, item: &GithubItem) -> AnyElement {
+    let kind = if item.is_pr { "pr" } else { "issue" };
+    let selector = format!("project-link-{project_id}-{section}-{kind}-{}", item.number);
+    let debug = selector.clone();
+    let url = item.url.clone();
+    let icon = if item.is_pr {
+        icons::icon(icons::BRANCH, 9.0, 10.0, color(0xB48CFF)).into_any_element()
+    } else {
+        div().flex_none().size(px(6.0)).rounded_full().bg(color(0x55BC8E)).into_any_element()
+    };
+    div()
+        .id(SharedString::from(selector))
+        .debug_selector(move || debug.clone())
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .h(px(22.0))
+        .pl(px(14.0))
+        .pr(px(4.0))
+        .rounded(px(3.0))
+        .cursor_pointer()
+        .hover(|style| style.bg(color(observed::SURFACE_HOVER)))
+        .on_click(move |_, _, _| {
+            if !url.is_empty() {
+                crate::links::open(&crate::links::Target::Url(url.clone()));
+            }
+        })
+        .child(icon)
+        .child(div().flex_none().text_size(px(10.0)).text_color(color(observed::FILES_TREE_MUTED)).child(format!("#{}", item.number)))
+        .child(div().flex_1().min_w_0().truncate().text_size(px(10.5)).text_color(color(observed::FILES_TREE_TEXT)).child(item.title.clone()))
+        .child(icons::icon(icons::EXTERNAL, 9.0, 9.0, color(observed::FILES_TREE_MUTED)))
+        .into_any_element()
+}
+
+fn links_section(
+    project_id: &str,
+    section_key: &str,
+    title: &str,
+    items: &[GithubItem],
+    default_expanded: bool,
+    expanded: &HashMap<String, bool>,
+    show_all: &HashSet<String>,
+    shell: &WeakEntity<Shell>,
+) -> Div {
+    let key = format!("{project_id}:{section_key}");
+    let is_expanded = expanded.get(&key).copied().unwrap_or(default_expanded);
+    let is_show_all = show_all.contains(&key);
+    let toggle_selector = format!("project-links-{project_id}-{section_key}");
+    let toggle_debug = toggle_selector.clone();
+    let toggle_shell = shell.clone();
+    let toggle_key = key.clone();
+    let mut section = div().flex().flex_col().gap(px(1.0)).child(
+        div()
+            .id(SharedString::from(toggle_selector))
+            .debug_selector(move || toggle_debug.clone())
+            .flex()
+            .items_center()
+            .gap(px(4.0))
+            .h(px(20.0))
+            .rounded(px(3.0))
+            .cursor_pointer()
+            .hover(|style| style.bg(color(observed::SURFACE_HOVER)))
+            .on_click(move |_, _, cx| {
+                let key = toggle_key.clone();
+                let _ = toggle_shell.update(cx, |shell, cx| {
+                    let current = shell.project_links_expanded.get(&key).copied().unwrap_or(default_expanded);
+                    shell.project_links_expanded.insert(key.clone(), !current);
+                    cx.notify();
+                });
+            })
+            .child(icons::icon(
+                if is_expanded { icons::CHEVRON_DOWN } else { icons::CHEVRON_RIGHT },
+                if is_expanded { 8.0 } else { 5.0 },
+                if is_expanded { 5.0 } else { 8.0 },
+                color(observed::FILES_TREE_MUTED),
+            ))
+            .child(div().text_size(px(10.5)).text_color(color(observed::TEXT_MUTED)).child(title.to_owned()))
+            .child(div().text_size(px(10.0)).text_color(color(observed::FILES_TREE_MUTED)).child(items.len().to_string())),
+    );
+    if is_expanded {
+        let visible = if is_show_all { items.len() } else { items.len().min(5) };
+        for item in &items[..visible] {
+            section = section.child(link_row(project_id, section_key, item));
+        }
+        if items.len() > 5 {
+            let more_selector = format!("project-links-{project_id}-{section_key}-more");
+            let more_debug = more_selector.clone();
+            let more_shell = shell.clone();
+            let more_key = key.clone();
+            section = section.child(
+                div()
+                    .id(SharedString::from(more_selector))
+                    .debug_selector(move || more_debug.clone())
+                    .flex()
+                    .items_center()
+                    .h(px(20.0))
+                    .pl(px(14.0))
+                    .rounded(px(3.0))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(color(observed::SURFACE_HOVER)))
+                    .text_size(px(10.0))
+                    .text_color(color(observed::FILES_TREE_MUTED))
+                    .on_click(move |_, _, cx| {
+                        let key = more_key.clone();
+                        let _ = more_shell.update(cx, |shell, cx| {
+                            if !shell.project_links_show_all.remove(&key) {
+                                shell.project_links_show_all.insert(key);
+                            }
+                            cx.notify();
+                        });
+                    })
+                    .child(if is_show_all {
+                        "Show less".to_owned()
+                    } else {
+                        format!("Show all {}", items.len())
+                    }),
+            );
+        }
+    }
+    section
+}
+
+fn project_links_panel(
+    project_id: &str,
+    path: &str,
+    links: Option<ProjectLinksState>,
+    expanded: &HashMap<String, bool>,
+    show_all: &HashSet<String>,
+    shell: &WeakEntity<Shell>,
+) -> Stateful<Div> {
+    let selector = format!("project-links-{project_id}");
+    let debug = selector.clone();
+    let open_count = match links.as_ref() {
+        Some(ProjectLinksState::Ready(links)) => links.open_count(),
+        _ => 0,
+    };
+    let plus_shell = shell.clone();
+    let plus_path = path.to_owned();
+    let open_selector = format!("project-links-open-all-{project_id}");
+    let open_debug = open_selector.clone();
+    let refresh_shell = shell.clone();
+    let refresh_path = path.to_owned();
+    let refresh_id = project_id.to_owned();
+    let refresh_selector = format!("project-links-refresh-{project_id}");
+    let refresh_debug = refresh_selector.clone();
+    let header = div()
+        .flex()
+        .items_center()
+        .gap(px(4.0))
+        .h(px(22.0))
+        .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(11.0)).text_color(color(observed::TITLEBAR_TEXT)).child("Links"))
+        .child(div().text_size(px(10.0)).text_color(color(observed::FILES_TREE_MUTED)).child(format!("{open_count} open")))
+        .child(div().flex_1())
+        .child(
+            div()
+                .id(SharedString::from(refresh_selector))
+                .debug_selector(move || refresh_debug.clone())
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(18.0))
+                .rounded(px(3.0))
+                .cursor_pointer()
+                .hover(|style| style.bg(color(observed::SURFACE_HOVER)))
+                .on_click(move |_, window, cx| {
+                    let id = refresh_id.clone();
+                    let path = refresh_path.clone();
+                    let _ = refresh_shell.update(cx, |shell, cx| shell.reload_project_links(&id, &path, window, cx));
+                })
+                .child(div().text_size(px(11.0)).line_height(relative(1.0)).text_color(color(observed::FILES_TREE_MUTED)).child("\u{21bb}")),
+        )
+        .child(
+            div()
+                .id(SharedString::from(open_selector))
+                .debug_selector(move || open_debug.clone())
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(18.0))
+                .rounded(px(3.0))
+                .cursor_pointer()
+                .hover(|style| style.bg(color(observed::SURFACE_HOVER)))
+                .on_click(move |_, window, cx| {
+                    let path = plus_path.clone();
+                    let _ = plus_shell.update(cx, |shell, cx| shell.open_github_for(Some(path.clone()), window, cx));
+                })
+                .child(div().text_size(px(12.0)).line_height(relative(1.0)).text_color(color(observed::SIDEBAR_ICON)).child("+")),
+        );
+    let mut panel = div()
+        .id(SharedString::from(selector))
+        .debug_selector(move || debug.clone())
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .pt(px(6.0))
+        .mt(px(2.0))
+        .border_t_1()
+        .border_color(color(observed::BORDER))
+        .child(header);
+    match links {
+        None => {}
+        Some(ProjectLinksState::Loading) => {
+            panel = panel.child(links_message("Loading links\u{2026}", observed::FILES_TREE_MUTED));
+        }
+        Some(ProjectLinksState::Error(error)) => {
+            panel = panel.child(links_message(&format!("Links unavailable: {error}"), observed::FILES_TREE_MUTED));
+        }
+        Some(ProjectLinksState::Ready(links)) => {
+            if !links.open.is_empty() {
+                panel = panel.child(links_section(project_id, "open", "Open", &links.open, true, expanded, show_all, shell));
+            }
+            if !links.merged_closed.is_empty() {
+                panel = panel.child(links_section(project_id, "merged", "Merged / Closed", &links.merged_closed, false, expanded, show_all, shell));
+            }
+            if !links.suggested.is_empty() {
+                panel = panel.child(links_section(project_id, "suggested", "Suggested", &links.suggested, true, expanded, show_all, shell));
+            }
+            if links.open.is_empty() && links.merged_closed.is_empty() && links.suggested.is_empty() {
+                panel = panel.child(links_message("No issues or pull requests.", observed::FILES_TREE_MUTED));
+            }
+        }
+    }
+    panel
+}
+
 fn change_stats(added: u32, deleted: u32) -> Div {
     div()
         .flex()
@@ -12480,14 +12978,17 @@ fn parse_machines(value: &Value) -> Vec<MachineInfo> {
 #[cfg(test)]
 mod tests {
     use super::{
-        AgentIconKind, AiState, Command, DiffState, EditorBarMode, FilesClipMode, HistoryState, InspectorMode, OpenFileView,
-        ProjectInfo, Prompt, Shell, SidebarRow, SearchStatus, TAB_BAR_HEIGHT, ToolOverlay, WORKSPACE_DOC, agent_icon_kind, agent_icon_kind_for_id,
-        clamp_inspector_width, clamp_sidebar_width, parse_machines, relative_activity, space_title, tab_overflow_window,
+        AgentIconKind, AiState, Command, DiffState, EditorBarMode, FilesClipMode, GitChangeSummary, HistoryState, InspectorMode, OpenFileView,
+        ProjectInfo, ProjectLinksEntry, ProjectLinksState, Prompt, Shell, SidebarRow, SearchStatus, TAB_BAR_HEIGHT, ToolOverlay, WORKSPACE_DOC,
+        agent_icon_kind, agent_icon_kind_for_id, clamp_inspector_width, clamp_sidebar_width, format_diff_stat, parse_machines, relative_activity,
+        space_title, summary_from_repo, tab_overflow_window,
     };
     use crate::editors::EditorInfo;
     use crate::files::{GitChange, RepoStatus};
     use crate::git::CommitAiProvider;
+    use crate::github::{GithubItem, GithubLinks};
     use crate::worktrees::WorktreeSource;
+    use std::time::Duration;
     use gpui::{Entity, Modifiers, MouseButton, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px};
     use sasori_domain::{AgentState, AgentStatus, ConnectionState, SplitAxis, Terminal, TerminalId, Workspace};
     use sasori_protocol::SessionEvent;
@@ -12511,7 +13012,7 @@ mod tests {
     }
 
     fn project_info(branch: &str, worktree: bool) -> ProjectInfo {
-        ProjectInfo { branch: Some(branch.into()), worktree, branches: Vec::new(), favicon: None }
+        ProjectInfo { branch: Some(branch.into()), worktree, branches: Vec::new(), favicon: None, changes: None, github: false }
     }
 
     fn apply(shell: &Entity<Shell>, cx: &mut VisualTestContext, event: SessionEvent) {
@@ -12892,6 +13393,156 @@ mod tests {
         assert_eq!(space_title(Some(&space), Some(&project), Some(&project_info("main", true))), "repo");
     }
 
+    #[test]
+    fn git_change_stats_format_and_summary() {
+        assert_eq!(format_diff_stat(0), "0");
+        assert_eq!(format_diff_stat(999), "999");
+        assert_eq!(format_diff_stat(1000), "1k");
+        assert_eq!(format_diff_stat(1100), "1.1k");
+        assert_eq!(format_diff_stat(2800), "2.8k");
+        let repo = crate::git::RepoChanges {
+            branch: Some("main".into()),
+            upstream: None,
+            ahead: 2,
+            behind: 1,
+            entries: vec![crate::git::ChangeEntry {
+                rel: "src/main.rs".into(),
+                orig_rel: None,
+                index: 'M',
+                worktree: 'M',
+                staged_added: 10,
+                staged_deleted: 2,
+                unstaged_added: 5,
+                unstaged_deleted: 1,
+            }],
+        };
+        let summary = summary_from_repo(&repo);
+        assert_eq!(
+            summary,
+            GitChangeSummary {
+                files: 1,
+                added: 15,
+                deleted: 3,
+                ahead: 2,
+                behind: 1,
+            }
+        );
+    }
+
+    #[gpui::test]
+    fn project_row_and_hover_show_git_summary_and_links(cx: &mut TestAppContext) {
+        let (shell, cx) = loaded_shell(cx);
+        let mut workspace = Workspace::default();
+        workspace.files_visible = false;
+        let (project, space) = workspace.add_project("repo", r"C:\repo", None);
+        workspace.select_space(&space);
+        let item = |number: u64, state: &str, is_pr: bool| GithubItem {
+            number,
+            title: format!("Item {number}"),
+            state: state.into(),
+            url: format!("https://example.test/{number}"),
+            author: "ana".into(),
+            is_pr,
+            updated_at: format!("2026-01-{:02}T00:00:00Z", number.min(28)),
+        };
+        shell.update(cx, |shell, _| {
+            shell.workspace = workspace;
+            shell.workspace_loaded = true;
+            shell.project_info.insert(
+                project.clone(),
+                ProjectInfo {
+                    branch: Some("develop".into()),
+                    worktree: false,
+                    branches: vec!["develop".into(), "main".into()],
+                    favicon: None,
+                    changes: Some(GitChangeSummary {
+                        files: 3,
+                        added: 2800,
+                        deleted: 1100,
+                        ahead: 1,
+                        behind: 0,
+                    }),
+                    github: true,
+                },
+            );
+            shell.project_links.insert(
+                project.clone(),
+                ProjectLinksEntry {
+                    state: ProjectLinksState::Ready(GithubLinks {
+                        open: Vec::new(),
+                        merged_closed: vec![item(1, "MERGED", true), item(2, "CLOSED", true), item(3, "MERGED", true)],
+                        suggested: (10..18).map(|number| item(number, "MERGED", true)).collect(),
+                    }),
+                    generation: 0,
+                    fetched_at: Some(std::time::Instant::now()),
+                },
+            );
+            shell.rebuild_sidebar();
+        });
+        draw(cx);
+        let stats_selector: &'static str = Box::leak(format!("project-git-changes-{project}").into_boxed_str());
+        assert!(cx.debug_bounds(stats_selector).is_some(), "project row shows live git changes");
+
+        shell.update(cx, |shell, _| {
+            shell.project_info.get_mut(&project).unwrap().changes = Some(GitChangeSummary {
+                files: 0,
+                added: 0,
+                deleted: 0,
+                ahead: 0,
+                behind: 0,
+            });
+            shell.rebuild_sidebar();
+        });
+        draw(cx);
+        assert!(cx.debug_bounds(stats_selector).is_none(), "clean repositories hide the changes summary");
+
+        shell.update(cx, |shell, _| {
+            shell.project_info.get_mut(&project).unwrap().changes = Some(GitChangeSummary {
+                files: 3,
+                added: 2800,
+                deleted: 1100,
+                ahead: 1,
+                behind: 0,
+            });
+            shell.rebuild_sidebar();
+        });
+        draw(cx);
+        draw(cx);
+        let row_selector: &'static str = Box::leak(format!("project-row-{project}").into_boxed_str());
+        let row = cx.debug_bounds(row_selector).expect("project row");
+        cx.simulate_mouse_move(row.center(), None::<MouseButton>, Modifiers::default());
+        cx.executor().advance_clock(Duration::from_millis(400));
+        cx.run_until_parked();
+        draw(cx);
+        draw(cx);
+        cx.run_until_parked();
+        draw(cx);
+        let links_selector: &'static str = Box::leak(format!("project-links-{project}").into_boxed_str());
+        let card_selector: &'static str = Box::leak(format!("project-hover-card-{project}").into_boxed_str());
+        let card = cx.debug_bounds(card_selector).expect("hover card content");
+        assert!(card.origin.x >= row.origin.x + row.size.width, "hover card opens to the right of the project row");
+        assert!(cx.debug_bounds(links_selector).is_some(), "hover shows the links panel");
+        let suggested_selector: &'static str = Box::leak(format!("project-links-{project}-suggested").into_boxed_str());
+        assert!(cx.debug_bounds(suggested_selector).is_some(), "suggested section is expanded by default");
+        let merged_selector: &'static str = Box::leak(format!("project-links-{project}-merged").into_boxed_str());
+        let merged = cx.debug_bounds(merged_selector).expect("merged section");
+        cx.simulate_click(merged.center(), Modifiers::default());
+        draw(cx);
+        let merged_row_selector: &'static str = Box::leak(format!("project-link-{project}-merged-pr-1").into_boxed_str());
+        assert!(cx.debug_bounds(merged_row_selector).is_some(), "clicking a section expands its rows");
+        let more_selector: &'static str = Box::leak(format!("project-links-{project}-suggested-more").into_boxed_str());
+        assert!(cx.debug_bounds(more_selector).is_some(), "long sections offer Show all");
+
+        shell.update(cx, |shell, _| {
+            shell.project_info.get_mut(&project).unwrap().github = false;
+            shell.rebuild_sidebar();
+        });
+        draw(cx);
+        draw(cx);
+        assert!(cx.debug_bounds(card_selector).is_some(), "non-GitHub hover still shows the project card");
+        assert!(cx.debug_bounds(links_selector).is_none(), "non-GitHub repositories hide the GitHub links panel");
+    }
+
     #[gpui::test]
     fn sidebar_collapses_and_expands(cx: &mut TestAppContext) {
         let (shell, cx) = loaded_shell(cx);
@@ -12997,11 +13648,25 @@ mod tests {
             shell.workspace_loaded = true;
             shell.project_info.insert(
                 project_a.clone(),
-                ProjectInfo { branch: Some("feat/pane-focus".into()), worktree: false, branches: vec!["develop".into(), "feat/pane-focus".into()], favicon: None },
+                ProjectInfo {
+                    branch: Some("feat/pane-focus".into()),
+                    worktree: false,
+                    branches: vec!["develop".into(), "feat/pane-focus".into()],
+                    favicon: None,
+                    changes: None,
+                    github: false,
+                },
             );
             shell.project_info.insert(
                 project_b.clone(),
-                ProjectInfo { branch: Some("develop".into()), worktree: false, branches: vec!["develop".into()], favicon: None },
+                ProjectInfo {
+                    branch: Some("develop".into()),
+                    worktree: false,
+                    branches: vec!["develop".into()],
+                    favicon: None,
+                    changes: None,
+                    github: false,
+                },
             );
             shell.rebuild_sidebar();
         });
@@ -13929,6 +14594,8 @@ mod tests {
                     worktree: false,
                     branches: vec!["develop".into(), "feat/a".into(), "main".into()],
                     favicon: None,
+                    changes: None,
+                    github: false,
                 },
             );
         });

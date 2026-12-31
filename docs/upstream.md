@@ -41,7 +41,7 @@ Revisar al sincronizar con upstream:
 | `src/git.rs` | Git por CLI en segundo plano: estado staged/unstaged, stage, commit, push, historial, diffs y borrador de mensaje |
 | `src/worktrees.rs` | Creación/eliminación de worktrees desde rama, issue, PR o nombre con git/gh en segundo plano |
 | `src/notes.rs` | Notas de proyecto en `<SASORI_HOME>/notes.json` con guardado atómico |
-| `src/github.rs` | Listado de issues y PRs con `gh` CLI en segundo plano |
+| `src/github.rs` | Listado de issues y PRs con `gh` CLI en segundo plano, resumen de links para hover cards, fallback entre cuentas de `gh` y detección de remotos GitHub |
 | `src/insights.rs` | Puertos locales en escucha y parsing para el panel de recursos |
 | `src/agents.rs` | Detección de CLIs de agentes instalados (Claude, Codex, OpenCode, Copilot, Pi) y argv para iniciar sesiones |
 | `src/notifications.rs`, `src/agent_integrations.rs`, `src/bin/sasori-agent-hook.rs` | Reglas de alertas nativas OS, tags de toast, instalación de hooks/plugins/extensiones para Claude/Codex/OpenCode/Copilot/Pi y emisor OSC 7501 |
