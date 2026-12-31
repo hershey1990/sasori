@@ -708,6 +708,37 @@ fn create_scratch_file_in(dir: &Path) -> Result<PathBuf, String> {
     Err("Couldn't allocate a scratch file.".to_owned())
 }
 
+/// Opens a folder itself in the system file manager.
+pub fn open_in_explorer(path: &Path) {
+    let path = path.to_path_buf();
+    std::thread::spawn(move || {
+        #[cfg(windows)]
+        {
+            if let Err(error) = std::process::Command::new("explorer").arg(&path).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+                tracing::warn!("cannot open {path:?} in Explorer: {error}");
+            }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let _ = std::process::Command::new("open")
+                .arg(&path)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn();
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            let _ = std::process::Command::new("xdg-open")
+                .arg(&path)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn();
+        }
+    });
+}
+
 /// Reveals a file or folder in the system file manager.
 pub fn reveal_in_explorer(path: &Path) {
     let path = path.to_path_buf();

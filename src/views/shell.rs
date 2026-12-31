@@ -2446,7 +2446,6 @@ impl Shell {
 
     fn open_with_selector(&mut self, cx: &mut Context<Self>) -> Div {
         let open = self.editor_menu_open;
-        let editors = self.editors.clone();
         let has_folder = self.files_root_for_active().is_some();
         let button = div()
             .id("open-with")
@@ -2475,68 +2474,103 @@ impl Shell {
             })
             .child("Open with")
             .child(div().flex_none().text_size(px(9.0)).child("▾"));
-        let mut wrapper = div().relative().flex_none().h_full().flex().items_center().child(button);
-        if open && has_folder {
-            let mut menu = div()
-                .id("open-with-menu")
-                .debug_selector(|| "open-with-menu".to_owned())
-                .absolute()
-                .top(px(TAB_BAR_HEIGHT + 2.0))
-                .right(px(0.0))
-                .w(px(210.0))
-                .occlude()
+        div().relative().flex_none().h_full().flex().items_center().child(button)
+    }
+
+    fn open_with_menu_overlay(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.editor_menu_open || self.files_root_for_active().is_none() {
+            return None;
+        }
+        let vscode = self.editors.iter().find(|editor| editor.id == "vscode").cloned();
+        let zed = self.editors.iter().find(|editor| editor.id == "zed").cloned();
+        let mut menu = div()
+            .id("open-with-menu")
+            .debug_selector(|| "open-with-menu".to_owned())
+            .absolute()
+            .top(px(TAB_BAR_HEIGHT + 2.0))
+            // Window controls (3 * 46) and the new-tab button (28) sit to the right.
+            .right(px(166.0))
+            .w(px(210.0))
+            .occlude()
+            .flex()
+            .flex_col()
+            .gap(px(1.0))
+            .p(px(4.0))
+            .rounded(px(declared::RADIUS_CONTROL))
+            .border_1()
+            .border_color(color(observed::BORDER))
+            .bg(color(observed::SURFACE_STATUS))
+            .shadow_md()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation());
+        let item = |id: &'static str, label: &'static str| {
+            div()
+                .id(id)
+                .debug_selector(move || id.to_owned())
                 .flex()
-                .flex_col()
-                .gap(px(1.0))
-                .p(px(4.0))
-                .rounded(px(declared::RADIUS_CONTROL))
-                .border_1()
-                .border_color(color(observed::BORDER))
-                .bg(color(observed::SURFACE_STATUS))
-                .shadow_md();
-            if editors.is_empty() {
-                menu = menu
-                    .child(div().px(px(8.0)).py(px(6.0)).text_size(px(11.0)).text_color(color(observed::FILES_TREE_TEXT)).child("No supported editors found"))
-                    .child(
-                        div()
-                            .px(px(8.0))
-                            .pb(px(6.0))
-                            .text_size(px(10.0))
-                            .text_color(color(observed::TEXT_MUTED))
-                            .child("Install VS Code, Zed, Cursor or Windsurf."),
-                    );
-            } else {
-                for editor in editors {
-                    let editor_for_click = editor.clone();
-                    let id = SharedString::from(format!("open-with-{}", editor.id));
-                    let selector = format!("open-with-{}", editor.id);
-                    let label = editor.label.clone();
-                    menu = menu.child(
-                        div()
-                            .id(id)
-                            .debug_selector(move || selector.clone())
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(8.0))
-                            .h(px(26.0))
-                            .px(px(8.0))
-                            .rounded(px(4.0))
-                            .cursor_pointer()
-                            .hover(|style| style.bg(color(observed::SURFACE_SELECTED)))
-                            .text_size(px(11.0))
-                            .text_color(color(observed::FILES_TITLE))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.open_project_in_editor(editor_for_click.clone(), window, cx);
-                            }))
-                            .child(label)
-                            .child(div().flex_none().text_size(px(9.0)).text_color(color(observed::FILES_TREE_MUTED)).child("↗")),
-                    );
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .h(px(26.0))
+                .px(px(8.0))
+                .rounded(px(4.0))
+                .cursor_pointer()
+                .hover(|style| style.bg(color(observed::SURFACE_SELECTED)))
+                .text_size(px(11.0))
+                .text_color(color(observed::FILES_TITLE))
+                .child(label)
+                .child(div().flex_none().text_size(px(9.0)).text_color(color(observed::FILES_TREE_MUTED)).child("↗"))
+        };
+        let vscode_for_click = vscode;
+        menu = menu.child(item("open-with-vscode", "Open with VS Code").on_click(cx.listener(move |this, _, window, cx| {
+            this.editor_menu_open = false;
+            match vscode_for_click.clone() {
+                Some(editor) => this.open_project_in_editor(editor, window, cx),
+                None => {
+                    this.notice = Some("VS Code isn't installed.".into());
+                    cx.notify();
                 }
             }
-            wrapper = wrapper.child(menu);
-        }
-        wrapper
+        })));
+        let zed_for_click = zed;
+        menu = menu.child(item("open-with-zed", "Open with Zed").on_click(cx.listener(move |this, _, window, cx| {
+            this.editor_menu_open = false;
+            match zed_for_click.clone() {
+                Some(editor) => this.open_project_in_editor(editor, window, cx),
+                None => {
+                    this.notice = Some("Zed isn't installed.".into());
+                    cx.notify();
+                }
+            }
+        })));
+        menu = menu.child(
+            item("open-with-explorer", "Open in Explorer").on_click(cx.listener(|this, _, _, cx| {
+                this.editor_menu_open = false;
+                match this.files_root_for_active() {
+                    Some(folder) => files::open_in_explorer(std::path::Path::new(&folder)),
+                    None => this.notice = Some("No project folder in this space.".into()),
+                }
+                cx.notify();
+            })),
+        );
+        Some(
+            div()
+                .id("open-with-overlay")
+                .absolute()
+                .size_full()
+                .top_0()
+                .left_0()
+                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                    this.editor_menu_open = false;
+                    cx.notify();
+                }))
+                .on_mouse_down(MouseButton::Right, cx.listener(|this, _, _, cx| {
+                    this.editor_menu_open = false;
+                    cx.notify();
+                }))
+                .child(menu)
+                .into_any_element(),
+        )
     }
 
     fn add_project_path(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -12382,6 +12416,7 @@ impl Render for Shell {
         let project_menu = self.project_menu_overlay(window, cx);
         let folder_menu = self.folder_menu_overlay(window, cx);
         let files_menu = self.files_menu_overlay(window, cx);
+        let open_with = self.open_with_menu_overlay(cx);
         let tool = self.tool_overlay(cx);
         let palette = self.palette_overlay(cx);
         let prompt = self.prompt_overlay(cx);
@@ -12423,6 +12458,7 @@ impl Render for Shell {
             .children(project_menu)
             .children(folder_menu)
             .children(files_menu)
+            .children(open_with)
             .children(tool)
             .children(palette)
             .children(prompt)
@@ -12766,9 +12802,22 @@ mod tests {
         assert!(cx.debug_bounds("open-with-menu").is_some());
         assert!(cx.debug_bounds("open-with-vscode").is_some());
         assert!(cx.debug_bounds("open-with-zed").is_some());
+        assert!(cx.debug_bounds("open-with-explorer").is_some());
         cx.simulate_keystrokes("escape");
         draw(cx);
         shell.read_with(cx, |shell, _| assert!(!shell.editor_menu_open));
+        shell.update(cx, |shell, _| shell.editors.clear());
+        click(cx, "open-with");
+        draw(cx);
+        assert!(cx.debug_bounds("open-with-vscode").is_some(), "fixed menu still offers VS Code when detection finds nothing");
+        assert!(cx.debug_bounds("open-with-zed").is_some());
+        assert!(cx.debug_bounds("open-with-explorer").is_some());
+        click(cx, "open-with-vscode");
+        draw(cx);
+        shell.read_with(cx, |shell, _| {
+            assert!(!shell.editor_menu_open);
+            assert_eq!(shell.notice.as_deref(), Some("VS Code isn't installed."));
+        });
         let _ = std::fs::remove_dir_all(&dir);
     }
 
