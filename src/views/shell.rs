@@ -8295,10 +8295,19 @@ impl Shell {
 
     fn project_badge(&self, project_id: Option<&str>, title: &str, size: f32) -> AnyElement {
         if let Some(image) = project_id.and_then(|id| self.project_info.get(id)).and_then(|info| info.favicon.clone()) {
-            return img(image)
-                .w(px(size))
-                .h(px(size))
-                .rounded(px(if size >= 18.0 { 4.0 } else { 3.0 }))
+            let icon_size = size.min(14.0);
+            return div()
+                .flex_none()
+                .size(px(size))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    img(image)
+                        .w(px(icon_size))
+                        .h(px(icon_size))
+                        .rounded(px(if icon_size >= 14.0 { 3.0 } else { 2.0 })),
+                )
                 .into_any_element();
         }
         const BADGE_COLORS: [u32; 8] = [0x7B6CF6, 0x5B8DEF, 0x9B7CF7, 0xD97757, 0x55BC8E, 0xE5B65B, 0x4FB3D9, 0xC77DD6];
@@ -9399,16 +9408,16 @@ impl Shell {
                             .h(px(20.0))
                             .flex()
                             .items_center()
-                            .gap(px(6.0))
+                            .gap(px(8.0))
                             .pl(px(8.0))
                             .pr(px(8.0))
-                            .child(icons::icon(icons::BRANCH, 14.0, 14.0, color(observed::BRANCH_ICON)))
+                            .child(icons::icon(icons::BRANCH, 12.0, 12.0, color(observed::BRANCH_ICON)))
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
-                                    .text_size(px(12.0))
+                                    .text_size(px(11.0))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(color(observed::SIDEBAR_CARD_TITLE))
                                     .child(title),
@@ -9444,6 +9453,7 @@ impl Shell {
                                         .flex_1()
                                         .min_w_0()
                                         .truncate()
+                                        .text_size(px(12.5))
                                         .text_color(color(observed::SIDEBAR_MUTED))
                                         .child(branch),
                                 ),
@@ -9461,6 +9471,7 @@ impl Shell {
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
+                                    .text_size(px(12.5))
                                     .text_color(color(observed::SIDEBAR_SUMMARY))
                                     .child(agents),
                             )
