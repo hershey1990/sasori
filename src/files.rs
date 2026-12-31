@@ -10,8 +10,10 @@ use std::fs;
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::RecvTimeoutError;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 /// Files larger than this are not opened for viewing or editing.
 pub const MAX_OPEN_BYTES: u64 = 2 * 1024 * 1024;
@@ -858,49 +860,82 @@ enum WatchCommand {
     Stop,
 }
 
+const WATCH_RETRY_INTERVAL: Duration = Duration::from_millis(500);
+
+struct WatchState {
+    dirty: bool,
+    last_event: Option<Instant>,
+}
+
 /// Keeps non-recursive watches on the expanded folders and the open file's
 /// folder. The OS watcher and its directory registration live on a dedicated
 /// thread, so no filesystem work touches the UI thread. Coalescing/debouncing
-/// happens in the shell.
+/// happens in the shell through [`FsWatcher::take_event_after`].
 pub struct FsWatcher {
     commands: std::sync::mpsc::Sender<WatchCommand>,
-    dirty: Arc<AtomicBool>,
+    state: Arc<Mutex<WatchState>>,
 }
 
 impl FsWatcher {
     pub fn new() -> Result<Self, String> {
         let (commands, receiver) = std::sync::mpsc::channel::<WatchCommand>();
-        let dirty = Arc::new(AtomicBool::new(false));
-        let callback_dirty = dirty.clone();
+        let state = Arc::new(Mutex::new(WatchState { dirty: false, last_event: None }));
+        let callback_state = state.clone();
         std::thread::Builder::new()
             .name("sasori-files-watch".to_owned())
             .spawn(move || {
+                let mark_changed = |state: &Arc<Mutex<WatchState>>| {
+                    let mut state = state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                    state.dirty = true;
+                    state.last_event = Some(Instant::now());
+                };
+                let notify_state = callback_state.clone();
                 let Ok(mut watcher) = notify::recommended_watcher(move |result: Result<notify::Event, notify::Error>| {
-                    let Ok(event) = result else { return };
-                    if matches!(event.kind, notify::EventKind::Access(_)) {
-                        return;
+                    match result {
+                        Ok(event) if matches!(event.kind, notify::EventKind::Access(_)) => {}
+                        Ok(_) => mark_changed(&notify_state),
+                        Err(error) => {
+                            tracing::warn!("file watcher reported an error: {error}");
+                            mark_changed(&notify_state);
+                        }
                     }
-                    // Only set a thread-safe flag; the foreground timer polls it,
-                    // so no local task is ever woken from this thread.
-                    callback_dirty.store(true, Ordering::Release);
                 }) else {
+                    tracing::warn!("could not create the filesystem watcher");
                     return;
                 };
                 use notify::Watcher as _;
-                while let Ok(command) = receiver.recv() {
-                    match command {
-                        WatchCommand::Watch(path) => {
-                            let _ = watcher.watch(&path, notify::RecursiveMode::NonRecursive);
+                let mut failed: Vec<PathBuf> = Vec::new();
+                loop {
+                    match receiver.recv_timeout(WATCH_RETRY_INTERVAL) {
+                        Ok(WatchCommand::Watch(path)) => {
+                            failed.retain(|existing| existing != &path);
+                            if let Err(error) = watcher.watch(&path, notify::RecursiveMode::NonRecursive) {
+                                tracing::warn!(path = %path.display(), "cannot watch folder: {error}");
+                                if !failed.contains(&path) {
+                                    failed.push(path);
+                                }
+                            }
                         }
-                        WatchCommand::Unwatch(path) => {
+                        Ok(WatchCommand::Unwatch(path)) => {
+                            failed.retain(|existing| existing != &path);
                             let _ = watcher.unwatch(&path);
                         }
-                        WatchCommand::Stop => break,
+                        Ok(WatchCommand::Stop) => break,
+                        Err(RecvTimeoutError::Timeout) => {
+                            failed.retain(|path| match watcher.watch(path, notify::RecursiveMode::NonRecursive) {
+                                Ok(()) => {
+                                    tracing::debug!(path = %path.display(), "resumed folder watch");
+                                    false
+                                }
+                                Err(_) => true,
+                            });
+                        }
+                        Err(RecvTimeoutError::Disconnected) => break,
                     }
                 }
             })
             .map_err(|error| error.to_string())?;
-        Ok(Self { commands, dirty })
+        Ok(Self { commands, state })
     }
 
     pub fn watch_dir(&mut self, dir: &Path) {
@@ -911,9 +946,18 @@ impl FsWatcher {
         let _ = self.commands.send(WatchCommand::Unwatch(dir.to_path_buf()));
     }
 
-    /// Returns whether filesystem events arrived since the last call.
-    pub fn take_event(&self) -> bool {
-        self.dirty.swap(false, Ordering::AcqRel)
+    /// Returns whether filesystem events arrived and the burst has been quiet
+    /// for at least `quiet`, so bursts coalesce into a single refresh.
+    pub fn take_event_after(&self, quiet: Duration) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !state.dirty {
+            return false;
+        }
+        if state.last_event.is_some_and(|last| last.elapsed() < quiet) {
+            return false;
+        }
+        state.dirty = false;
+        true
     }
 }
 
@@ -1178,5 +1222,33 @@ mod tests {
         assert_eq!(change_code(&status, "notes.txt"), Some('?'));
         assert_eq!(change_code(&status, "added.md"), Some('A'));
         assert_eq!(change_code(&status, "new.rs"), Some('R'));
+    }
+
+    #[test]
+    fn fs_watcher_reports_changes_and_coalesces_bursts() {
+        let dir = temp_dir("watch");
+        let mut watcher = FsWatcher::new().expect("watcher starts");
+        watcher.watch_dir(&dir);
+        // Let the watch thread register the directory before creating files.
+        std::thread::sleep(Duration::from_millis(100));
+        fs::write(dir.join("first.txt"), "one").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut saw_event = false;
+        while Instant::now() < deadline {
+            if watcher.take_event_after(Duration::ZERO) {
+                saw_event = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(saw_event, "creating a file marks the watcher dirty");
+
+        fs::write(dir.join("second.txt"), "two").unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(!watcher.take_event_after(Duration::from_millis(400)), "a fresh burst waits for the quiet window");
+        std::thread::sleep(Duration::from_millis(450));
+        assert!(watcher.take_event_after(Duration::from_millis(400)), "the burst refreshes once it settles");
+        drop(watcher);
+        let _ = fs::remove_dir_all(&dir);
     }
 }
