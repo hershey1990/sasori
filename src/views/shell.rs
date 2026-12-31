@@ -359,6 +359,7 @@ enum SearchRow {
 struct FilesState {
     root: Option<String>,
     generation: u64,
+    refresh_generation: u64,
     nodes: HashMap<String, TreeNode>,
     expanded: HashSet<String>,
     rows: Vec<TreeRow>,
@@ -392,6 +393,7 @@ impl FilesState {
         Self {
             root: None,
             generation: 0,
+            refresh_generation: 0,
             nodes: HashMap::new(),
             expanded: HashSet::new(),
             rows: Vec::new(),
@@ -3902,6 +3904,7 @@ impl Shell {
 
     fn reset_files_root(&mut self, root: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         self.files.generation = self.files.generation.wrapping_add(1);
+        self.files.refresh_generation = self.files.refresh_generation.wrapping_add(1);
         self.files.git_generation = self.files.git_generation.wrapping_add(1);
         self.files.search_generation = self.files.search_generation.wrapping_add(1);
         self.files.root = root.clone();
@@ -3925,50 +3928,13 @@ impl Shell {
         }
         if self.files.root.is_some() {
             self.files.nodes.insert(String::new(), TreeNode { loading: true, ..Default::default() });
-            self.load_dir("", window, cx);
+            self.refresh_files_tree(window, cx);
             self.load_git_status(window, cx);
-            self.ensure_watcher(window, cx);
+            self.sync_file_watches(window, cx);
             if !self.files.query.trim().is_empty() {
                 self.start_search(0, window, cx);
             }
         }
-        cx.notify();
-    }
-
-    fn load_dir(&mut self, rel: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(root) = self.files.root.clone() else { return };
-        let rel = rel.to_owned();
-        let generation = self.files.generation;
-        let node = self.files.nodes.entry(rel.clone()).or_default();
-        node.loading = true;
-        node.error = None;
-        self.rebuild_tree_rows();
-        let background_rel = rel.clone();
-        let task = cx.background_executor().spawn(async move { files::list_dir(&root, &background_rel) });
-        cx.spawn_in(window, async move |this, cx| {
-            let result = task.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                if this.files.generation != generation {
-                    return;
-                }
-                {
-                    let node = this.files.nodes.entry(rel).or_default();
-                    node.loading = false;
-                    match result {
-                        Ok(entries) => {
-                            node.loaded = true;
-                            node.error = None;
-                            node.entries = entries;
-                        }
-                        Err(error) => node.error = Some(error),
-                    }
-                }
-                this.rebuild_tree_rows();
-                this.sync_file_watches(window, cx);
-                cx.notify();
-            });
-        })
-        .detach();
         cx.notify();
     }
 
@@ -4004,7 +3970,7 @@ impl Shell {
                 }
             }
             TreeRowKind::File => self.request_open_file(row.rel, None, window, cx),
-            TreeRowKind::Message { retry: Some(rel), .. } => self.load_dir(&rel, window, cx),
+            TreeRowKind::Message { retry: Some(_), .. } => self.refresh_files_tree(window, cx),
             TreeRowKind::Message { retry: None, .. } => {}
         }
     }
@@ -4017,14 +3983,10 @@ impl Shell {
             return;
         }
         self.files.expanded.insert(rel.to_owned());
-        let needs_load = self.files.nodes.get(rel).is_none_or(|node| !node.loaded && !node.loading);
-        if needs_load {
-            self.load_dir(rel, window, cx);
-        } else {
-            self.rebuild_tree_rows();
-            self.sync_file_watches(window, cx);
-            cx.notify();
-        }
+        self.rebuild_tree_rows();
+        self.refresh_files_tree(window, cx);
+        self.sync_file_watches(window, cx);
+        cx.notify();
     }
 
     fn ensure_watcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -4037,9 +3999,14 @@ impl Shell {
                 let timer = cx.background_executor().clone();
                 let task = cx.spawn_in(window, async move |this, cx| {
                     loop {
-                        timer.timer(Duration::from_millis(150)).await;
+                        timer.timer(Duration::from_millis(100)).await;
                         let alive = this.update_in(cx, |this, window, cx| {
-                            if this.files.watcher.as_ref().is_some_and(FsWatcher::take_event) {
+                            if this
+                                .files
+                                .watcher
+                                .as_ref()
+                                .is_some_and(|watcher| watcher.take_event_after(Duration::from_millis(150)))
+                            {
                                 this.on_files_changed(window, cx);
                             }
                         });
@@ -4088,49 +4055,88 @@ impl Shell {
     }
 
     fn on_files_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.refresh_open_dirs(window, cx);
+        self.refresh_files_tree(window, cx);
         self.load_git_status(window, cx);
         self.check_open_file_disk(window, cx);
     }
 
-    fn refresh_open_dirs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Reloads the root and every expanded folder in one coalesced pass. The
+    /// previous rows stay visible until the new listings arrive; stale results
+    /// are discarded by generation, and collapsed folders are dropped from the
+    /// cache so expanding them always reads fresh entries.
+    fn refresh_files_tree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(root) = self.files.root.clone() else { return };
+        self.files.refresh_generation = self.files.refresh_generation.wrapping_add(1);
+        let refresh_generation = self.files.refresh_generation;
+        let tree_generation = self.files.generation;
         let mut rels = vec![String::new()];
         let mut extra: Vec<String> = self.files.expanded.iter().cloned().collect();
         extra.sort();
         rels.extend(extra);
-        let generation = self.files.generation;
+        let root_path = PathBuf::from(&root);
         let task = cx.background_executor().spawn(async move {
             rels.into_iter()
                 .map(|rel| {
+                    let exists = files::safe_join(&root_path, &rel).is_some_and(|path| path.is_dir());
                     let result = files::list_dir(&root, &rel);
-                    (rel, result)
+                    (rel, result, exists)
                 })
                 .collect::<Vec<_>>()
         });
         cx.spawn_in(window, async move |this, cx| {
             let results = task.await;
             let _ = this.update_in(cx, |this, window, cx| {
-                if this.files.generation != generation {
+                if this.files.generation != tree_generation || this.files.refresh_generation != refresh_generation {
                     return;
                 }
-                for (rel, result) in results {
-                    if !rel.is_empty() && !this.files.expanded.contains(&rel) {
+                for (rel, result, exists) in results {
+                    if rel.is_empty() {
+                        let node = this.files.nodes.entry(rel).or_default();
+                        node.loading = false;
+                        match result {
+                            Ok(entries) => {
+                                node.loaded = true;
+                                node.error = None;
+                                node.entries = entries;
+                            }
+                            Err(error) => {
+                                node.loaded = false;
+                                node.error = Some(error);
+                            }
+                        }
+                        continue;
+                    }
+                    if !this.files.expanded.contains(&rel) {
+                        continue;
+                    }
+                    if !exists {
+                        this.files.expanded.remove(&rel);
+                        this.files.nodes.remove(&rel);
                         continue;
                     }
                     let node = this.files.nodes.entry(rel).or_default();
+                    node.loading = false;
                     match result {
                         Ok(entries) => {
                             node.loaded = true;
-                            node.loading = false;
                             node.error = None;
                             node.entries = entries;
                         }
                         Err(error) => {
-                            node.loading = false;
+                            node.loaded = false;
                             node.error = Some(error);
                         }
                     }
+                }
+                let stale: Vec<String> = this
+                    .files
+                    .nodes
+                    .keys()
+                    .filter(|rel| !rel.is_empty() && !this.files.expanded.contains(*rel))
+                    .cloned()
+                    .collect();
+                for rel in stale {
+                    this.files.nodes.remove(&rel);
                 }
                 this.rebuild_tree_rows();
                 this.sync_file_watches(window, cx);
@@ -4933,7 +4939,7 @@ impl Shell {
                 }
                 if saved_ok {
                     this.load_git_status(window, cx);
-                    this.refresh_open_dirs(window, cx);
+                    this.refresh_files_tree(window, cx);
                 }
                 cx.notify();
             });
@@ -5768,7 +5774,7 @@ impl Shell {
                                     this.remap_paths_after_move(&source_for_update, &new_rel);
                                 }
                                 this.expand_ancestors(&dir_for_update);
-                                this.reload_files_tree(window, cx);
+                                this.refresh_files_tree(window, cx);
                                 this.load_git_status(window, cx);
                                 this.notice = Some(format!("Pasted {}", new_rel).into());
                             }
@@ -5878,18 +5884,18 @@ impl Shell {
                 match result {
                     Ok(FilesOpDone::NewFile(rel)) => {
                         this.expand_ancestors(&rel_parent(&rel));
-                        this.reload_files_tree(window, cx);
+                        this.refresh_files_tree(window, cx);
                         this.load_git_status(window, cx);
                         this.request_open_file(rel, None, window, cx);
                     }
                     Ok(FilesOpDone::NewFolder(rel)) => {
                         this.expand_ancestors(&rel);
-                        this.reload_files_tree(window, cx);
+                        this.refresh_files_tree(window, cx);
                         this.load_git_status(window, cx);
                     }
                     Ok(FilesOpDone::Renamed { old_rel, new_rel }) => {
                         this.remap_paths_after_move(&old_rel, &new_rel);
-                        this.reload_files_tree(window, cx);
+                        this.refresh_files_tree(window, cx);
                         this.load_git_status(window, cx);
                     }
                     Err(error) => this.notice = Some(format!("Couldn't complete file operation: {error}").into()),
@@ -5927,7 +5933,7 @@ impl Shell {
                         for expanded in removed {
                             this.files.expanded.remove(&expanded);
                         }
-                        this.reload_files_tree(window, cx);
+                        this.refresh_files_tree(window, cx);
                         this.load_git_status(window, cx);
                         this.notice = Some(format!("Deleted {name_for_update}").into());
                     }
@@ -5959,52 +5965,6 @@ impl Shell {
             self.files.expanded.insert(current.clone());
             current = rel_parent(&current);
         }
-    }
-
-    fn reload_files_tree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(root) = self.files.root.clone() else { return };
-        self.files.generation = self.files.generation.wrapping_add(1);
-        let generation = self.files.generation;
-        self.files.nodes.clear();
-        self.files.rows.clear();
-        self.files.tree_list.reset(0);
-        self.files.nodes.insert(String::new(), TreeNode { loading: true, ..Default::default() });
-        let mut rels = vec![String::new()];
-        let mut extra: Vec<String> = self.files.expanded.iter().filter(|rel| !rel.is_empty()).cloned().collect();
-        extra.sort();
-        rels.extend(extra);
-        let task = cx.background_executor().spawn(async move {
-            rels.into_iter()
-                .map(|rel| {
-                    let result = files::list_dir(&root, &rel);
-                    (rel, result)
-                })
-                .collect::<Vec<_>>()
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let results = task.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                if this.files.generation != generation {
-                    return;
-                }
-                for (rel, result) in results {
-                    let node = this.files.nodes.entry(rel).or_default();
-                    node.loading = false;
-                    match result {
-                        Ok(entries) => {
-                            node.loaded = true;
-                            node.error = None;
-                            node.entries = entries;
-                        }
-                        Err(error) => node.error = Some(error),
-                    }
-                }
-                this.rebuild_tree_rows();
-                this.sync_file_watches(window, cx);
-                cx.notify();
-            });
-        })
-        .detach();
     }
 
     fn remap_paths_after_move(&mut self, old_rel: &str, new_rel: &str) {
@@ -7420,7 +7380,7 @@ impl Shell {
                                 "files-retry",
                                 "Retry",
                                 true,
-                                cx.listener(|this, _, window, cx| this.load_dir("", window, cx)),
+                                cx.listener(|this, _, window, cx| this.refresh_files_tree(window, cx)),
                             )),
                     ),
             );
@@ -7495,7 +7455,7 @@ impl Shell {
                 .text_size(px(12.0))
                 .text_color(color(if error { observed::FILES_ERROR } else { observed::FILES_TREE_MUTED }))
                 .child(div().flex_1().min_w_0().truncate().child(text));
-            if let Some(retry_rel) = retry {
+            if retry.is_some() {
                 message = message.child(
                     div()
                         .id(SharedString::from(format!("tree-retry-{index}")))
@@ -7506,7 +7466,7 @@ impl Shell {
                         .cursor_pointer()
                         .hover(|style| style.bg(color(observed::FILES_ROW_HOVER)))
                         .text_color(color(observed::FILES_NAV_ICON))
-                        .on_click(cx.listener(move |this, _, window, cx| this.load_dir(&retry_rel, window, cx)))
+                        .on_click(cx.listener(|this, _, window, cx| this.refresh_files_tree(window, cx)))
                         .child("Retry"),
                 );
             }
@@ -13225,6 +13185,68 @@ mod tests {
         assert!(cx.debug_bounds("editor-panel").is_some(), "editor opens in its own dock");
         assert!(cx.debug_bounds("editor-cursor").is_some());
         assert!(cx.debug_bounds("editor-language").is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn refresh_files(cx: &mut VisualTestContext, shell: &Entity<Shell>) {
+        cx.update(|window, app| {
+            shell.update(app, |shell, cx| shell.on_files_changed(window, cx));
+        });
+        cx.run_until_parked();
+        draw(cx);
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn files_tree_refreshes_external_changes_and_collapsed_folders(cx: &mut TestAppContext) {
+        let (shell, cx, dir) = files_shell(cx, "auto-refresh");
+        std::fs::write(dir.join("external.txt"), "hello\n").unwrap();
+        refresh_files(cx, &shell);
+        shell.read_with(cx, |shell, _| {
+            assert!(
+                shell.files.rows.iter().any(|row| row.rel == "external.txt"),
+                "new root files appear without reopening the panel"
+            );
+        });
+
+        click(cx, "file-row-src");
+        cx.run_until_parked();
+        draw(cx);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("file-row-src/main.rs").is_some(), "expanded folder loads its entries");
+
+        std::fs::rename(dir.join("src/main.rs"), dir.join("src/renamed.rs")).unwrap();
+        refresh_files(cx, &shell);
+        shell.read_with(cx, |shell, _| {
+            assert!(shell.files.rows.iter().any(|row| row.rel == "src/renamed.rs"), "renamed files replace their old row");
+            assert!(shell.files.rows.iter().all(|row| row.rel != "src/main.rs"), "the old name is removed");
+        });
+
+        click(cx, "file-row-src");
+        cx.run_until_parked();
+        draw(cx);
+        cx.run_until_parked();
+        std::fs::write(dir.join("src/hidden.txt"), "inside a collapsed folder\n").unwrap();
+        refresh_files(cx, &shell);
+        shell.read_with(cx, |shell, _| {
+            assert!(shell.files.rows.iter().all(|row| row.rel != "src/hidden.txt"), "collapsed folders stay collapsed");
+        });
+        click(cx, "file-row-src");
+        cx.run_until_parked();
+        draw(cx);
+        cx.run_until_parked();
+        shell.read_with(cx, |shell, _| {
+            assert!(
+                shell.files.rows.iter().any(|row| row.rel == "src/hidden.txt"),
+                "expanding a folder after external changes lists fresh entries"
+            );
+        });
+
+        std::fs::remove_file(dir.join("src/renamed.rs")).unwrap();
+        refresh_files(cx, &shell);
+        shell.read_with(cx, |shell, _| {
+            assert!(shell.files.rows.iter().all(|row| row.rel != "src/renamed.rs"), "deleted files disappear");
+        });
         let _ = std::fs::remove_dir_all(&dir);
     }
 
