@@ -78,6 +78,14 @@ impl IntegrationPaths {
         self.home.join(".codex").join("hooks.json")
     }
 
+    fn antigravity_hooks(&self) -> PathBuf {
+        self.home.join(".gemini").join("config").join("hooks.json")
+    }
+
+    fn antigravity_cli_settings(&self) -> PathBuf {
+        self.home.join(".gemini").join("antigravity-cli").join("settings.json")
+    }
+
     fn opencode_plugin(&self) -> PathBuf {
         self.home.join(".config").join("opencode").join("plugins").join("sasori-agent-state.js")
     }
@@ -108,6 +116,17 @@ pub const INTEGRATION_AGENTS: &[(&str, &str)] = &[
     ("copilot", "GitHub Copilot"),
     ("codex", "Codex"),
     ("pi", "Pi"),
+    ("antigravity", "Antigravity"),
+];
+
+const ANTIGRAVITY_HOOK_KEY: &str = "sasori-agent-state";
+const ANTIGRAVITY_EVENTS: &[&str] = &[
+    "SessionStart",
+    "PreInvocation",
+    "PreToolUse",
+    "PostToolUse",
+    "PostInvocation",
+    "Stop",
 ];
 
 const CLAUDE_EVENTS: &[&str] = &[
@@ -143,6 +162,196 @@ const CODEX_EVENTS: &[&str] = &[
     "SessionEnd",
 ];
 
+fn antigravity_statusline_command(helper: &Path) -> String {
+    format!(
+        "\"{}\" --agent antigravity --statusline --read-stdin {INTEGRATION_MARKER}",
+        helper.display()
+    )
+}
+
+fn antigravity_event_commands<'a>(entry: &'a Value, event: &str) -> Vec<&'a str> {
+    let mut commands = Vec::new();
+    let Some(items) = entry.get(event).and_then(Value::as_array) else { return commands };
+    let nested = matches!(event, "PreToolUse" | "PostToolUse");
+    for item in items {
+        if nested {
+            if let Some(hooks) = item.get("hooks").and_then(Value::as_array) {
+                for hook in hooks {
+                    if let Some(command) = hook.get("command").and_then(Value::as_str) {
+                        commands.push(command);
+                    }
+                }
+            }
+        } else if let Some(command) = item.get("command").and_then(Value::as_str) {
+            commands.push(command);
+        }
+    }
+    commands
+}
+
+fn antigravity_status(paths: &IntegrationPaths) -> (IntegrationStatus, String) {
+    let hooks_path = paths.antigravity_hooks();
+    if !hooks_path.exists() {
+        return (IntegrationStatus::NotInstalled, format!("Would edit {}", hooks_path.display()));
+    }
+    let value = match read_json(&hooks_path) {
+        Ok(value) => value,
+        Err(error) => return (IntegrationStatus::Error, error),
+    };
+    let settings_path = paths.antigravity_cli_settings();
+    let settings = if settings_path.exists() {
+        match read_json(&settings_path) {
+            Ok(value) => Some(value),
+            Err(error) => return (IntegrationStatus::Error, error),
+        }
+    } else {
+        None
+    };
+    let helper_text = paths.helper.to_string_lossy();
+    let entry = value.get(ANTIGRAVITY_HOOK_KEY);
+    let mut found = 0usize;
+    let mut managed = 0usize;
+    if let Some(entry) = entry {
+        for event in ANTIGRAVITY_EVENTS {
+            let commands = antigravity_event_commands(entry, event);
+            let ours: Vec<&str> = commands.into_iter().filter(|command| command.contains(INTEGRATION_MARKER)).collect();
+            if !ours.is_empty() {
+                managed += 1;
+            }
+            if ours.iter().any(|command| {
+                command.contains(helper_text.as_ref())
+                    && command.contains("--agent antigravity")
+                    && command.contains(&format!("--event {event}"))
+            }) {
+                found += 1;
+            }
+        }
+    }
+    let statusline = settings.as_ref().and_then(|settings| settings.get("statusLine"));
+    let statusline_command = statusline.and_then(|line| line.get("command")).and_then(Value::as_str);
+    let statusline_ours = statusline_command.is_some_and(|command| command.contains(INTEGRATION_MARKER));
+    let statusline_ok = match statusline_command {
+        Some(command) if statusline_ours => {
+            command.contains(helper_text.as_ref())
+                && command.contains("--agent antigravity")
+                && command.contains("--statusline")
+        }
+        _ if statusline.is_some() => true,
+        _ => false,
+    };
+    let hooks_ok = found == ANTIGRAVITY_EVENTS.len();
+    if hooks_ok && statusline_ok {
+        let detail = if statusline_ours {
+            format!("Hooks in {}; status line configured", hooks_path.display())
+        } else {
+            format!("Hooks in {}; existing status line kept", hooks_path.display())
+        };
+        (IntegrationStatus::Installed, detail)
+    } else if managed > 0 || statusline_ours {
+        (
+            IntegrationStatus::Outdated,
+            format!("Update hooks/status line in {}", hooks_path.display()),
+        )
+    } else {
+        (IntegrationStatus::NotInstalled, format!("Would edit {}", hooks_path.display()))
+    }
+}
+
+fn write_antigravity_hooks(paths: &IntegrationPaths) -> Result<(), String> {
+    let path = paths.antigravity_hooks();
+    let mut root = if path.exists() { read_json(&path)? } else { json!({}) };
+    let Some(root_object) = root.as_object_mut() else {
+        return Err(format!("{} must contain a JSON object.", path.display()));
+    };
+    if let Some(existing) = root_object.get(ANTIGRAVITY_HOOK_KEY)
+        && !existing.to_string().contains(INTEGRATION_MARKER)
+    {
+        return Err(format!(
+            "{} in {} was not created by Sasori; leaving it untouched.",
+            ANTIGRAVITY_HOOK_KEY,
+            path.display()
+        ));
+    }
+    let mut entry = Map::new();
+    for event in ANTIGRAVITY_EVENTS {
+        let command = quote_command(&paths.helper, "antigravity", event);
+        let value = if matches!(*event, "PreToolUse" | "PostToolUse") {
+            json!([{ "matcher": "*", "hooks": [{ "type": "command", "command": command }] }])
+        } else {
+            json!([{ "type": "command", "command": command }])
+        };
+        entry.insert((*event).to_owned(), value);
+    }
+    root_object.insert(ANTIGRAVITY_HOOK_KEY.to_owned(), Value::Object(entry));
+    write_json_atomic(&path, &root)
+}
+
+fn write_antigravity_statusline(paths: &IntegrationPaths) -> Result<bool, String> {
+    let path = paths.antigravity_cli_settings();
+    let mut root = if path.exists() { read_json(&path)? } else { json!({}) };
+    let Some(root_object) = root.as_object_mut() else {
+        return Err(format!("{} must contain a JSON object.", path.display()));
+    };
+    let existing = root_object.get("statusLine");
+    let ours = existing
+        .and_then(|line| line.get("command"))
+        .and_then(Value::as_str)
+        .is_some_and(|command| command.contains(INTEGRATION_MARKER));
+    if existing.is_some() && !ours {
+        return Ok(false);
+    }
+    root_object.insert(
+        "statusLine".to_owned(),
+        json!({
+            "type": "command",
+            "command": antigravity_statusline_command(&paths.helper),
+            "stack_with_default": true
+        }),
+    );
+    write_json_atomic(&path, &root)?;
+    Ok(true)
+}
+
+fn install_antigravity(paths: &IntegrationPaths) -> Result<String, String> {
+    write_antigravity_hooks(paths)?;
+    let statusline_written = write_antigravity_statusline(paths)?;
+    Ok(if statusline_written {
+        "Antigravity integration installed.".to_owned()
+    } else {
+        "Antigravity integration installed. Existing status line was kept.".to_owned()
+    })
+}
+
+fn remove_antigravity(paths: &IntegrationPaths) -> Result<String, String> {
+    let hooks_path = paths.antigravity_hooks();
+    if hooks_path.exists() {
+        let mut root = read_json(&hooks_path)?;
+        if let Some(root_object) = root.as_object_mut()
+            && root_object
+                .get(ANTIGRAVITY_HOOK_KEY)
+                .is_some_and(|entry| entry.to_string().contains(INTEGRATION_MARKER))
+        {
+            root_object.remove(ANTIGRAVITY_HOOK_KEY);
+            write_json_atomic(&hooks_path, &root)?;
+        }
+    }
+    let settings_path = paths.antigravity_cli_settings();
+    if settings_path.exists() {
+        let mut root = read_json(&settings_path)?;
+        if let Some(root_object) = root.as_object_mut()
+            && root_object
+                .get("statusLine")
+                .and_then(|line| line.get("command"))
+                .and_then(Value::as_str)
+                .is_some_and(|command| command.contains(INTEGRATION_MARKER))
+        {
+            root_object.remove("statusLine");
+            write_json_atomic(&settings_path, &root)?;
+        }
+    }
+    Ok("Antigravity integration removed.".to_owned())
+}
+
 pub fn statuses() -> Vec<IntegrationInfo> {
     let paths = IntegrationPaths::current();
     let detected = crate::agents::detect();
@@ -172,6 +381,7 @@ pub fn integration_status(id: &str, paths: &IntegrationPaths) -> (IntegrationSta
         "codex" => codex_status(paths),
         "opencode" => opencode_status(paths),
         "pi" => pi_status(paths),
+        "antigravity" => antigravity_status(paths),
         _ => (IntegrationStatus::Error, "Unknown integration.".to_owned()),
     }
 }
@@ -201,6 +411,7 @@ pub fn install(id: &str, paths: &IntegrationPaths) -> Result<String, String> {
             write_pi_extension(paths)?;
             Ok("Pi integration installed.".to_owned())
         }
+        "antigravity" => install_antigravity(paths),
         _ => Err("Unknown integration.".to_owned()),
     }
 }
@@ -234,6 +445,7 @@ pub fn uninstall(id: &str, paths: &IntegrationPaths) -> Result<String, String> {
             remove_pi_extension(paths)?;
             Ok("Pi integration removed.".to_owned())
         }
+        "antigravity" => remove_antigravity(paths),
         _ => Err("Unknown integration.".to_owned()),
     }
 }
@@ -1057,6 +1269,93 @@ mod tests {
         assert!(!extension.exists());
         assert_eq!(std::fs::read_to_string(&herdr).unwrap(), "// managed by herdr");
         assert_eq!(integration_status("pi", &paths).0, IntegrationStatus::NotInstalled);
+    }
+
+    #[test]
+    fn antigravity_hooks_merge_preserve_other_hooks_and_statusline() {
+        let paths = paths("antigravity");
+        let hooks = paths.antigravity_hooks();
+        let settings = paths.antigravity_cli_settings();
+        std::fs::create_dir_all(hooks.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        std::fs::write(
+            &hooks,
+            serde_json::to_string_pretty(&json!({
+                "user-tool": { "Stop": [{ "type": "command", "command": "other-hook --keep" }] }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        std::fs::write(&settings, serde_json::to_string_pretty(&json!({"themeMode": "dark"})).unwrap()).unwrap();
+
+        let result = install("antigravity", &paths).unwrap();
+        assert!(result.contains("Antigravity integration installed"));
+        let (status, detail) = integration_status("antigravity", &paths);
+        assert_eq!(status, IntegrationStatus::Installed);
+        assert!(detail.contains("status line configured"));
+
+        let value = read_json(&hooks).unwrap();
+        assert!(value["user-tool"].to_string().contains("other-hook --keep"));
+        let entry = &value[ANTIGRAVITY_HOOK_KEY];
+        let start = antigravity_event_commands(entry, "SessionStart");
+        assert!(start.iter().any(|command| command.contains(INTEGRATION_MARKER) && command.contains("--agent antigravity")));
+        let pre = antigravity_event_commands(entry, "PreToolUse");
+        assert!(pre.iter().any(|command| command.contains("--event PreToolUse")));
+        assert_eq!(entry["PreToolUse"][0]["matcher"], "*");
+        let stop = antigravity_event_commands(entry, "Stop");
+        assert!(stop.iter().any(|command| command.contains("--event Stop")));
+        assert!(PathBuf::from(format!("{}.sasori.bak", hooks.display())).exists());
+
+        let settings_value = read_json(&settings).unwrap();
+        assert_eq!(settings_value["themeMode"], "dark");
+        let command = settings_value["statusLine"]["command"].as_str().unwrap();
+        assert!(command.contains("--agent antigravity") && command.contains("--statusline"));
+        assert_eq!(settings_value["statusLine"]["stack_with_default"], true);
+        assert!(PathBuf::from(format!("{}.sasori.bak", settings.display())).exists());
+
+        install("antigravity", &paths).unwrap();
+        let value = read_json(&hooks).unwrap();
+        let count = antigravity_event_commands(&value[ANTIGRAVITY_HOOK_KEY], "Stop")
+            .into_iter()
+            .filter(|command| command.contains(INTEGRATION_MARKER))
+            .count();
+        assert_eq!(count, 1, "reinstalling does not duplicate hooks");
+
+        let stale = IntegrationPaths { helper: paths.helper.with_file_name("new-helper.exe"), ..paths.clone() };
+        assert_eq!(integration_status("antigravity", &stale).0, IntegrationStatus::Outdated);
+
+        uninstall("antigravity", &paths).unwrap();
+        let value = read_json(&hooks).unwrap();
+        assert!(value.get(ANTIGRAVITY_HOOK_KEY).is_none());
+        assert!(value["user-tool"].to_string().contains("other-hook --keep"));
+        let settings_value = read_json(&settings).unwrap();
+        assert!(settings_value.get("statusLine").is_none());
+        assert_eq!(settings_value["themeMode"], "dark");
+        assert_eq!(integration_status("antigravity", &paths).0, IntegrationStatus::NotInstalled);
+    }
+
+    #[test]
+    fn antigravity_keeps_existing_statusline_and_refuses_unmanaged_hook_key() {
+        let paths = paths("antigravity-existing");
+        let settings = paths.antigravity_cli_settings();
+        std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        let original = json!({"statusLine": {"type": "command", "command": "other-status --keep"}});
+        std::fs::write(&settings, serde_json::to_string_pretty(&original).unwrap()).unwrap();
+        let result = install("antigravity", &paths).unwrap();
+        assert!(result.contains("Existing status line was kept"));
+        let (status, detail) = integration_status("antigravity", &paths);
+        assert_eq!(status, IntegrationStatus::Installed);
+        assert!(detail.contains("existing status line kept"));
+        assert_eq!(read_json(&settings).unwrap(), original);
+
+        let hooks = paths.antigravity_hooks();
+        std::fs::create_dir_all(hooks.parent().unwrap()).unwrap();
+        std::fs::write(&hooks, serde_json::to_string_pretty(&json!({ "sasori-agent-state": {"Stop": []} })).unwrap()).unwrap();
+        let error = install("antigravity", &paths).unwrap_err();
+        assert!(error.contains("was not created by Sasori"));
+        assert_eq!(read_json(&hooks).unwrap()[ANTIGRAVITY_HOOK_KEY]["Stop"], json!([]));
+        uninstall("antigravity", &paths).unwrap();
+        assert!(read_json(&hooks).unwrap().get(ANTIGRAVITY_HOOK_KEY).is_some());
     }
 
     #[test]

@@ -43,7 +43,17 @@ const SPECS: &[AgentSpec] = &[
         label: "Pi",
         names: &["pi.exe", "pi.cmd", "pi.bat", "pi", "omp.exe", "omp.cmd", "omp.bat", "omp"],
     },
+    AgentSpec {
+        id: "antigravity",
+        label: "Antigravity",
+        names: &["agy.exe", "agy.cmd", "agy.bat", "agy"],
+    },
 ];
+
+/// Resolves a detected agent's command path by id.
+pub fn resolve(id: &str) -> Option<PathBuf> {
+    detect().into_iter().find(|agent| agent.id == id).map(|agent| agent.command)
+}
 
 /// Reads PATH and common install folders once. Runs off the UI thread.
 pub fn detect() -> Vec<AgentInfo> {
@@ -93,6 +103,7 @@ fn known_dirs() -> Vec<PathBuf> {
         }
         if let Some(local) = var("LOCALAPPDATA") {
             dirs.push(local.join("omp"));
+            dirs.push(local.join("agy").join("bin"));
         }
     }
     dirs
@@ -144,6 +155,12 @@ mod tests {
         assert_eq!(found.iter().find(|agent| agent.id == "claude").unwrap().command, claude);
         assert_eq!(found.iter().find(|agent| agent.id == "copilot").unwrap().command, copilot);
         assert_eq!(found.iter().find(|agent| agent.id == "pi").unwrap().command, omp);
+        let agy = dir.join(if cfg!(windows) { "agy.cmd" } else { "agy" });
+        std::fs::write(&agy, "fake").unwrap();
+        let found = detect_from(Some(&path), &[]);
+        let ids: Vec<&str> = found.iter().map(|agent| agent.id.as_str()).collect();
+        assert_eq!(ids, vec!["claude", "copilot", "pi", "antigravity"]);
+        assert_eq!(found.iter().find(|agent| agent.id == "antigravity").unwrap().label, "Antigravity");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
