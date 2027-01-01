@@ -2,7 +2,7 @@
 //! herdr-app's settings, themes and layouts.
 
 use crate::app_home;
-use crate::theme::{declared, observed};
+use crate::theme::role;
 use crate::vt::Rgb;
 use gpui::{Hsla, Rgba};
 use serde::{Deserialize, Serialize};
@@ -21,6 +21,7 @@ pub const SYMBOLS_FONT: &str = "Symbols Nerd Font";
 /// The symbols font itself: terminals read icons' glyphs from it directly.
 pub const SYMBOLS_FONT_FILE: &[u8] = include_bytes!("../assets/fonts/SymbolsNerdFont-Regular.ttf");
 pub const BUNDLED_FONTS: &[&[u8]] = &[
+    include_bytes!("../assets/fonts/Inter-Variable.ttf"),
     include_bytes!("../assets/fonts/JetBrainsMono-Variable.ttf"),
     include_bytes!("../assets/fonts/JetBrainsMono-Italic-Variable.ttf"),
     SYMBOLS_FONT_FILE,
@@ -98,18 +99,18 @@ pub type Theme = BTreeMap<String, String>;
 fn resolve(overrides: &BTreeMap<String, String>) -> Theme {
     let hex = |c: u32| format!("#{c:06x}");
     let mut theme: Theme = [
-        ("background", observed::SURFACE_TERMINAL),
-        ("terminal_foreground", declared::TEXT_PRIMARY),
-        ("cursor", declared::TEXT_PRIMARY),
-        ("selection", observed::SURFACE_SELECTED),
-        ("foreground", declared::TEXT_PRIMARY),
-        ("muted", observed::TEXT_MUTED),
-        ("accent", declared::ACCENT_ACTION),
-        ("border", observed::BORDER),
-        ("input", observed::SURFACE_HOVER),
-        ("popover", observed::SURFACE_STATUS),
-        ("raised", observed::SURFACE_HOVER),
-        ("hover", observed::SURFACE_SELECTED),
+        ("background", role::SURFACE_TERMINAL),
+        ("terminal_foreground", role::TEXT),
+        ("cursor", role::TEXT),
+        ("selection", role::SURFACE_SELECTED),
+        ("foreground", role::TEXT),
+        ("muted", role::TEXT_MUTED),
+        ("accent", role::ACCENT),
+        ("border", role::BORDER),
+        ("input", role::SURFACE_HOVER),
+        ("popover", role::SURFACE_RAISED),
+        ("raised", role::SURFACE_HOVER),
+        ("hover", role::SURFACE_SELECTED),
     ]
     .into_iter()
     .map(|(k, v)| (k.to_owned(), hex(v)))

@@ -2,7 +2,7 @@
 //! `InputHighlighter` adapter and a resolver that maps semantic scopes onto
 //! the Sasori dark palette. No parser work runs in the terminal or the shell.
 
-use crate::theme::observed;
+use crate::theme::{hue, role};
 use gpui::{Context, FontStyle, FontWeight, HighlightStyle, Hsla, SharedString, Window, rgb};
 use gpui_base::input::{
     EditorState, FoldRange, HighlightStyleResolver, InputEdit, InputHighlighter, InputHighlighterFactory, Rope,
@@ -1103,24 +1103,24 @@ pub struct SasoriHighlightStyles;
 impl SasoriHighlightStyles {
     fn token(name: &str) -> (u32, Option<FontWeight>, bool) {
         match name {
-            "comment" => (observed::SYNTAX_COMMENT, None, true),
-            "string" => (observed::SYNTAX_STRING, None, false),
-            "escape" | "regex" => (observed::SYNTAX_ESCAPE, None, false),
-            "number" => (observed::SYNTAX_NUMBER, None, false),
-            "boolean" => (observed::SYNTAX_NUMBER, Some(FontWeight::MEDIUM), false),
-            "keyword" => (observed::SYNTAX_KEYWORD, Some(FontWeight::MEDIUM), false),
-            "function" => (observed::SYNTAX_FUNCTION, None, false),
-            "type" => (observed::SYNTAX_TYPE, None, false),
-            "constant" => (observed::SYNTAX_CONSTANT, None, false),
-            "variable" | "parameter" => (observed::SYNTAX_VARIABLE, None, false),
-            "property" => (observed::SYNTAX_FUNCTION, None, false),
-            "operator" => (observed::SYNTAX_OPERATOR, None, false),
-            "punctuation" => (observed::SYNTAX_PUNCTUATION, None, false),
-            "attribute" => (observed::SYNTAX_ATTRIBUTE, None, false),
-            "tag" => (observed::SYNTAX_TAG, None, false),
-            "heading" => (observed::SYNTAX_HEADING, Some(FontWeight::BOLD), false),
-            "invalid" => (observed::SYNTAX_INVALID, None, false),
-            _ => (observed::FILES_TREE_TEXT, None, false),
+            "comment" => (hue::SYNTAX_COMMENT, None, true),
+            "string" => (hue::SYNTAX_STRING, None, false),
+            "escape" | "regex" => (hue::SYNTAX_ESCAPE, None, false),
+            "number" => (hue::SYNTAX_NUMBER, None, false),
+            "boolean" => (hue::SYNTAX_NUMBER, Some(FontWeight::MEDIUM), false),
+            "keyword" => (hue::SYNTAX_KEYWORD, Some(FontWeight::MEDIUM), false),
+            "function" => (hue::SYNTAX_FUNCTION, None, false),
+            "type" => (hue::SYNTAX_TYPE, None, false),
+            "constant" => (hue::SYNTAX_CONSTANT, None, false),
+            "variable" | "parameter" => (hue::SYNTAX_VARIABLE, None, false),
+            "property" => (hue::SYNTAX_FUNCTION, None, false),
+            "operator" => (hue::SYNTAX_OPERATOR, None, false),
+            "punctuation" => (hue::SYNTAX_PUNCTUATION, None, false),
+            "attribute" => (hue::SYNTAX_ATTRIBUTE, None, false),
+            "tag" => (hue::SYNTAX_TAG, None, false),
+            "heading" => (hue::SYNTAX_HEADING, Some(FontWeight::BOLD), false),
+            "invalid" => (hue::SYNTAX_INVALID, None, false),
+            _ => (role::TEXT_SECONDARY, None, false),
         }
     }
 }
@@ -1260,7 +1260,7 @@ mod tests {
         assert_eq!(comment.font_style, Some(FontStyle::Italic));
         assert_ne!(comment.color, keyword.color);
         assert_ne!(keyword.color, string.color);
-        assert_eq!(keyword.color, Some(shade(observed::SYNTAX_KEYWORD)));
+        assert_eq!(keyword.color, Some(shade(hue::SYNTAX_KEYWORD)));
         assert!(string.color.is_some());
     }
 

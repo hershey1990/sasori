@@ -106,6 +106,13 @@
       ]
     },
     {
+      "name": "Inter font",
+      "source": "https://github.com/rsms/inter",
+      "files": [
+        "assets/fonts/OFL-Inter.txt"
+      ]
+    },
+    {
       "name": "JetBrains Mono fonts",
       "source": "https://github.com/JetBrains/JetBrainsMono",
       "files": [
