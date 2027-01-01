@@ -50,6 +50,7 @@ const TAB_BAR_HEIGHT: f32 = 34.0;
 const FILES_HEADER_HEIGHT: f32 = 32.0;
 const FILES_ROW_HEIGHT: f32 = 22.0;
 const FILES_NAV_HEIGHT: f32 = 34.0;
+const FILES_REOPEN_RESERVED_RIGHT: f32 = 88.0;
 const NARROW_VIEWPORT: f32 = 1000.0;
 const SIDEBAR_MIN_WIDTH: f32 = 180.0;
 const SIDEBAR_MAX_WIDTH: f32 = 420.0;
@@ -6507,9 +6508,9 @@ impl Shell {
             .debug_selector(|| "show-files".to_owned())
             .absolute()
             .top(px(4.0))
-            // Sit left of the pane header controls (split, menu, close) so the
-            // reopen button never covers the pane close button.
-            .right(px(101.0))
+            // The Files panel is pinned to the right edge, so its reopen
+            // button stays at the far right, after the pane/editor close control.
+            .right(px(12.0))
             .flex()
             .items_center()
             .gap(px(6.0))
@@ -7773,7 +7774,7 @@ impl Shell {
             .gap(px(6.0))
             .h(px(theme::HEADER_HEIGHT))
             .pl(px(10.0))
-            .pr(px(4.0))
+            .pr(px(if self.workspace.files_visible { 4.0 } else { 4.0 + FILES_REOPEN_RESERVED_RIGHT }))
             .border_b_1()
             .border_color(color(observed::BORDER))
             .bg(color(observed::FILES_PANEL_BG))
@@ -10310,7 +10311,16 @@ impl Shell {
         Some(menu.into_any_element())
     }
 
-    fn pane_view(&mut self, space_id: &str, tab_id: &str, pane_id: &str, terminal: &str, focused: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn pane_view(
+        &mut self,
+        space_id: &str,
+        tab_id: &str,
+        pane_id: &str,
+        terminal: &str,
+        focused: bool,
+        reserve_files_button: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let data = self.store.position(&TerminalId::new(terminal)).and_then(|row| self.store.get(row)).cloned();
         let label = data.as_ref().map(|t| t.label().to_owned()).unwrap_or_else(|| terminal.to_owned());
         let status = data.as_ref().and_then(|t| t.status.clone());
@@ -10396,7 +10406,7 @@ impl Shell {
                     .gap(px(5.0))
                     .h(px(theme::HEADER_HEIGHT))
                     .pl(px(14.0))
-                    .pr(px(10.0))
+                    .pr(px(if reserve_files_button { 10.0 + FILES_REOPEN_RESERVED_RIGHT } else { 10.0 }))
                     .bg(color(observed::PANE_HEADING))
                     .border_b_1()
                     .border_color(color(observed::BORDER))
@@ -10445,9 +10455,19 @@ impl Shell {
             .into_any_element()
     }
 
-    fn render_pane_node(&mut self, space_id: &str, tab_id: &str, node: &PaneNode, focused: Option<&str>, cx: &mut Context<Self>) -> AnyElement {
+    fn render_pane_node(
+        &mut self,
+        space_id: &str,
+        tab_id: &str,
+        node: &PaneNode,
+        focused: Option<&str>,
+        reserve_files_button: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         match node {
-            PaneNode::Pane { id, terminal } => self.pane_view(space_id, tab_id, id, terminal, focused == Some(id.as_str()), cx),
+            PaneNode::Pane { id, terminal } => {
+                self.pane_view(space_id, tab_id, id, terminal, focused == Some(id.as_str()), reserve_files_button, cx)
+            }
             PaneNode::Split { axis, children, weights, .. } => {
                 let count = children.len();
                 let mut normalized: Vec<f32> = (0..count)
@@ -10463,7 +10483,8 @@ impl Shell {
                 let mut container = div().flex().flex_1().min_w_0().min_h_0().when(is_row, |row| row.flex_row()).when(!is_row, |row| row.flex_col());
                 for (index, child) in children.iter().enumerate() {
                     let weight = normalized.get(index).copied().unwrap_or(1.0 / count.max(1) as f32);
-                    let pane = self.render_pane_node(space_id, tab_id, child, focused, cx);
+                    let child_reserve = if is_row { reserve_files_button && index + 1 == count } else { reserve_files_button };
+                    let pane = self.render_pane_node(space_id, tab_id, child, focused, child_reserve, cx);
                     container = container.child(div().flex_grow(weight).min_w_0().min_h_0().flex().child(pane));
                     if index + 1 < count {
                         let split_id = match node {
@@ -10546,6 +10567,10 @@ impl Shell {
         let banner = self.banner(cx);
         let tab_bar = self.tab_bar(window, cx);
         let active = self.workspace.active_tab().map(|(space, tab)| (space.clone(), tab.clone()));
+        let viewport = window.viewport_size().width.as_f32();
+        let editor_visible = self.editor_panel_visible(viewport);
+        let files_visible = self.files_panel_visible(viewport);
+        let reserve_files_button = !self.workspace.files_visible && !editor_visible;
         let center: AnyElement = if self.active_project_sleeping() {
             let name = self
                 .active_project_id()
@@ -10579,7 +10604,7 @@ impl Shell {
                 .min_h_0()
                 .h_full()
                 .p(px(2.0))
-                .child(self.render_pane_node(&space.id, &tab.id, &shown, focused.as_deref(), cx))
+                .child(self.render_pane_node(&space.id, &tab.id, &shown, focused.as_deref(), reserve_files_button, cx))
                 .into_any_element()
         } else {
             div()
@@ -10598,9 +10623,6 @@ impl Shell {
                 .child(button("empty-new-terminal", "New terminal", self.can_create(), cx.listener(|this, _, window, cx| this.new_terminal(window, cx))))
                 .into_any_element()
         };
-        let viewport = window.viewport_size().width.as_f32();
-        let editor_visible = self.editor_panel_visible(viewport);
-        let files_visible = self.files_panel_visible(viewport);
         if files_visible {
             self.sync_files_panel(window, cx);
         }
@@ -14002,7 +14024,8 @@ mod tests {
         let close_selector: &'static str = Box::leak(format!("pane-close-{pane_id}").into_boxed_str());
         let reopen = cx.debug_bounds("show-files").expect("Files reopen button bounds");
         let close = cx.debug_bounds(close_selector).expect("pane close button bounds");
-        assert!(reopen.right() <= close.left(), "the Files reopen button stays clear of the pane close button");
+        assert!(reopen.left() >= close.right(), "the Files reopen button sits to the right of the pane close button");
+        assert!(reopen.origin.x > close.origin.x, "the Files reopen button stays at the far right");
         click(cx, "show-files");
         draw(cx);
         shell.read_with(cx, |shell, _| assert!(shell.workspace.files_visible));
