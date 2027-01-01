@@ -217,6 +217,7 @@ pub enum CommitAiProvider {
     Claude,
     Codex,
     OpenCode,
+    Antigravity,
 }
 
 impl CommitAiProvider {
@@ -225,6 +226,7 @@ impl CommitAiProvider {
         CommitAiProvider::Claude,
         CommitAiProvider::Codex,
         CommitAiProvider::OpenCode,
+        CommitAiProvider::Antigravity,
     ];
 
     pub fn id(self) -> &'static str {
@@ -233,6 +235,7 @@ impl CommitAiProvider {
             Self::Claude => "claude",
             Self::Codex => "codex",
             Self::OpenCode => "opencode",
+            Self::Antigravity => "antigravity",
         }
     }
 
@@ -242,6 +245,7 @@ impl CommitAiProvider {
             Self::Claude => "Claude",
             Self::Codex => "Codex",
             Self::OpenCode => "OpenCode",
+            Self::Antigravity => "Antigravity",
         }
     }
 
@@ -251,6 +255,7 @@ impl CommitAiProvider {
             Self::Claude => "Sonnet 4",
             Self::Codex => "default",
             Self::OpenCode => "default",
+            Self::Antigravity => "default",
         }
     }
 }
@@ -721,7 +726,7 @@ pub fn generate_commit_message(root: &str, provider: CommitAiProvider, cancel: A
     }
     match provider {
         CommitAiProvider::Local => Ok(local_commit_message(&entries)),
-        CommitAiProvider::Claude | CommitAiProvider::Codex | CommitAiProvider::OpenCode => {
+        CommitAiProvider::Claude | CommitAiProvider::Codex | CommitAiProvider::OpenCode | CommitAiProvider::Antigravity => {
             let patch = run_git(root, &["diff", "--cached", "--no-color", "--no-ext-diff"])
                 .map_err(|error| error.to_string())?;
             let patch = ensure_ok(patch, "git diff failed")?;
@@ -779,14 +784,25 @@ fn local_commit_message(entries: &[(char, String)]) -> String {
 }
 
 fn run_provider(provider: CommitAiProvider, prompt: &str, cancel: Arc<AtomicBool>) -> Result<String, String> {
-    let (program, args): (&str, Vec<&str>) = match provider {
-        CommitAiProvider::Claude => ("claude", vec!["-p", "--output-format", "text"]),
-        CommitAiProvider::Codex => ("codex", vec!["exec", "--skip-git-repo-check", "-"]),
-        CommitAiProvider::OpenCode => ("opencode", vec!["run"]),
+    let prompt_in_stdin = !matches!(provider, CommitAiProvider::Antigravity);
+    let (program, args): (String, Vec<String>) = match provider {
+        CommitAiProvider::Claude => ("claude".to_owned(), vec!["-p".into(), "--output-format".into(), "text".into()]),
+        CommitAiProvider::Codex => ("codex".to_owned(), vec!["exec".into(), "--skip-git-repo-check".into(), "-".into()]),
+        CommitAiProvider::OpenCode => ("opencode".to_owned(), vec!["run".into()]),
+        CommitAiProvider::Antigravity => {
+            let program = crate::agents::resolve("antigravity")
+                .map(|path| path.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "agy".to_owned());
+            (program, vec!["-p".into(), prompt.to_owned()])
+        }
         CommitAiProvider::Local => return Err("Local drafts do not need a provider process.".to_owned()),
     };
-    let mut command = spawn::command(program);
-    command.args(&args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut command = spawn::command(&program);
+    command
+        .args(&args)
+        .stdin(if prompt_in_stdin { Stdio::piped() } else { Stdio::null() })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     let mut child = command.spawn().map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
             format!("{} CLI isn't installed. Choose Local draft or install the CLI.", provider.label())
@@ -794,7 +810,7 @@ fn run_provider(provider: CommitAiProvider, prompt: &str, cancel: Arc<AtomicBool
             error.to_string()
         }
     })?;
-    if let Some(mut stdin) = child.stdin.take() {
+    if prompt_in_stdin && let Some(mut stdin) = child.stdin.take() {
         let _ = stdin.write_all(prompt.as_bytes());
     }
     let stdout = child.stdout.take();

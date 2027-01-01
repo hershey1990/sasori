@@ -19,6 +19,7 @@ struct Args {
     msg: Option<String>,
     title: Option<String>,
     read_stdin: bool,
+    statusline: bool,
     stdout: bool,
 }
 
@@ -82,6 +83,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Args {
             "--msg" => parsed.msg = value("--msg"),
             "--title" => parsed.title = value("--title"),
             "--read-stdin" => parsed.read_stdin = true,
+            "--statusline" => parsed.statusline = true,
             "--stdout" => parsed.stdout = true,
             MANAGED_MARKER => {}
             _ => {}
@@ -121,6 +123,41 @@ fn blocked_kind(payload: &Value, explicit: Option<&str>) -> Option<String> {
     }
 }
 
+fn antigravity_stop_state(payload: &Value) -> String {
+    let error = payload.get("error").and_then(Value::as_str).unwrap_or("");
+    let reason = payload.get("terminationReason").and_then(Value::as_str).unwrap_or("");
+    if !error.trim().is_empty() || reason.eq_ignore_ascii_case("ERROR") {
+        "error".to_owned()
+    } else if reason.eq_ignore_ascii_case("USER_CANCELED") {
+        "idle".to_owned()
+    } else if payload.get("fullyIdle").and_then(Value::as_bool) == Some(false) {
+        "working".to_owned()
+    } else {
+        "done".to_owned()
+    }
+}
+
+fn resolve_statusline_report(args: &Args, payload: &Value) -> Option<Report> {
+    let agent = clean_agent(&args.agent)?;
+    let pending = payload.get("tool_confirmation_pending").and_then(Value::as_bool).unwrap_or(false);
+    let agent_state = payload.get("agent_state").and_then(Value::as_str).unwrap_or("");
+    let title = payload_text(payload, &["conversation_title", "conversationTitle", "title"]).map(str::to_owned);
+    let (state, kind, msg) = if pending {
+        (
+            "blocked".to_owned(),
+            Some("permission".to_owned()),
+            Some("Waiting for tool approval".to_owned()),
+        )
+    } else if agent_state.eq_ignore_ascii_case("authenticating") {
+        ("blocked".to_owned(), Some("auth".to_owned()), Some("Sign in to Antigravity".to_owned()))
+    } else if agent_state.eq_ignore_ascii_case("error") {
+        ("error".to_owned(), None, None)
+    } else {
+        return None;
+    };
+    Some(Report { agent, state, kind, msg, title })
+}
+
 fn resolve_report(args: &Args, payload: &Value) -> Option<Report> {
     let event = args.event.as_deref().map(normalized_event);
     let state = if let Some(state) = args.state.as_deref().map(str::trim).filter(|state| !state.is_empty()) {
@@ -129,9 +166,16 @@ fn resolve_report(args: &Args, payload: &Value) -> Option<Report> {
         match event.as_deref()? {
             "sessionstart" | "start" => "idle".to_owned(),
             "userpromptsubmit" | "userpromptsubmitted" | "promptsubmitted" => "working".to_owned(),
+            "preinvocation" | "postinvocation" => "working".to_owned(),
             "pretooluse" | "posttooluse" | "posttoolusefailure" | "pretool" | "posttool" | "tooluse" => "working".to_owned(),
             "notification" | "permissionrequest" | "permissionasked" | "questionasked" => "blocked".to_owned(),
-            "stop" | "agentstop" | "done" => "done".to_owned(),
+            "stop" | "agentstop" | "done" => {
+                if args.agent.eq_ignore_ascii_case("antigravity") && event.as_deref() == Some("stop") {
+                    antigravity_stop_state(payload)
+                } else {
+                    "done".to_owned()
+                }
+            }
             "interrupt" | "interrupted" => "idle".to_owned(),
             "erroroccurred" | "error" | "sessionerror" => "error".to_owned(),
             "sessionend" | "end" | "clear" => "clear".to_owned(),
@@ -152,10 +196,10 @@ fn resolve_report(args: &Args, payload: &Value) -> Option<Report> {
     } else {
         None
     };
-    let msg = args
-        .msg
-        .clone()
-        .or_else(|| payload_text(payload, &["message", "msg", "reason", "notification_type", "notificationType"]).map(str::to_owned));
+    let msg = args.msg.clone().or_else(|| {
+        payload_text(payload, &["message", "msg", "reason", "error", "notification_type", "notificationType"])
+            .map(str::to_owned)
+    });
     let title = args
         .title
         .clone()
@@ -251,12 +295,22 @@ fn main() {
         let _ = std::io::stdin().read_to_string(&mut stdin_text);
     }
     let payload: Value = serde_json::from_str(&stdin_text).unwrap_or(Value::Null);
-    let Some(report) = resolve_report(&args, &payload) else { return };
+    let report = if args.statusline {
+        resolve_statusline_report(&args, &payload)
+    } else {
+        resolve_report(&args, &payload)
+    };
+    let Some(report) = report else { return };
     let osc = report.osc();
     if args.stdout {
         let _ = std::io::stdout().write_all(osc.as_bytes());
         let _ = std::io::stdout().flush();
         return;
+    }
+    // Antigravity hooks expect a JSON object on stdout; {} leaves the event unchanged.
+    if report.agent == "antigravity" && !args.statusline {
+        let _ = std::io::stdout().write_all(b"{}");
+        let _ = std::io::stdout().flush();
     }
     if !should_emit() {
         return;
@@ -324,6 +378,51 @@ mod tests {
         assert_eq!(resolve_report(&args(&["--agent", "codex", "--event", "Interrupt"]), &Value::Null).unwrap().state, "idle");
         assert_eq!(resolve_report(&args(&["--agent", "codex", "--event", "Stop"]), &Value::Null).unwrap().state, "done");
         assert_eq!(resolve_report(&args(&["--agent", "codex", "--event", "SessionEnd"]), &Value::Null).unwrap().state, "clear");
+    }
+
+    #[test]
+    fn antigravity_hooks_and_statusline_map_to_status_reports() {
+        assert_eq!(resolve_report(&args(&["--agent", "antigravity", "--event", "SessionStart"]), &Value::Null).unwrap().state, "idle");
+        assert_eq!(
+            resolve_report(&args(&["--agent", "antigravity", "--event", "PreInvocation"]), &Value::Null).unwrap().state,
+            "working"
+        );
+        assert_eq!(
+            resolve_report(&args(&["--agent", "antigravity", "--event", "PreToolUse"]), &Value::Null).unwrap().state,
+            "working"
+        );
+        assert_eq!(
+            resolve_report(&args(&["--agent", "antigravity", "--event", "PostToolUse"]), &Value::Null).unwrap().state,
+            "working"
+        );
+        let done = resolve_report(
+            &args(&["--agent", "antigravity", "--event", "Stop"]),
+            &json!({"terminationReason": "NO_TOOL_CALL", "fullyIdle": true}),
+        )
+        .unwrap();
+        assert_eq!(done.state, "done");
+        let cancelled = resolve_report(
+            &args(&["--agent", "antigravity", "--event", "Stop"]),
+            &json!({"terminationReason": "USER_CANCELED", "fullyIdle": true}),
+        )
+        .unwrap();
+        assert_eq!(cancelled.state, "idle");
+        let error = resolve_report(
+            &args(&["--agent", "antigravity", "--event", "Stop"]),
+            &json!({"terminationReason": "ERROR", "error": "model failed", "fullyIdle": true}),
+        )
+        .unwrap();
+        assert_eq!(error.state, "error");
+        assert_eq!(error.msg.as_deref(), Some("model failed"));
+
+        let statusline_args = args(&["--agent", "antigravity", "--statusline"]);
+        assert!(statusline_args.statusline);
+        let pending = resolve_statusline_report(&statusline_args, &json!({"tool_confirmation_pending": true, "agent_state": "tool_use"})).unwrap();
+        assert_eq!(pending.state, "blocked");
+        assert_eq!(pending.kind.as_deref(), Some("permission"));
+        let auth = resolve_statusline_report(&statusline_args, &json!({"agent_state": "authenticating"})).unwrap();
+        assert_eq!(auth.kind.as_deref(), Some("auth"));
+        assert!(resolve_statusline_report(&statusline_args, &json!({"agent_state": "working"})).is_none());
     }
 
     #[test]

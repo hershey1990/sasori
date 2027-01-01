@@ -822,6 +822,7 @@ enum AgentIconKind {
     Copilot,
     Pi,
     Codex,
+    Antigravity,
     Doc,
     Generic,
     Terminal,
@@ -852,6 +853,8 @@ fn agent_icon_kind(terminal: Option<&Terminal>, status: Option<&AgentStatus>) ->
         AgentIconKind::OpenCode
     } else if key.contains("copilot") {
         AgentIconKind::Copilot
+    } else if key.contains("antigravity") || has("agy") {
+        AgentIconKind::Antigravity
     } else if has("pi") || has("omp") || key.contains("oh-my-pi") || key.contains("oh my pi") || key.contains("ohmy") {
         AgentIconKind::Pi
     } else if key.contains("codex") {
@@ -872,6 +875,7 @@ fn agent_icon_kind_for_id(id: &str) -> AgentIconKind {
         "opencode" => AgentIconKind::OpenCode,
         "copilot" => AgentIconKind::Copilot,
         "pi" => AgentIconKind::Pi,
+        "antigravity" => AgentIconKind::Antigravity,
         _ => AgentIconKind::Generic,
     }
 }
@@ -882,7 +886,8 @@ fn agent_icon_element(kind: AgentIconKind) -> AnyElement {
         AgentIconKind::OpenCode => img(icons::opencode_image()).w(px(11.0)).h(px(14.0)).into_any_element(),
         AgentIconKind::Copilot => icons::icon(icons::ROBOT, 16.0, 15.0, color(declared::TEXT_PRIMARY)).into_any_element(),
         AgentIconKind::Pi => icons::icon(icons::PI, 15.0, 15.0, color(declared::TEXT_PRIMARY)).into_any_element(),
-        AgentIconKind::Codex => icons::icon(icons::DIAMOND, 14.0, 16.0, color(observed::SIDEBAR_CODEX_ICON)).into_any_element(),
+        AgentIconKind::Codex => icons::icon(icons::CODEX, 15.0, 15.0, color(observed::SIDEBAR_CODEX_ICON)).into_any_element(),
+        AgentIconKind::Antigravity => icons::icon(icons::ANTIGRAVITY, 15.0, 15.0, color(observed::SIDEBAR_ANTIGRAVITY_ICON)).into_any_element(),
         AgentIconKind::Doc => icons::icon(icons::DOC, 13.0, 15.0, color(declared::TEXT_PRIMARY)).into_any_element(),
         AgentIconKind::Generic => icons::icon(icons::ROBOT, 16.0, 15.0, color(declared::TEXT_PRIMARY)).into_any_element(),
         AgentIconKind::Terminal => icons::icon(icons::TERMINAL, 15.0, 15.0, color(observed::SIDEBAR_ICON)).into_any_element(),
@@ -11921,7 +11926,7 @@ impl Shell {
                             .child(div().text_size(px(11.0)).text_color(color(observed::FILES_TREE_MUTED)).child("Uses the native OS notification center.")),
                     )
                     .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(11.0)).text_color(color(observed::TEXT_MUTED)).child("AGENT INTEGRATIONS"))
-                    .child(div().text_size(px(11.5)).text_color(color(observed::FILES_TREE_MUTED)).child("Optional hooks and extensions let Claude Code, Codex, OpenCode, GitHub Copilot and Pi report working/blocked/done status to Sasori. Non-Sasori hooks and extensions are preserved."))
+                    .child(div().text_size(px(11.5)).text_color(color(observed::FILES_TREE_MUTED)).child("Optional hooks and extensions let Claude Code, Codex, OpenCode, GitHub Copilot, Pi and Antigravity report working/blocked/done status to Sasori. Non-Sasori hooks and extensions are preserved."))
                     .children(if integrations.is_empty() {
                         Some(div().text_size(px(11.5)).text_color(color(observed::FILES_TREE_MUTED)).child("Reading installed integrations\u{2026}"))
                     } else {
@@ -13600,6 +13605,7 @@ mod tests {
             shell.agents = vec![
                 crate::agents::AgentInfo { id: "claude".into(), label: "Claude".into(), command: "C:/fake/claude.exe".into() },
                 crate::agents::AgentInfo { id: "codex".into(), label: "Codex".into(), command: "C:/fake/codex.cmd".into() },
+                crate::agents::AgentInfo { id: "antigravity".into(), label: "Antigravity".into(), command: "C:/fake/agy.exe".into() },
             ];
             shell.rebuild_sidebar();
         });
@@ -13612,6 +13618,7 @@ mod tests {
             "project-menu-new-worktree",
             "project-menu-agent-claude",
             "project-menu-agent-codex",
+            "project-menu-agent-antigravity",
             "project-menu-new-terminal",
             "project-menu-close",
         ] {
@@ -13730,7 +13737,12 @@ mod tests {
         assert_eq!(agent_icon_kind(Some(&t), Some(&status("claude"))), AgentIconKind::Claude);
         assert_eq!(agent_icon_kind(Some(&t), Some(&status("codex"))), AgentIconKind::Codex);
         assert_eq!(agent_icon_kind(Some(&t), Some(&status("copilot"))), AgentIconKind::Copilot);
+        assert_eq!(agent_icon_kind(Some(&t), Some(&status("antigravity"))), AgentIconKind::Antigravity);
+        t.program = "agy".into();
+        assert_eq!(agent_icon_kind(Some(&t), None), AgentIconKind::Antigravity);
+        t.program = "pwsh".into();
         assert_eq!(agent_icon_kind_for_id("copilot"), AgentIconKind::Copilot);
+        assert_eq!(agent_icon_kind_for_id("antigravity"), AgentIconKind::Antigravity);
     }
 
     #[test]
@@ -15166,6 +15178,7 @@ mod tests {
         assert!(cx.debug_bounds("settings-integration-copilot").is_some());
         assert!(cx.debug_bounds("settings-integration-codex").is_some());
         assert!(cx.debug_bounds("settings-integration-pi").is_some());
+        assert!(cx.debug_bounds("settings-integration-antigravity").is_some());
         click(cx, "settings-test-notification");
         cx.run_until_parked();
         assert_eq!(cx.shown_system_notifications().last().map(|n| n.tag.as_ref()), Some("sasori/test"));
