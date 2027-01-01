@@ -91,3 +91,22 @@ pub fn button(
         })
         .child(label)
 }
+
+/// Corners for content that reaches the edge of a `panel`, inside its border.
+pub const PANEL_INNER_RADIUS: f32 = radius::PANEL - 1.0;
+
+/// A rounded surface on the window. GPUI clips to rectangles, so a child that
+/// paints its own background must round its corners or stay clear of them.
+pub fn panel() -> Div {
+    div()
+        .relative()
+        .flex()
+        .flex_col()
+        .min_w_0()
+        .min_h_0()
+        .h_full()
+        .rounded(px(radius::PANEL))
+        .border_1()
+        .border_color(color(role::BORDER))
+        .bg(color(role::SURFACE_PANEL))
+}

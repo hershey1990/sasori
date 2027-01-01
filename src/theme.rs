@@ -110,6 +110,8 @@ pub mod radius {
     pub const PANEL: f32 = 10.0;
 }
 
+/// Space between panels, and between them and the window edge.
+pub const PANEL_GAP: f32 = 6.0;
 pub const HEADER_HEIGHT: f32 = 34.0;
 pub const STATUS_HEIGHT: f32 = 26.0;
 /// The interface face (OFL, bundled). Anything that came from a file, a diff
