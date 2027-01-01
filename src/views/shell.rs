@@ -6507,7 +6507,9 @@ impl Shell {
             .debug_selector(|| "show-files".to_owned())
             .absolute()
             .top(px(4.0))
-            .right(px(12.0))
+            // Sit left of the pane header controls (split, menu, close) so the
+            // reopen button never covers the pane close button.
+            .right(px(101.0))
             .flex()
             .items_center()
             .gap(px(6.0))
@@ -8437,8 +8439,8 @@ impl Shell {
     }
 
     fn project_badge(&self, project_id: Option<&str>, title: &str, size: f32) -> AnyElement {
+        let icon_size = size.min(14.0);
         if let Some(image) = project_id.and_then(|id| self.project_info.get(id)).and_then(|info| info.favicon.clone()) {
-            let icon_size = size.min(14.0);
             return div()
                 .flex_none()
                 .size(px(size))
@@ -8462,19 +8464,29 @@ impl Shell {
             .find(|character| character.is_alphanumeric())
             .map(|character| character.to_uppercase().to_string())
             .unwrap_or_else(|| "•".to_owned());
+        let badge_selector = format!("project-badge-{}", project_id.unwrap_or(title));
         div()
             .flex_none()
             .size(px(size))
-            .rounded(px(if size >= 18.0 { 4.0 } else { 3.0 }))
-            .bg(color(background))
             .flex()
             .items_center()
             .justify_center()
-            .text_size(px(11.0))
-            .line_height(relative(1.0))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(color(0xFFFFFF))
-            .child(letter)
+            .child(
+                div()
+                    .id(SharedString::from(badge_selector.clone()))
+                    .debug_selector(move || badge_selector.clone())
+                    .size(px(icon_size))
+                    .rounded(px(if icon_size >= 14.0 { 3.0 } else { 2.0 }))
+                    .bg(color(background))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(if icon_size >= 14.0 { 9.0 } else { 8.0 }))
+                    .line_height(relative(1.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(color(0xFFFFFF))
+                    .child(letter),
+            )
             .into_any_element()
     }
 
@@ -10350,8 +10362,10 @@ impl Shell {
                 .child(if self.connection.can_act() { "Connecting terminal…" } else { "Terminal not attached" })
         };
         let control = |id: String, icon: &'static [u8], size: f32| {
+            let debug = id.clone();
             div()
                 .id(SharedString::from(id))
+                .debug_selector(move || debug.clone())
                 .flex()
                 .flex_none()
                 .items_center()
@@ -13487,6 +13501,9 @@ mod tests {
         draw(cx);
         let stats_selector: &'static str = Box::leak(format!("project-git-changes-{project}").into_boxed_str());
         assert!(cx.debug_bounds(stats_selector).is_some(), "project row shows live git changes");
+        let badge_selector: &'static str = Box::leak(format!("project-badge-{project}").into_boxed_str());
+        let badge = cx.debug_bounds(badge_selector).expect("project letter badge");
+        assert_eq!(badge.size, gpui::Size::new(px(14.0), px(14.0)), "letter badge matches favicon size");
 
         shell.update(cx, |shell, _| {
             shell.project_info.get_mut(&project).unwrap().changes = Some(GitChangeSummary {
@@ -13972,10 +13989,20 @@ mod tests {
     #[gpui::test]
     fn hiding_files_shows_a_reopen_button(cx: &mut TestAppContext) {
         let (shell, cx, dir) = files_shell(cx, "hidden");
+        let space_id = shell.read_with(cx, |shell, _| shell.workspace.active_space_id().unwrap());
+        shell.update(cx, |shell, _| {
+            shell.workspace.add_tab(&space_id, "work", "t1").unwrap();
+        });
+        apply(&shell, cx, SessionEvent::Reset(vec![terminal("t1", "pwsh", dir.to_str().unwrap(), None)]));
         click(cx, "files-close");
         draw(cx);
         shell.read_with(cx, |shell, _| assert!(!shell.workspace.files_visible));
         assert!(cx.debug_bounds("show-files").is_some(), "the Files reopen button is shown when hidden");
+        let pane_id = shell.read_with(cx, |shell, _| shell.workspace.active_tab().unwrap().1.focused_pane_id().unwrap());
+        let close_selector: &'static str = Box::leak(format!("pane-close-{pane_id}").into_boxed_str());
+        let reopen = cx.debug_bounds("show-files").expect("Files reopen button bounds");
+        let close = cx.debug_bounds(close_selector).expect("pane close button bounds");
+        assert!(reopen.right() <= close.left(), "the Files reopen button stays clear of the pane close button");
         click(cx, "show-files");
         draw(cx);
         shell.read_with(cx, |shell, _| assert!(shell.workspace.files_visible));
