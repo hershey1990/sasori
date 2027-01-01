@@ -4,7 +4,9 @@
 //! UI thread through background tasks.
 
 use super::icons;
-use super::widgets::{PANEL_INNER_RADIUS, attention, button, color, panel, scrim, status_dot, status_dot_sized};
+use super::widgets::{
+    Control as _, PANEL_INNER_RADIUS, attention, button, color, danger_button, icon_button, panel, primary_button, scrim, status_dot, status_dot_sized, switch,
+};
 use crate::action::ShellAction;
 use crate::agents::AgentInfo;
 use crate::editors::EditorInfo;
@@ -46,6 +48,8 @@ const SIDEBAR_CARD_AGENT_HEIGHT: f32 = 26.0;
 const SIDEBAR_CARD_BOTTOM_HEIGHT: f32 = 11.0;
 const SIDEBAR_WORKTREE_HEIGHT: f32 = 48.0;
 const SIDEBAR_MACHINE_HEIGHT: f32 = 30.0;
+/// Controls inside a panel header or a row, where a full one would touch the edges.
+const COMPACT_CONTROL: f32 = 24.0;
 const TAB_BAR_HEIGHT: f32 = 40.0;
 const TAB_HEIGHT: f32 = 28.0;
 const FILES_HEADER_HEIGHT: f32 = 32.0;
@@ -1224,6 +1228,8 @@ pub struct Shell {
     files: FilesState,
     changes: ChangesState,
     focus: FocusHandle,
+    overlay_focus: OverlayFocus,
+    overlay_open: bool,
     _window_observers: Vec<Subscription>,
 }
 
@@ -1299,6 +1305,8 @@ impl Shell {
             files: FilesState::new(),
             changes: ChangesState::new(),
             focus,
+            overlay_focus: OverlayFocus::new(cx),
+            overlay_open: false,
             _window_observers: Vec::new(),
         };
         shell._window_observers.push(cx.observe_window_activation(window, |this, window, cx| {
@@ -1547,6 +1555,69 @@ impl Shell {
             view.view.read(cx).focus_handle().clone().focus(window, cx);
         }
         self.last_focused_terminal = active;
+    }
+
+    /// The layer on top that owns the keyboard, if any.
+    fn overlay_handle(&self) -> Option<&FocusHandle> {
+        let focus = &self.overlay_focus;
+        let menu = self.selector_open
+            || self.tab_menu_open
+            || self.editor_menu_open
+            || self.project_menu.is_some()
+            || self.folder_menu.is_some()
+            || self.files_menu.is_some();
+        if self.prompt.is_some() {
+            Some(&focus.prompt)
+        } else if self.palette.is_some() {
+            Some(&focus.palette)
+        } else if self.tool.is_some() {
+            Some(&focus.tool)
+        } else {
+            menu.then_some(&focus.menu)
+        }
+    }
+
+    /// A dialog or menu takes the keyboard when it opens, so Escape and Tab
+    /// reach it instead of the terminal behind, and gives it back on closing.
+    fn sync_overlay_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(handle) = self.overlay_handle().cloned() {
+            let opened = !std::mem::replace(&mut self.overlay_open, true);
+            // A menu without a backdrop leaves the terminals clickable.
+            if (opened || handle != self.overlay_focus.menu) && !handle.contains_focused(window, cx) {
+                handle.focus(window, cx);
+            }
+        } else if std::mem::take(&mut self.overlay_open) && (self.focus.is_focused(window) || !self.focus.contains_focused(window, cx)) {
+            self.restore_root_focus(window, cx);
+            if !self.changes.center_open {
+                self.focus_active_terminal(window, cx);
+            }
+        }
+    }
+
+    /// For a menu drawn inside a panel: Escape must reach it, not the terminal.
+    fn take_focus_from_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.active_terminal().and_then(|address| self.view_for(&address)).is_some_and(|view| view.read(cx).focus_handle().is_focused(window)) {
+            self.restore_root_focus(window, cx);
+        }
+    }
+
+    /// Tab and Shift+Tab, kept inside the open dialog or menu.
+    fn cycle_focus(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let overlay = self.overlay_handle().cloned();
+        for _ in 0..1024 {
+            if forward {
+                window.focus_next(cx);
+            } else {
+                window.focus_prev(cx);
+            }
+            match &overlay {
+                Some(handle) if handle.is_focused(window) || !handle.contains_focused(window, cx) => {}
+                _ => return,
+            }
+        }
+        if let Some(handle) = overlay {
+            handle.focus(window, cx);
+        }
     }
 
     fn restore_root_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2515,7 +2586,7 @@ impl Shell {
             .flex_none()
             .items_center()
             .gap(px(4.0))
-            .h(px(24.0))
+            .h(px(28.0))
             .px(px(8.0))
             .rounded(px(radius::CONTROL))
             .text_size(px(type_scale::SM))
@@ -2524,7 +2595,7 @@ impl Shell {
             .when(open, |button| button.bg(color(role::SURFACE_HOVER)))
             .when(has_folder, |button| {
                 button
-                    .cursor_pointer()
+                    .control()
                     .hover(|style| style.bg(color(role::SURFACE_HOVER)))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.editor_menu_open = !this.editor_menu_open;
@@ -2534,7 +2605,7 @@ impl Shell {
                     }))
             })
             .child("Open with")
-            .child(div().flex_none().text_size(px(type_scale::XS)).child("▾"));
+            .child(icons::icon(icons::CHEVRON_DOWN, 8.0, 5.0, color(role::TEXT_MUTED)));
         div().relative().flex_none().h_full().flex().items_center().child(button)
     }
 
@@ -2546,6 +2617,7 @@ impl Shell {
         let zed = self.editors.iter().find(|editor| editor.id == "zed").cloned();
         let mut menu = div()
             .id("open-with-menu")
+            .track_focus(&self.overlay_focus.menu)
             .debug_selector(|| "open-with-menu".to_owned())
             .absolute()
             .top(px(TAB_BAR_HEIGHT + 2.0))
@@ -2572,15 +2644,15 @@ impl Shell {
                 .items_center()
                 .justify_between()
                 .gap(px(8.0))
-                .h(px(26.0))
+                .h(px(28.0))
                 .px(px(8.0))
                 .rounded(px(radius::CONTROL))
-                .cursor_pointer()
+                .control()
                 .hover(|style| style.bg(color(role::SURFACE_SELECTED)))
                 .text_size(px(type_scale::SM))
                 .text_color(color(role::TEXT))
                 .child(label)
-                .child(div().flex_none().text_size(px(type_scale::XS)).text_color(color(role::TEXT_MUTED)).child("↗"))
+                .child(icons::icon(icons::EXTERNAL, 10.0, 10.0, color(role::TEXT_MUTED)))
         };
         let vscode_for_click = vscode;
         menu = menu.child(item("open-with-vscode", "Open with VS Code").on_click(cx.listener(move |this, _, window, cx| {
@@ -3825,7 +3897,15 @@ impl Shell {
             } else if self.folder_menu.is_some() {
                 self.close_folder_menu(cx);
                 cx.stop_propagation();
+            } else if !matches!(&self.files.open_file, Some(OpenFileView::Ready(file)) if file.editor.read(cx).focus_handle(cx).is_focused(window)) {
+                // Back to work after moving around with Tab.
+                self.focus_active_terminal(window, cx);
             }
+            return;
+        }
+        if event.keystroke.key == "tab" && !event.keystroke.modifiers.control && !event.keystroke.modifiers.alt {
+            self.cycle_focus(!event.keystroke.modifiers.shift, window, cx);
+            cx.stop_propagation();
             return;
         }
         if self.palette.is_some() && matches!(event.keystroke.key.as_str(), "up" | "down") {
@@ -3850,6 +3930,9 @@ impl Shell {
                 cx.notify();
             }
             cx.stop_propagation();
+        } else if matches!(event.keystroke.key.as_str(), "up" | "down") && self.overlay_handle() == Some(&self.overlay_focus.menu) {
+            self.cycle_focus(event.keystroke.key == "down", window, cx);
+            cx.stop_propagation();
         }
     }
 
@@ -3869,7 +3952,7 @@ impl Shell {
             ConnectionState::Stopped => ("herdr-core is stopped.".to_owned(), role::STATUS_WORKING, Some("Start core")),
             ConnectionState::NoCore => (
                 "herdr-core isn't installed. Install it from herdr.dev; Sasori connects on its own.".to_owned(),
-                role::STATUS_BLOCKED,
+                role::STATUS_WORKING,
                 Some("Retry now"),
             ),
             ConnectionState::UpdateRequired { message } => (message.clone(), role::STATUS_ERROR, Some("Retry now")),
@@ -5409,12 +5492,13 @@ impl Shell {
         }
         let viewport = window.viewport_size();
         let menu_width = 220.0f32;
-        let menu_height = 34.0f32;
+        let menu_height = 36.0f32;
         let left = f32::from(menu.x).min((viewport.width.as_f32() - menu_width - 6.0).max(4.0)).max(4.0);
         let top = f32::from(menu.y).min((viewport.height.as_f32() - menu_height - 6.0).max(4.0)).max(4.0);
         let menu_for_click = menu.clone();
         let panel = div()
             .id("folder-context-menu")
+            .track_focus(&self.overlay_focus.menu)
             .debug_selector(|| "folder-menu".to_owned())
             .absolute()
             .left(px(left))
@@ -5437,17 +5521,17 @@ impl Shell {
                     .flex()
                     .items_center()
                     .gap(px(8.0))
-                    .h(px(26.0))
+                    .h(px(28.0))
                     .px(px(8.0))
                     .rounded(px(radius::CONTROL))
-                    .cursor_pointer()
+                    .control()
                     .hover(|style| style.bg(color(role::SURFACE_SELECTED)))
                     .text_size(px(type_scale::SM))
                     .text_color(color(role::STATUS_ERROR))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.begin_close_folder(menu_for_click.clone(), window, cx);
                     }))
-                    .child(div().flex_none().w(px(13.0)).text_align(TextAlign::Center).child("x"))
+                    .child(div().flex().flex_none().w(px(13.0)).justify_center().child(icons::icon(icons::WIN_CLOSE, 8.0, 8.0, color(role::STATUS_ERROR))))
                     .child("Close folder"),
             );
         Some(
@@ -5472,7 +5556,7 @@ impl Shell {
         let folder_entries = folders.len() + usize::from(project.folder_id.is_some());
         let viewport = window.viewport_size();
         let menu_width = 236.0f32;
-        let row_height = 26.0f32;
+        let row_height = 28.0f32;
         let agent_block = if agents.is_empty() { row_height + 4.0 } else { 20.0 + agents.len() as f32 * row_height };
         let folder_block = if folder_entries > 0 { 9.0 + 20.0 + folder_entries as f32 * row_height } else { 0.0 };
         let menu_height = 8.0 + row_height + agent_block + folder_block + 9.0 + row_height + row_height;
@@ -5483,6 +5567,7 @@ impl Shell {
         let project_for_close = menu.project_id.clone();
         let mut panel = div()
             .id("project-context-menu")
+            .track_focus(&self.overlay_focus.menu)
             .debug_selector(|| "project-menu".to_owned())
             .absolute()
             .left(px(left))
@@ -5508,7 +5593,7 @@ impl Shell {
                     .h(px(row_height))
                     .px(px(8.0))
                     .rounded(px(radius::CONTROL))
-                    .cursor_pointer()
+                    .control()
                     .hover(|style| style.bg(color(role::SURFACE_SELECTED)))
                     .text_size(px(type_scale::SM))
                     .text_color(color(role::TEXT))
@@ -5556,7 +5641,7 @@ impl Shell {
                         .h(px(row_height))
                         .px(px(8.0))
                         .rounded(px(radius::CONTROL))
-                        .cursor_pointer()
+                        .control()
                         .hover(|style| style.bg(color(role::SURFACE_SELECTED)))
                         .text_size(px(type_scale::SM))
                         .text_color(color(role::TEXT))
@@ -5619,7 +5704,7 @@ impl Shell {
                     row = row.child(div().flex_none().text_color(color(role::STATUS_DONE)).child("\u{2713}"));
                 } else {
                     row = row
-                        .cursor_pointer()
+                        .control()
                         .hover(|style| style.bg(color(role::SURFACE_SELECTED)))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.assign_project_folder(&project_id, Some(&folder_id), window, cx);
@@ -5640,7 +5725,7 @@ impl Shell {
                         .h(px(row_height))
                         .px(px(8.0))
                         .rounded(px(radius::CONTROL))
-                        .cursor_pointer()
+                        .control()
                         .hover(|style| style.bg(color(role::SURFACE_SELECTED)))
                         .text_size(px(type_scale::SM))
                         .text_color(color(role::TEXT))
@@ -5664,7 +5749,7 @@ impl Shell {
                     .h(px(row_height))
                     .px(px(8.0))
                     .rounded(px(radius::CONTROL))
-                    .cursor_pointer()
+                    .control()
                     .hover(|style| style.bg(color(role::SURFACE_SELECTED)))
                     .text_size(px(type_scale::SM))
                     .text_color(color(role::TEXT))
@@ -5685,14 +5770,14 @@ impl Shell {
                     .h(px(row_height))
                     .px(px(8.0))
                     .rounded(px(radius::CONTROL))
-                    .cursor_pointer()
+                    .control()
                     .hover(|style| style.bg(color(role::SURFACE_SELECTED)))
                     .text_size(px(type_scale::SM))
                     .text_color(color(role::STATUS_ERROR))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.close_project(&project_for_close, window, cx);
                     }))
-                    .child(div().flex_none().w(px(13.0)).text_align(TextAlign::Center).child("x"))
+                    .child(div().flex().flex_none().w(px(13.0)).justify_center().child(icons::icon(icons::WIN_CLOSE, 8.0, 8.0, color(role::STATUS_ERROR))))
                     .child("Close project"),
             );
         Some(
@@ -5748,11 +5833,12 @@ impl Shell {
         };
         let viewport = window.viewport_size();
         let menu_width = 210.0f32;
-        let menu_height = 8.0 + items.len() as f32 * 26.0;
+        let menu_height = 8.0 + items.len() as f32 * 28.0;
         let left = f32::from(menu.x).min((viewport.width.as_f32() - menu_width - 6.0).max(4.0)).max(4.0);
         let top = f32::from(menu.y).min((viewport.height.as_f32() - menu_height - 6.0).max(4.0)).max(4.0);
         let mut panel = div()
             .id("files-context-menu")
+            .track_focus(&self.overlay_focus.menu)
             .debug_selector(|| "files-context-menu".to_owned())
             .absolute()
             .left(px(left))
@@ -5776,7 +5862,7 @@ impl Shell {
                 .debug_selector(move || selector.clone())
                 .flex()
                 .items_center()
-                .h(px(26.0))
+                .h(px(28.0))
                 .px(px(8.0))
                 .rounded(px(radius::CONTROL))
                 .text_size(px(type_scale::SM))
@@ -5784,7 +5870,7 @@ impl Shell {
                 .child(action.label());
             if enabled {
                 row = row
-                    .cursor_pointer()
+                    .control()
                     .hover(|style| style.bg(color(role::SURFACE_SELECTED)))
                     .on_click(cx.listener(move |this, _, window, cx| this.run_files_menu_action(action, window, cx)));
             }
@@ -6394,40 +6480,12 @@ impl Shell {
                 .border_color(color(border))
                 .child(Input::new(&input))
         };
-        let close = div()
-            .id("editor-bar-close")
-            .debug_selector(|| "editor-bar-close".to_owned())
-            .flex_none()
-            .size(px(22.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(radius::CONTROL))
-            .cursor_pointer()
-            .hover(|style| style.bg(color(role::SURFACE_HOVER)))
-            .text_size(px(type_scale::MD))
-            .line_height(relative(1.0))
-            .text_color(color(role::TEXT_SECONDARY))
-            .on_click(cx.listener(|this, _, window, cx| this.close_editor_bar(window, cx)))
-            .child("×");
+        let close = icon_button("editor-bar-close", icons::icon(icons::WIN_CLOSE, 9.0, 9.0, color(role::TEXT_SECONDARY)), "Close", "Esc", true, cx.listener(|this, _, window, cx| this.close_editor_bar(window, cx))).size(px(COMPACT_CONTROL));
         match mode {
             EditorBarMode::Find => {
                 let count = file.editor.read(cx).search_session().matcher.label();
                 let nav = |id: &'static str, label: &'static str, direction: i8| {
-                    div()
-                        .id(id)
-                        .debug_selector(move || id.to_owned())
-                        .flex_none()
-                        .px(px(8.0))
-                        .py(px(2.0))
-                        .rounded(px(radius::CONTROL))
-                        .cursor_pointer()
-                        .hover(|style| style.bg(color(role::SURFACE_HOVER)))
-                        .text_size(px(type_scale::SM))
-                        .line_height(relative(1.2))
-                        .text_color(color(role::TEXT_SECONDARY))
-                        .on_click(cx.listener(move |this, _, window, cx| this.editor_find_step(direction, window, cx)))
-                        .child(label)
+                    button(id, label, true, cx.listener(move |this, _, window, cx| this.editor_find_step(direction, window, cx))).h(px(COMPACT_CONTROL)).text_size(px(type_scale::SM))
                 };
                 Some(
                     background
@@ -6457,20 +6515,7 @@ impl Shell {
                             row.child(div().flex_none().truncate().max_w(px(130.0)).text_size(px(type_scale::SM)).text_color(color(role::STATUS_ERROR)).child(error.clone().unwrap_or_default()))
                         })
                         .child(
-                            div()
-                                .id("editor-goto-submit")
-                                .debug_selector(|| "editor-goto-submit".to_owned())
-                                .flex_none()
-                                .px(px(8.0))
-                                .py(px(2.0))
-                                .rounded(px(radius::CONTROL))
-                                .cursor_pointer()
-                                .hover(|style| style.bg(color(role::SURFACE_HOVER)))
-                                .text_size(px(type_scale::SM))
-                                .line_height(relative(1.2))
-                                .text_color(color(role::TEXT_SECONDARY))
-                                .on_click(cx.listener(|this, _, window, cx| this.submit_go_to_line(window, cx)))
-                                .child("Go"),
+                            button("editor-goto-submit", "Go", true, cx.listener(|this, _, window, cx| this.submit_go_to_line(window, cx))).h(px(COMPACT_CONTROL)).text_size(px(type_scale::SM)),
                         )
                         .child(close),
                 )
@@ -6495,7 +6540,7 @@ impl Shell {
             .rounded(px(radius::CONTROL))
             .bg(color(role::SURFACE_SELECTED))
             .hover(|style| style.bg(color(role::SURFACE_RAISED)))
-            .cursor_pointer()
+            .control()
             .text_size(px(type_scale::SM))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(color(role::TEXT))
@@ -6556,7 +6601,7 @@ impl Shell {
                     .h_full()
                     .items_center()
                     .justify_center()
-                    .cursor_pointer()
+                    .control()
                     .when(selected, |item| {
                         item.border_b_2().border_color(color(role::TEXT))
                     })
@@ -6632,26 +6677,7 @@ impl Shell {
         let stage_label = if has_unstaged { "Stage all" } else { "Unstage all" };
         body = body.child(
             div().flex().flex_none().items_center().h(px(30.0)).px(px(12.0)).child(
-                div()
-                    .id("changes-stage-all")
-                    .debug_selector(|| "changes-stage-all".to_owned())
-                    .flex()
-                    .items_center()
-                    .h(px(24.0))
-                    .px(px(8.0))
-                    .rounded(px(radius::CONTROL))
-                    .border_1()
-                    .border_color(color(role::BORDER))
-                    .bg(color(role::SURFACE_PANEL))
-                    .text_size(px(type_scale::SM))
-                    .text_color(color(if can_stage_all { role::TEXT } else { role::TEXT_MUTED }))
-                    .when(can_stage_all, |button| {
-                        button
-                            .cursor_pointer()
-                            .hover(|style| style.bg(color(role::SURFACE_SELECTED)))
-                            .on_click(cx.listener(|this, _, window, cx| this.start_stage_all(window, cx)))
-                    })
-                    .child(stage_label),
+                button("changes-stage-all", stage_label, can_stage_all, cx.listener(|this, _, window, cx| this.start_stage_all(window, cx))).text_size(px(type_scale::SM)),
             ),
         );
 
@@ -6694,31 +6720,32 @@ impl Shell {
                     let toggle = div()
                         .id(SharedString::from(toggle_id))
                         .debug_selector(move || toggle_selector.clone())
-                        .flex_none()
-                        .size(px(13.0))
                         .flex()
+                        .flex_none()
+                        .size(px(COMPACT_CONTROL))
                         .items_center()
                         .justify_center()
-                        .rounded(px(radius::MARK))
-                        .border_1()
-                        .border_color(color(if is_staged { role::TEXT } else { role::TEXT_MUTED }))
-                        .when(is_staged, |check| check.bg(color(role::SURFACE_SELECTED)))
-                        .when(!busy, |check| check.cursor_pointer())
+                        .rounded(px(radius::CONTROL))
+                        .hint(if is_staged { "Unstage" } else { "Stage" }, "")
                         .when(!busy, |check| {
-                            check.on_click(cx.listener(move |this, _, window, cx| {
+                            check.control().hover(|style| style.bg(color(role::SURFACE_SELECTED))).on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
                                 this.start_stage_toggle(rel_for_toggle.clone(), is_staged, window, cx);
                             }))
                         })
-                        .when(is_staged, |check| {
-                            check.child(
-                                div()
-                                    .text_size(px(type_scale::XS))
-                                    .line_height(relative(1.0))
-                                    .text_color(color(role::TEXT))
-                                    .child("✓"),
-                            )
-                        });
+                        .child(
+                            div()
+                                .flex()
+                                .size(px(14.0))
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(radius::MARK))
+                                .border_1()
+                                .border_color(color(if is_staged { role::TEXT } else { role::TEXT_MUTED }))
+                                .when(is_staged, |check| {
+                                    check.bg(color(role::TEXT)).child(icons::icon(icons::CHECK, 10.0, 10.0, color(role::SURFACE_APP)))
+                                }),
+                        );
                     list = list.child(
                         div()
                             .id(SharedString::from(row_id))
@@ -6730,7 +6757,7 @@ impl Shell {
                             .h(px(26.0))
                             .pl(px(10.0))
                             .pr(px(8.0))
-                            .cursor_pointer()
+                            .control()
                             .when(selected, |row| row.bg(color(role::SURFACE_SELECTED)))
                             .when(!selected, |row| row.hover(|style| style.bg(color(role::SURFACE_HOVER))))
                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -6782,26 +6809,7 @@ impl Shell {
             branch_bar = branch_bar.child(div().flex_none().text_color(color(role::TEXT_MUTED)).child(divergence));
         }
         branch_bar = branch_bar.child(
-            div()
-                .id("changes-publish")
-                .debug_selector(|| "changes-publish".to_owned())
-                .flex()
-                .flex_none()
-                .items_center()
-                .h(px(22.0))
-                .px(px(8.0))
-                .rounded(px(radius::CONTROL))
-                .border_1()
-                .border_color(color(role::BORDER))
-                .text_size(px(type_scale::XS))
-                .text_color(color(if can_push { role::TEXT } else { role::TEXT_MUTED }))
-                .when(can_push, |button| {
-                    button
-                        .cursor_pointer()
-                        .hover(|style| style.bg(color(role::SURFACE_SELECTED)))
-                        .on_click(cx.listener(|this, _, window, cx| this.start_change_op(ChangeOp::Push, None, window, cx)))
-                })
-                .child(publish_label),
+            button("changes-publish", publish_label, can_push, cx.listener(|this, _, window, cx| this.start_change_op(ChangeOp::Push, None, window, cx))).h(px(COMPACT_CONTROL)).text_size(px(type_scale::SM)),
         );
         body = body.child(branch_bar);
 
@@ -6898,7 +6906,7 @@ impl Shell {
                         .h(px(24.0))
                         .px(px(8.0))
                         .rounded(px(radius::CONTROL))
-                        .cursor_pointer()
+                        .control()
                         .when(selected, |row| row.bg(color(role::SURFACE_SELECTED)))
                         .hover(|style| style.bg(color(role::SURFACE_SELECTED)))
                         .text_size(px(type_scale::SM))
@@ -6943,7 +6951,7 @@ impl Shell {
                         .text_size(px(type_scale::SM))
                         .text_color(color(if enabled { role::TEXT } else { role::TEXT_MUTED }))
                         .when(enabled, |row| {
-                            row.cursor_pointer()
+                            row.control()
                                 .hover(|style| style.bg(color(role::SURFACE_SELECTED)))
                                 .on_click(cx.listener(move |this, _, window, cx| this.start_change_op(op, None, window, cx)))
                         })
@@ -6963,7 +6971,7 @@ impl Shell {
             .items_center()
             .justify_between()
             .gap(px(4.0))
-            .h(px(26.0))
+            .h(px(28.0))
             .px(px(8.0))
             .rounded(px(radius::CONTROL))
             .border_1()
@@ -6972,8 +6980,9 @@ impl Shell {
             .text_size(px(type_scale::XS))
             .text_color(color(if provider_enabled { role::TEXT_SECONDARY } else { role::TEXT_MUTED }))
             .when(provider_enabled, |button| {
-                button.cursor_pointer().hover(|style| style.bg(color(role::SURFACE_SELECTED))).on_click(
-                    cx.listener(|this, _, _, cx| {
+                button.control().hover(|style| style.bg(color(role::SURFACE_SELECTED))).on_click(
+                    cx.listener(|this, _, window, cx| {
+                        this.take_focus_from_terminal(window, cx);
                         this.changes.provider_menu_open = !this.changes.provider_menu_open;
                         this.changes.commit_menu_open = false;
                         cx.notify();
@@ -6981,104 +6990,37 @@ impl Shell {
                 )
             })
             .child(div().min_w_0().truncate().child(format!("{} {}", provider.label(), provider.model())))
-            .child(div().flex_none().child("▾"));
+            .child(icons::icon(icons::CHEVRON_DOWN, 8.0, 5.0, color(role::TEXT_MUTED)));
         let generate = if matches!(self.changes.ai, AiState::Working) {
-            div()
-                .id("changes-ai-cancel")
-                .debug_selector(|| "changes-ai-cancel".to_owned())
-                .flex()
-                .flex_none()
-                .items_center()
-                .h(px(26.0))
-                .px(px(8.0))
-                .rounded(px(radius::CONTROL))
-                .border_1()
-                .border_color(color(role::BORDER))
-                .cursor_pointer()
-                .hover(|style| style.bg(color(role::SURFACE_SELECTED)))
-                .text_size(px(type_scale::XS))
-                .text_color(color(role::TEXT))
-                .on_click(cx.listener(|this, _, _, cx| this.cancel_ai_message(cx)))
-                .child("Cancel")
+            button("changes-ai-cancel", "Cancel", true, cx.listener(|this, _, _, cx| this.cancel_ai_message(cx))).text_size(px(type_scale::SM))
         } else {
             let enabled = !self.changes.op.is_some();
-            div()
-                .id("changes-ai-generate")
-                .debug_selector(|| "changes-ai-generate".to_owned())
-                .flex()
-                .flex_none()
-                .items_center()
-                .h(px(26.0))
-                .px(px(8.0))
-                .rounded(px(radius::CONTROL))
-                .border_1()
-                .border_color(color(role::BORDER))
-                .bg(color(role::SURFACE_PANEL))
-                .text_size(px(type_scale::XS))
-                .text_color(color(if enabled { role::AI } else { role::TEXT_MUTED }))
-                .when(enabled, |button| {
-                    button
-                        .cursor_pointer()
-                        .hover(|style| style.bg(color(role::SURFACE_SELECTED)))
-                        .on_click(cx.listener(|this, _, window, cx| this.request_ai_message(window, cx)))
-                })
-                .child("Generate")
+            button("changes-ai-generate", "Generate", enabled, cx.listener(|this, _, window, cx| this.request_ai_message(window, cx))).text_size(px(type_scale::SM)).when(enabled, |button| button.text_color(color(role::AI)))
         };
         let commit_label = if op == Some(ChangeOp::Commit) { "Committing." } else { "Commit staged" };
-        let commit_button = div()
-            .id("changes-commit")
-            .debug_selector(|| "changes-commit".to_owned())
-            .flex()
-            .flex_none()
-            .items_center()
-            .h(px(26.0))
-            .px(px(8.0))
-            .rounded(px(radius::CONTROL))
-            .border_1()
-            .border_color(color(role::BORDER))
-            .bg(color(role::SURFACE_PANEL))
-            .text_size(px(type_scale::XS))
-            .text_color(color(if can_commit { role::TEXT } else { role::TEXT_MUTED }))
-            .when(can_commit, |button| {
-                button
-                    .cursor_pointer()
-                    .hover(|style| style.bg(color(role::SURFACE_SELECTED)))
-                    .on_click(cx.listener(|this, _, window, cx| this.start_change_op(ChangeOp::Commit, None, window, cx)))
-            })
-            .child(commit_label);
+        let commit_button = primary_button("changes-commit", commit_label, can_commit, cx.listener(|this, _, window, cx| this.start_change_op(ChangeOp::Commit, None, window, cx))).flex_1();
         let menu_enabled = !busy;
-        let menu_button = div()
-            .id("changes-commit-menu")
-            .debug_selector(|| "changes-commit-menu".to_owned())
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .w(px(22.0))
-            .h(px(26.0))
-            .rounded(px(radius::CONTROL))
-            .border_1()
-            .border_color(color(role::BORDER))
-            .bg(color(role::SURFACE_PANEL))
-            .text_size(px(type_scale::XS))
-            .text_color(color(if menu_enabled { role::TEXT_SECONDARY } else { role::TEXT_MUTED }))
-            .when(menu_enabled, |button| {
-                button.cursor_pointer().hover(|style| style.bg(color(role::SURFACE_SELECTED))).on_click(
-                    cx.listener(|this, _, _, cx| {
+        let menu_button = icon_button("changes-commit-menu", icons::icon(icons::CHEVRON_DOWN, 8.0, 5.0, color(role::TEXT_SECONDARY)), "More commit actions", "", menu_enabled, cx.listener(|this, _, window, cx| {
+                        this.take_focus_from_terminal(window, cx);
                         this.changes.commit_menu_open = !this.changes.commit_menu_open;
                         this.changes.provider_menu_open = false;
                         cx.notify();
-                    }),
-                )
-            })
-            .child("▾");
+                    }))
+            .border_1()
+            .border_color(color(role::BORDER));
         commit_section = commit_section.child(
             div()
                 .flex()
                 .items_center()
                 .gap(px(4.0))
                 .child(generate)
-                .child(provider_button)
+                .child(provider_button),
+        );
+        commit_section = commit_section.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(4.0))
                 .child(commit_button)
                 .child(menu_button),
         );
@@ -7186,25 +7128,7 @@ impl Shell {
             .child(div().text_color(color(role::STATUS_ERROR)).child(format!("-{deleted}")))
             .child(div().px(px(4.0)).text_color(color(role::TEXT_MUTED)).child("Split"))
             .child(
-                div()
-                    .id("changes-diff-stage-all")
-                    .debug_selector(|| "changes-diff-stage-all".to_owned())
-                    .flex()
-                    .items_center()
-                    .h(px(22.0))
-                    .px(px(8.0))
-                    .rounded(px(radius::CONTROL))
-                    .border_1()
-                    .border_color(color(role::BORDER))
-                    .text_size(px(type_scale::XS))
-                    .text_color(color(if busy || total == 0 { role::TEXT_MUTED } else { role::TEXT }))
-                    .when(!busy && total > 0, |button| {
-                        button
-                            .cursor_pointer()
-                            .hover(|style| style.bg(color(role::SURFACE_SELECTED)))
-                            .on_click(cx.listener(|this, _, window, cx| this.start_stage_all(window, cx)))
-                    })
-                    .child("Stage all"),
+                button("changes-diff-stage-all", "Stage all", !busy && total > 0, cx.listener(|this, _, window, cx| this.start_stage_all(window, cx))).h(px(COMPACT_CONTROL)).text_size(px(type_scale::SM)),
             );
         let Some(selection) = self.changes.selected.clone() else {
             let body = div().flex().flex_1().min_h_0().child(inspector_message(
@@ -7255,47 +7179,14 @@ impl Shell {
             .child(div().flex_1())
             .child(change_stats(added, deleted))
             .child(
-                div()
-                    .id("changes-diff-toggle-stage")
-                    .debug_selector(|| "changes-diff-toggle-stage".to_owned())
-                    .flex()
-                    .items_center()
-                    .h(px(22.0))
-                    .px(px(8.0))
-                    .rounded(px(radius::CONTROL))
-                    .border_1()
-                    .border_color(color(role::BORDER))
-                    .text_size(px(type_scale::XS))
-                    .text_color(color(if busy { role::TEXT_MUTED } else { role::TEXT }))
-                    .when(!busy, |button| {
-                        button
-                            .cursor_pointer()
-                            .hover(|style| style.bg(color(role::SURFACE_SELECTED)))
-                            .on_click(cx.listener(move |this, _, window, cx| {
+                button("changes-diff-toggle-stage", toggle_label, !busy, cx.listener(move |this, _, window, cx| {
                                 this.start_stage_toggle(rel_toggle.clone(), staged, window, cx);
-                            }))
-                    })
-                    .child(toggle_label),
+                            })).h(px(COMPACT_CONTROL)).text_size(px(type_scale::SM)),
             )
             .child(
-                div()
-                    .id("changes-diff-open-file")
-                    .debug_selector(|| "changes-diff-open-file".to_owned())
-                    .flex()
-                    .items_center()
-                    .h(px(22.0))
-                    .px(px(8.0))
-                    .rounded(px(radius::CONTROL))
-                    .border_1()
-                    .border_color(color(role::BORDER))
-                    .cursor_pointer()
-                    .hover(|style| style.bg(color(role::SURFACE_SELECTED)))
-                    .text_size(px(type_scale::XS))
-                    .text_color(color(role::TEXT))
-                    .on_click(cx.listener(move |this, _, window, cx| {
+                button("changes-diff-open-file", "Open file", true, cx.listener(move |this, _, window, cx| {
                         this.request_open_file(rel_open.clone(), None, window, cx);
-                    }))
-                    .child("Open file"),
+                    })).h(px(COMPACT_CONTROL)).text_size(px(type_scale::SM)),
             );
         let body = match &self.changes.diff {
             DiffState::Empty => div().flex().flex_1().min_h_0().child(inspector_message(
@@ -7446,22 +7337,7 @@ impl Shell {
                     .child(title),
             )
             .child(
-                div()
-                    .id("files-close")
-                    .debug_selector(|| "files-close".to_owned())
-                    .flex_none()
-                    .size(px(22.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(radius::CONTROL))
-                    .cursor_pointer()
-                    .hover(|style| style.bg(color(role::SURFACE_HOVER)))
-                    .text_size(px(type_scale::LG))
-                    .line_height(relative(1.0))
-                    .text_color(color(role::TEXT_SECONDARY))
-                    .on_click(cx.listener(|this, _, window, cx| this.toggle_files(window, cx)))
-                    .child("×"),
+                icon_button("files-close", icons::icon(icons::WIN_CLOSE, 9.0, 9.0, color(role::TEXT_SECONDARY)), "Hide Files", Command::ToggleFiles.shortcut(), true, cx.listener(|this, _, window, cx| this.toggle_files(window, cx))).size(px(COMPACT_CONTROL)),
             );
         let mut panel = div().flex().flex_col().flex_1().min_h_0().child(header);
         if self.files.root.is_none() {
@@ -7578,7 +7454,7 @@ impl Shell {
                         .px(px(4.0))
                         .py(px(1.0))
                         .rounded(px(radius::CONTROL))
-                        .cursor_pointer()
+                        .control()
                         .hover(|style| style.bg(color(role::SURFACE_HOVER)))
                         .text_color(color(role::TEXT_SECONDARY))
                         .on_click(cx.listener(|this, _, window, cx| this.refresh_files_tree(window, cx)))
@@ -7629,7 +7505,7 @@ impl Shell {
             .h(px(FILES_ROW_HEIGHT))
             .pl(px(indent))
             .pr(px(8.0))
-            .cursor_pointer()
+            .control()
             .when(active, |row| row.bg(color(role::SURFACE_SELECTED)))
             .when(cut, |row| row.opacity(0.55))
             .hover(|style| style.bg(color(role::SURFACE_HOVER)))
@@ -7714,22 +7590,7 @@ impl Shell {
         let name = match &snapshot {
             Snapshot::Loading { name } | Snapshot::Error { name, .. } | Snapshot::Ready { name, .. } => name.clone(),
         };
-        let close = div()
-            .id("file-close")
-            .debug_selector(|| "file-close".to_owned())
-            .flex_none()
-            .size(px(22.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(radius::CONTROL))
-            .cursor_pointer()
-            .hover(|style| style.bg(color(role::SURFACE_HOVER)))
-            .text_size(px(type_scale::LG))
-            .line_height(relative(1.0))
-            .text_color(color(role::TEXT_SECONDARY))
-            .on_click(cx.listener(|this, _, window, cx| this.close_open_file(window, cx)))
-            .child("×");
+        let close = icon_button("file-close", icons::icon(icons::WIN_CLOSE, 9.0, 9.0, color(role::TEXT_SECONDARY)), "Close file", "", true, cx.listener(|this, _, window, cx| this.close_open_file(window, cx))).size(px(COMPACT_CONTROL));
         let mut header = div()
             .flex()
             .flex_none()
@@ -7772,58 +7633,13 @@ impl Shell {
             let can_save = *dirty && !*saving;
             let save_label = if *saving { "Saving…" } else { "Save" };
             header = header.child(
-                div()
-                    .id("file-save")
-                    .debug_selector(|| "file-save".to_owned())
-                    .flex_none()
-                    .px(px(8.0))
-                    .py(px(2.0))
-                    .rounded(px(radius::CONTROL))
-                    .border_1()
-                    .border_color(color(role::BORDER))
-                    .text_size(px(type_scale::SM))
-                    .line_height(relative(1.2))
-                    .text_color(color(if can_save { role::TEXT } else { role::TEXT_MUTED }))
-                    .when(can_save, |button| {
-                        button
-                            .cursor_pointer()
-                            .hover(|style| style.bg(color(role::SURFACE_HOVER)))
-                            .on_click(cx.listener(|this, _, window, cx| this.save_open_file(window, cx)))
-                    })
-                    .child(save_label),
+                button("file-save", save_label, can_save, cx.listener(|this, _, window, cx| this.save_open_file(window, cx))).h(px(COMPACT_CONTROL)).text_size(px(type_scale::SM)).hint("Save", Command::SaveFile.shortcut()),
             );
             header = header.child(
-                div()
-                    .id("file-reload-button")
-                    .debug_selector(|| "file-reload-button".to_owned())
-                    .flex_none()
-                    .px(px(8.0))
-                    .py(px(2.0))
-                    .rounded(px(radius::CONTROL))
-                    .border_1()
-                    .border_color(color(role::BORDER))
-                    .text_size(px(type_scale::SM))
-                    .line_height(relative(1.2))
-                    .text_color(color(role::TEXT))
-                    .cursor_pointer()
-                    .hover(|style| style.bg(color(role::SURFACE_HOVER)))
-                    .on_click(cx.listener(|this, _, window, cx| this.request_reload_open_file(window, cx)))
-                    .child("Reload"),
+                button("file-reload-button", "Reload", true, cx.listener(|this, _, window, cx| this.request_reload_open_file(window, cx))).h(px(COMPACT_CONTROL)).text_size(px(type_scale::SM)),
             );
             header = header.child(
-                div()
-                    .id("file-external")
-                    .debug_selector(|| "file-external".to_owned())
-                    .flex_none()
-                    .size(px(22.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(radius::CONTROL))
-                    .cursor_pointer()
-                    .hover(|style| style.bg(color(role::SURFACE_HOVER)))
-                    .on_click(cx.listener(|this, _, _, _| this.open_external_file()))
-                    .child(icons::icon(icons::EXTERNAL, 12.0, 12.0, color(role::TEXT_SECONDARY))),
+                icon_button("file-external", icons::icon(icons::EXTERNAL, 12.0, 12.0, color(role::TEXT_SECONDARY)), "Open in the default app", "", true, cx.listener(|this, _, _, _| this.open_external_file())).size(px(COMPACT_CONTROL)),
             );
         }
         header = header.child(close);
@@ -7892,21 +7708,7 @@ impl Shell {
                             .border_color(color(role::BORDER))
                             .child(div().flex_1().min_w_0().text_size(px(type_scale::SM)).text_color(color(role::STATUS_WORKING)).child(text))
                             .child(
-                                div()
-                                    .id("file-reload")
-                                    .debug_selector(|| "file-reload".to_owned())
-                                    .flex_none()
-                                    .px(px(8.0))
-                                    .py(px(2.0))
-                                    .rounded(px(radius::CONTROL))
-                                    .border_1()
-                                    .border_color(color(role::BORDER))
-                                    .cursor_pointer()
-                                    .hover(|style| style.bg(color(role::SURFACE_HOVER)))
-                                    .text_size(px(type_scale::SM))
-                                    .text_color(color(role::TEXT))
-                                    .on_click(cx.listener(|this, _, window, cx| this.reload_open_file(window, cx)))
-                                    .child("Reload"),
+                                button("file-reload", "Reload", true, cx.listener(|this, _, window, cx| this.reload_open_file(window, cx))).h(px(COMPACT_CONTROL)).text_size(px(type_scale::SM)),
                             ),
                     );
                 }
@@ -7985,6 +7787,7 @@ impl Shell {
         let toggle_case = div()
             .id("search-case")
             .debug_selector(|| "search-case".to_owned())
+            .hint("Match case", "")
             .flex_none()
             .flex()
             .items_center()
@@ -7992,7 +7795,7 @@ impl Shell {
             .h(px(22.0))
             .px(px(4.0))
             .rounded(px(radius::CONTROL))
-            .cursor_pointer()
+            .control()
             .text_size(px(type_scale::SM))
             .line_height(relative(1.0))
             .when(self.files.case_sensitive, |button| {
@@ -8006,6 +7809,7 @@ impl Shell {
         let toggle_regex = div()
             .id("search-regex")
             .debug_selector(|| "search-regex".to_owned())
+            .hint("Regular expression", "")
             .flex_none()
             .flex()
             .items_center()
@@ -8013,7 +7817,7 @@ impl Shell {
             .h(px(22.0))
             .px(px(4.0))
             .rounded(px(radius::CONTROL))
-            .cursor_pointer()
+            .control()
             .text_size(px(type_scale::SM))
             .line_height(relative(1.0))
             .when(self.files.regex, |button| {
@@ -8048,7 +7852,7 @@ impl Shell {
             .gap(px(8.0))
             .h(px(30.0))
             .px(px(12.0))
-            .cursor_pointer()
+            .control()
             .text_size(px(type_scale::SM))
             .text_color(color(role::TEXT_SECONDARY))
             .hover(|style| style.text_color(color(role::TEXT)))
@@ -8201,7 +8005,7 @@ impl Shell {
                     .h(px(24.0))
                     .pl(px(10.0))
                     .pr(px(10.0))
-                    .cursor_pointer()
+                    .control()
                     .hover(|style| style.bg(color(role::SURFACE_HOVER)))
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle_search_collapsed(&toggle_rel, cx)))
                     .child(div().size(px(12.0)).flex_none().flex().items_center().justify_center().child(chevron))
@@ -8236,7 +8040,7 @@ impl Shell {
                     .h(px(FILES_ROW_HEIGHT))
                     .pl(px(28.0))
                     .pr(px(10.0))
-                    .cursor_pointer()
+                    .control()
                     .hover(|style| style.bg(color(role::SURFACE_HOVER)))
                     .on_click(cx.listener(move |this, _, window, cx| this.request_open_file(rel.clone(), Some(line), window, cx)))
                     .child(
@@ -8289,6 +8093,7 @@ impl Shell {
                 div()
                     .id("files-nav-files")
                     .debug_selector(|| "files-nav-files".to_owned())
+                    .hint("Files", Command::ToggleFiles.shortcut())
                     .w(px(36.0))
                     .h(px(28.0))
                     .flex()
@@ -8296,7 +8101,7 @@ impl Shell {
                     .items_center()
                     .justify_center()
                     .rounded(px(radius::CONTROL))
-                    .cursor_pointer()
+                    .control()
                     .when(files_selected, |button| button.bg(color(role::SURFACE_SELECTED)))
                     .when(!files_selected, |button| button.hover(|style| style.bg(color(role::SURFACE_HOVER))))
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -8314,6 +8119,7 @@ impl Shell {
                 div()
                     .id("files-nav-changes")
                     .debug_selector(|| "files-nav-changes".to_owned())
+                    .hint("Changes", "")
                     .h(px(28.0))
                     .flex()
                     .flex_none()
@@ -8321,7 +8127,7 @@ impl Shell {
                     .gap(px(4.0))
                     .px(px(4.0))
                     .rounded(px(radius::CONTROL))
-                    .cursor_pointer()
+                    .control()
                     .when(changes_selected, |button| button.bg(color(role::SURFACE_SELECTED)))
                     .when(!changes_selected, |button| button.hover(|style| style.bg(color(role::SURFACE_HOVER))))
                     .on_click(cx.listener(|this, _, window, cx| this.open_changes(window, cx)))
@@ -8343,6 +8149,7 @@ impl Shell {
                 div()
                     .id("files-nav-search")
                     .debug_selector(|| "files-nav-search".to_owned())
+                    .hint("Search files", Command::SearchFiles.shortcut())
                     .w(px(34.0))
                     .h(px(28.0))
                     .flex()
@@ -8350,7 +8157,7 @@ impl Shell {
                     .items_center()
                     .justify_center()
                     .rounded(px(radius::CONTROL))
-                    .cursor_pointer()
+                    .control()
                     .when(search_selected, |button| button.bg(color(role::SURFACE_SELECTED)))
                     .when(!search_selected, |button| button.hover(|style| style.bg(color(role::SURFACE_HOVER))))
                     .on_click(cx.listener(|this, _, window, cx| this.open_search(window, cx)))
@@ -8364,22 +8171,10 @@ impl Shell {
     }
 
     fn sidebar_toggle(&mut self, collapse: bool, cx: &mut Context<Self>) -> Stateful<Div> {
-        div()
-            .id("sidebar-toggle")
-            .debug_selector(|| "sidebar-toggle".to_owned())
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .size(px(20.0))
-            .rounded(px(radius::CONTROL))
-            .cursor_pointer()
-            .hover(|style| style.bg(color(role::SURFACE_HOVER)))
-            .on_click(cx.listener(move |this, _, _, cx| {
+        icon_button("sidebar-toggle", icons::icon(icons::PANEL_LEFT, 14.0, 12.0, color(role::TEXT_SECONDARY)), if collapse { "Hide sidebar" } else { "Show sidebar" }, "", true, cx.listener(move |this, _, _, cx| {
                 this.sidebar_collapsed = collapse;
                 cx.notify();
             }))
-            .child(icons::icon(icons::PANEL_LEFT, 14.0, 12.0, color(role::TEXT_SECONDARY)))
     }
 
     fn tab_bar_sidebar_toggle(&mut self, cx: &mut Context<Self>) -> Div {
@@ -8388,7 +8183,7 @@ impl Shell {
             .flex_none()
             .items_center()
             .justify_center()
-            .w(px(36.0))
+            .w(px(44.0))
             .h_full()
             .child(self.sidebar_toggle(false, cx))
     }
@@ -8683,6 +8478,7 @@ impl Shell {
         let branches = self.filtered_branches();
         let mut menu = div()
             .id("branch-selector")
+            .track_focus(&self.overlay_focus.menu)
             .debug_selector(|| "branch-selector".to_owned())
             .absolute()
             .top(px(TAB_BAR_HEIGHT + 2.0))
@@ -8749,7 +8545,7 @@ impl Shell {
                     .h(px(28.0))
                     .px(px(8.0))
                     .rounded(px(radius::CONTROL))
-                    .when(!blocked, |row| row.cursor_pointer())
+                    .when(!blocked, |row| row.control())
                     .when(is_current || index == selected, |row| row.bg(color(role::SURFACE_SELECTED)))
                     .when(!is_current && index != selected, |row| row.hover(|style| style.bg(color(role::SURFACE_HOVER))))
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -8865,7 +8661,7 @@ impl Shell {
             .pl(px(14.0))
             .pr(px(6.0))
             .bg(color(role::SURFACE_APP))
-            .cursor_pointer()
+            .control()
             .on_click(cx.listener(|this, _, window, cx| this.toggle_selector(window, cx)))
             .child(
                 div()
@@ -8905,7 +8701,7 @@ impl Shell {
             .px(px(12.0))
             .rounded(px(radius::CONTROL))
             .bg(color(role::SURFACE_HOVER))
-            .cursor_pointer()
+            .control()
             .hover(|style| style.bg(color(role::SURFACE_RAISED)))
             .on_click(cx.listener(|this, _, window, cx| this.open_palette(window, cx)))
             .child(icons::icon(icons::SEARCH, 12.0, 12.0, color(role::TEXT_SECONDARY)))
@@ -8942,29 +8738,18 @@ impl Shell {
             .flex_none()
             .items_center()
             .justify_between()
-            .h(px(20.0))
-            .mt(px(14.0))
+            .h(px(28.0))
+            .mt(px(10.0))
             .pl(px(14.0))
-            .pr(px(11.0))
+            .pr(px(8.0))
             .child(div().font_weight(FontWeight::SEMIBOLD).text_color(color(role::TEXT_SECONDARY)).child("PROJECTS"))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(8.0))
+                    .gap(px(2.0))
                     .child(
-                        div()
-                            .id("new-folder")
-                            .debug_selector(|| "new-folder".to_owned())
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .w(px(22.0))
-                            .h(px(20.0))
-                            .rounded(px(radius::CONTROL))
-                            .cursor_pointer()
-                            .hover(|style| style.bg(color(role::SURFACE_RAISED)))
-                            .on_click(cx.listener(|this, _, window, cx| {
+                        icon_button("new-folder", icons::icon(icons::FOLDER_PLUS, 14.0, 14.0, color(role::TEXT_SECONDARY)), "New folder", "", true, cx.listener(|this, _, window, cx| {
                                 this.open_text_prompt(
                                     TextPromptAction::NewFolder,
                                     "New folder",
@@ -8973,59 +8758,13 @@ impl Shell {
                                     window,
                                     cx,
                                 );
-                            }))
-                            .child(
-                                div()
-                                    .relative()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .size(px(16.0))
-                                    .child(icons::icon(icons::FOLDER, 13.0, 13.0, color(role::TEXT_SECONDARY)))
-                                    .child(
-                                        div()
-                                            .absolute()
-                                            .right(px(0.0))
-                                            .bottom(px(-1.0))
-                                            .text_size(px(type_scale::XS))
-                                            .line_height(relative(1.0))
-                                            .font_weight(FontWeight::BOLD)
-                                            .text_color(color(role::TEXT_SECONDARY))
-                                            .child("+"),
-                                    ),
-                            ),
+                            })),
                     )
                     .child(
-                        div()
-                            .id("organize-projects")
-                            .debug_selector(|| "organize-projects".to_owned())
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .w(px(22.0))
-                            .h(px(20.0))
-                            .rounded(px(radius::CONTROL))
-                            .cursor_pointer()
-                            .hover(|style| style.bg(color(role::SURFACE_RAISED)))
-                            .on_click(cx.listener(|this, _, window, cx| this.open_organize(window, cx)))
-                            .child(icons::icon(icons::LIST, 9.0, 7.0, color(role::TEXT_SECONDARY))),
+                        icon_button("organize-projects", icons::icon(icons::LIST, 11.0, 9.0, color(role::TEXT_SECONDARY)), "Organize projects", "", true, cx.listener(|this, _, window, cx| this.open_organize(window, cx))),
                     )
                     .child(
-                        div()
-                            .id("add-project")
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .w(px(22.0))
-                            .h(px(20.0))
-                            .rounded(px(radius::CONTROL))
-                            .when(add_enabled, |button| {
-                                button
-                                    .cursor_pointer()
-                                    .hover(|style| style.bg(color(role::SURFACE_RAISED)))
-                                    .on_click(cx.listener(|this, _, window, cx| this.open_project_prompt(window, cx)))
-                            })
-                            .child(icons::icon(icons::PLUS, 9.0, 9.0, color(if add_enabled { role::TEXT_SECONDARY } else { role::STATUS_IDLE }))),
+                        icon_button("add-project", icons::icon(icons::PLUS, 10.0, 10.0, color(role::TEXT_SECONDARY)), "Add project", "", add_enabled, cx.listener(|this, _, window, cx| this.open_project_prompt(window, cx))),
                     ),
             );
 
@@ -9039,26 +8778,29 @@ impl Shell {
             .flex()
             .flex_none()
             .flex_col()
-            .h(px(67.0))
+            .h(px(45.0))
             .border_t_1()
             .border_color(color(role::BORDER))
             .justify_end()
-            .pb(px(10.0))
+            .pb(px(8.0))
             .px(px(12.0))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .h(px(20.0))
+                    .h(px(28.0))
                     .child(
                         div()
                             .id("open-settings")
                             .debug_selector(|| "open-settings".to_owned())
                             .flex()
                             .flex_1()
+                            .h_full()
+                            .px(px(8.0))
+                            .rounded(px(radius::CONTROL))
                             .items_center()
                             .gap(px(8.0))
-                            .cursor_pointer()
+                            .control()
                             .hover(|style| style.bg(color(role::SURFACE_HOVER)))
                             .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx)))
                             .child(icons::icon(icons::GEAR, 13.0, 13.0, color(role::TEXT_SECONDARY)))
@@ -9070,10 +8812,13 @@ impl Shell {
                             .debug_selector(|| "open-help".to_owned())
                             .flex()
                             .flex_1()
+                            .h_full()
+                            .px(px(8.0))
+                            .rounded(px(radius::CONTROL))
                             .justify_center()
                             .items_center()
                             .gap(px(8.0))
-                            .cursor_pointer()
+                            .control()
                             .hover(|style| style.bg(color(role::SURFACE_HOVER)))
                             .on_click(cx.listener(|this, _, _, cx| this.open_help(cx)))
                             .text_color(color(role::TEXT_SECONDARY))
@@ -9110,7 +8855,7 @@ impl Shell {
                 .h(px(SIDEBAR_MACHINE_HEIGHT))
                 .pl(px(15.0))
                 .pr(px(14.0))
-                .cursor_pointer()
+                .control()
                 .hover(|style| style.bg(color(role::SURFACE_HOVER)))
                 .on_click(cx.listener(|this, _, window, cx| this.open_machines(window, cx)))
                 .text_color(color(role::TEXT_MUTED))
@@ -9147,7 +8892,7 @@ impl Shell {
                     .h(px(30.0))
                     .pl(px(SIDEBAR_ROW_PADDING))
                     .pr(px(14.0))
-                    .cursor_pointer()
+                    .control()
                     .hover(|style| style.bg(color(role::SURFACE_HOVER)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if this.workspace.toggle_folder_collapsed(&toggle) {
@@ -9279,7 +9024,7 @@ impl Shell {
                             .justify_center()
                             .size(px(16.0))
                             .rounded(px(radius::MARK))
-                            .cursor_pointer()
+                            .control()
                             .hover(|style| style.bg(color(role::SURFACE_SELECTED)))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
@@ -9355,7 +9100,7 @@ impl Shell {
                                 .gap(px(2.0))
                                 .w(px(18.0))
                                 .rounded(px(radius::CONTROL))
-                                .cursor_pointer()
+                                .control()
                                 .hover(|style| style.bg(color(role::SURFACE_HOVER)))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     cx.stop_propagation();
@@ -9396,7 +9141,7 @@ impl Shell {
                     .flex()
                     .flex_none()
                     .flex_col()
-                    .cursor_pointer()
+                    .control()
                     .hover(|style| style.bg(color(role::SURFACE_HOVER)))
                     .on_click(on_select)
                     .child(header)
@@ -9713,7 +9458,7 @@ impl Shell {
                             .rounded(px(radius::CONTROL))
                             .pl(px(left))
                             .pr(px(9.0))
-                            .cursor_pointer()
+                            .control()
                             .when(selected, |row| row.bg(color(role::SURFACE_SELECTED)))
                             .when(!selected, |row| row.hover(|style| style.bg(color(role::SURFACE_HOVER))))
                             .on_click(cx.listener(move |this, _, window, cx| this.open_terminal(TerminalId::new(address.clone()), window, cx)))
@@ -9784,7 +9529,7 @@ impl Shell {
             .items_start()
             .pl(px(18.0 + depth as f32 * 12.0))
             .pr(px(10.0))
-            .cursor_pointer()
+            .control()
             .hover(|style| style.bg(color(role::SURFACE_HOVER)))
             .on_click(cx.listener(move |this, _, window, cx| this.open_terminal(TerminalId::new(address.clone()), window, cx)))
             .child(leading)
@@ -9835,7 +9580,7 @@ impl Shell {
             .items_start()
             .pl(px(14.0))
             .pr(px(10.0))
-            .cursor_pointer()
+            .control()
             .hover(|style| style.bg(color(role::SURFACE_HOVER)))
             .on_click(cx.listener(move |this, _, window, cx| this.select_space(&click_space, window, cx)))
             .child(
@@ -9940,7 +9685,7 @@ impl Shell {
             .h(px(TAB_HEIGHT))
             .px(px(12.0))
             .rounded(px(radius::CONTROL))
-            .cursor_pointer()
+            .control()
             .when(active, |tab| tab.bg(color(role::SURFACE_SELECTED)))
             .hover(|style| style.bg(color(if active { role::SURFACE_SELECTED } else { role::SURFACE_HOVER })))
             .on_click(cx.listener(|this, _, _, cx| {
@@ -9964,23 +9709,7 @@ impl Shell {
                     .child("Uncommitted changes"),
             )
             .child(
-                div()
-                    .id("tab-uncommitted-close")
-                    .debug_selector(|| "tab-uncommitted-close".to_owned())
-                    .flex_none()
-                    .w(px(16.0))
-                    .h(px(16.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(radius::MARK))
-                    .text_size(px(type_scale::MD))
-                    .line_height(relative(1.0))
-                    .text_color(color(if active { role::TEXT } else { role::TEXT_SECONDARY }))
-                    .hover(|style| style.bg(color(role::SURFACE_SELECTED)).text_color(color(role::TEXT)))
-                    .cursor_pointer()
-                    .child("x")
-                    .on_click(cx.listener(|this, _, window, cx| {
+                icon_button("tab-uncommitted-close", icons::icon(icons::WIN_CLOSE, 8.0, 8.0, color(role::TEXT_SECONDARY)), "Close", "", true, cx.listener(|this, _, window, cx| {
                         cx.stop_propagation();
                         this.changes.center_open = false;
                         this.focus_active_terminal(window, cx);
@@ -9988,7 +9717,7 @@ impl Shell {
                             this.restore_root_focus(window, cx);
                         }
                         cx.notify();
-                    })),
+                    })).size(px(20.0)),
             )
     }
 
@@ -10030,26 +9759,7 @@ impl Shell {
         let can_create = self.can_create();
         let add_tab = move |cx: &mut Context<Self>| {
             let enabled = can_create;
-            div()
-                .id("new-tab")
-                .debug_selector(|| "new-tab".to_owned())
-                .flex()
-                .flex_none()
-                .items_center()
-                .justify_center()
-                .w(px(28.0))
-                .h_full()
-                .rounded(px(radius::CONTROL))
-                .text_size(px(type_scale::LG))
-                .line_height(relative(1.0))
-                .text_color(color(if enabled { role::TEXT_SECONDARY } else { role::TEXT_MUTED }))
-                .when(enabled, |button| {
-                    button
-                        .cursor_pointer()
-                        .hover(|style| style.bg(color(role::SURFACE_HOVER)))
-                        .on_click(cx.listener(|this, _, window, cx| this.new_terminal(window, cx)))
-                })
-                .child("+")
+            icon_button("new-tab", icons::icon(icons::PLUS, 11.0, 11.0, color(role::TEXT_SECONDARY)), "New terminal", Command::NewTerminal.shortcut(), enabled, cx.listener(|this, _, window, cx| this.new_terminal(window, cx)))
         };
         if tabs.is_empty() {
             let mut bar = div()
@@ -10127,7 +9837,7 @@ impl Shell {
                     .h(px(TAB_HEIGHT))
                     .px(px(12.0))
                     .rounded(px(radius::CONTROL))
-                    .cursor_pointer()
+                    .control()
                     .when(active, |tab| tab.bg(color(role::SURFACE_SELECTED)))
                     .hover(|style| style.bg(color(if active { role::SURFACE_SELECTED } else { role::SURFACE_HOVER })))
                     .on_click(cx.listener(move |this, _, window, cx| this.select_tab(&space_for_select, &tab_id, window, cx)))
@@ -10157,22 +9867,7 @@ impl Shell {
                             .child(label),
                     )
                     .child(
-                        div()
-                            .id(SharedString::from(format!("tab-close-{tab_for_close}")))
-                            .flex_none()
-                            .w(px(16.0))
-                            .h(px(16.0))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(radius::MARK))
-                            .text_size(px(type_scale::MD))
-                            .line_height(relative(1.0))
-                            .text_color(color(if active { role::TEXT } else { role::TEXT_SECONDARY }))
-                            .hover(|style| style.bg(color(role::SURFACE_SELECTED)).text_color(color(role::TEXT)))
-                            .cursor_pointer()
-                            .child("×")
-                            .on_click(cx.listener(move |this, _, window, cx| {
+                        icon_button(format!("tab-close-{tab_for_close}"), icons::icon(icons::WIN_CLOSE, 8.0, 8.0, color(role::TEXT_SECONDARY)), "Close tab", "", true, cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
                                 if this.workspace.active_space_id().as_deref() != Some(space_for_close.as_str()) || this.workspace.active_tab().is_none_or(|(_, tab)| tab.id != tab_for_close) {
                                     if this.workspace.select_tab(&space_for_close, &tab_for_close) {
@@ -10180,7 +9875,7 @@ impl Shell {
                                     }
                                 }
                                 this.request_close_tab(window, cx);
-                            })),
+                            })).size(px(20.0)),
                     ),
             );
         }
@@ -10212,6 +9907,7 @@ impl Shell {
         let space = self.workspace.active_space_ref()?.clone();
         let mut menu = div()
             .id("tab-menu")
+            .track_focus(&self.overlay_focus.menu)
             .absolute()
             .top(px(TAB_BAR_HEIGHT + 2.0))
             .right(px(150.0))
@@ -10240,7 +9936,7 @@ impl Shell {
                     .px_2()
                     .py_1()
                     .rounded(px(radius::CONTROL))
-                    .cursor_pointer()
+                    .control()
                     .when(active, |row| row.bg(color(role::SURFACE_SELECTED)))
                     .hover(|style| style.bg(color(role::SURFACE_HOVER)))
                     .child(div().flex_1().min_w_0().truncate().child(label))
@@ -10305,21 +10001,6 @@ impl Shell {
                 .text_color(color(role::TEXT_MUTED))
                 .child(if self.connection.can_act() { "Connecting terminal…" } else { "Terminal not attached" })
         };
-        let control = |id: String, icon: &'static [u8], size: f32| {
-            let debug = id.clone();
-            div()
-                .id(SharedString::from(id))
-                .debug_selector(move || debug.clone())
-                .flex()
-                .flex_none()
-                .items_center()
-                .justify_center()
-                .size(px(24.0))
-                .rounded(px(radius::CONTROL))
-                .cursor_pointer()
-                .hover(|style| style.bg(color(role::SURFACE_HOVER)))
-                .child(icons::icon(icon, size, size, color(role::TEXT_SECONDARY)))
-        };
         panel()
             .id(SharedString::from(format!("pane-{pane_id}")))
             .flex_1()
@@ -10355,25 +10036,49 @@ impl Shell {
                             .child(title),
                     )
                     .child(
-                        control(format!("pane-split-right-{pane_id}"), icons::PANE_SPLIT, 12.0).on_click(cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.focus_pane(&space_r, &tab_r, &pane_r, window, cx);
-                            this.split_active(SplitAxis::Row, false, window, cx);
-                        })),
+                        icon_button(
+                            format!("pane-split-right-{pane_id}"),
+                            icons::icon(icons::PANE_SPLIT, 12.0, 12.0, color(role::TEXT_SECONDARY)),
+                            "Split right",
+                            Command::SplitRight.shortcut(),
+                            true,
+                            cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.focus_pane(&space_r, &tab_r, &pane_r, window, cx);
+                                this.split_active(SplitAxis::Row, false, window, cx);
+                            }),
+                        )
+                        .size(px(COMPACT_CONTROL)),
                     )
                     .child(
-                        control(format!("pane-more-{pane_id}"), icons::PANE_MORE, 12.0).on_click(cx.listener(|this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.open_palette(window, cx);
-                        })),
+                        icon_button(
+                            format!("pane-more-{pane_id}"),
+                            icons::icon(icons::PANE_MORE, 12.0, 12.0, color(role::TEXT_SECONDARY)),
+                            "More actions",
+                            "Ctrl+Shift+P",
+                            true,
+                            cx.listener(|this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.open_palette(window, cx);
+                            }),
+                        )
+                        .size(px(COMPACT_CONTROL)),
                     )
                     .child(
-                        control(format!("pane-close-{pane_id}"), icons::WIN_CLOSE, 10.0).on_click(cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            if this.workspace.focus_pane(&space_c, &tab_c, &pane_c) {
-                                this.request_close_pane(window, cx);
-                            }
-                        })),
+                        icon_button(
+                            format!("pane-close-{pane_id}"),
+                            icons::icon(icons::WIN_CLOSE, 10.0, 10.0, color(role::TEXT_SECONDARY)),
+                            "Close terminal",
+                            Command::ClosePane.shortcut(),
+                            true,
+                            cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                if this.workspace.focus_pane(&space_c, &tab_c, &pane_c) {
+                                    this.request_close_pane(window, cx);
+                                }
+                            }),
+                        )
+                        .size(px(COMPACT_CONTROL)),
                     ),
             )
             // The inset keeps the terminal's own background off the corners.
@@ -10477,7 +10182,7 @@ impl Shell {
                 .text_color(color(role::TEXT_MUTED))
                 .child(div().font_weight(FontWeight::SEMIBOLD).text_color(color(role::TEXT)).child(format!("{name} is sleeping.")))
                 .child(div().child("Terminals keep running in herdr-core. Wake the project to show them again."))
-                .child(button("wake-project", "Wake project", true, cx.listener(|this, _, window, cx| this.toggle_sleep_active(window, cx))))
+                .child(primary_button("wake-project", "Wake project", true, cx.listener(|this, _, window, cx| this.toggle_sleep_active(window, cx))))
                 .into_any_element()
         } else if self.changes.center_open {
             self.changes_diff_view(window, cx)
@@ -10502,7 +10207,7 @@ impl Shell {
                 .text_color(color(role::TEXT_MUTED))
                 .child(if self.workspace.projects.is_empty() { "No projects yet." } else { "No terminal in this space." })
                 .child(div().child("Add a project folder with + or start a terminal with Ctrl+Shift+T."))
-                .child(button("empty-new-terminal", "New terminal", self.can_create(), cx.listener(|this, _, window, cx| this.new_terminal(window, cx))))
+                .child(primary_button("empty-new-terminal", "New terminal", self.can_create(), cx.listener(|this, _, window, cx| this.new_terminal(window, cx))))
                 .into_any_element()
         };
         if files_visible {
@@ -10548,7 +10253,7 @@ impl Shell {
                     .px_2()
                     .py(px(4.0))
                     .rounded(px(radius::CONTROL))
-                    .cursor_pointer()
+                    .control()
                     .when(index == selected.min(commands.len().saturating_sub(1)), |row| row.bg(color(role::SURFACE_SELECTED)))
                     .hover(|style| style.bg(color(role::SURFACE_HOVER)))
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -10578,6 +10283,7 @@ impl Shell {
                 .child(
                     div()
                         .id("palette-panel")
+                        .track_focus(&self.overlay_focus.palette)
                         .w(px(480.0))
                         .max_h(px(420.0))
                         .flex()
@@ -10620,6 +10326,7 @@ impl Shell {
                         .child(
                             div()
                                 .id("text-prompt")
+                                .track_focus(&self.overlay_focus.prompt)
                                 .debug_selector(|| "text-prompt".to_owned())
                                 .w(px(420.0))
                                 .flex()
@@ -10632,7 +10339,7 @@ impl Shell {
                                 .bg(color(role::SURFACE_RAISED))
                                 .shadow_lg()
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                                .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(type_scale::LG)).child(title))
                                 .child(div().text_size(px(type_scale::SM)).text_color(color(role::TEXT_MUTED)).child(description))
                                 .child(
                                     div()
@@ -10656,7 +10363,7 @@ impl Shell {
                                         .justify_end()
                                         .gap_2()
                                         .child(button("text-prompt-cancel", "Cancel", true, cx.listener(|this, _, window, cx| this.close_prompt(window, cx))))
-                                        .child(button(
+                                        .child(primary_button(
                                             "text-prompt-confirm",
                                             "Save",
                                             true,
@@ -10700,6 +10407,7 @@ impl Shell {
                         .child(
                             div()
                                 .id("files-name-prompt")
+                                .track_focus(&self.overlay_focus.prompt)
                                 .debug_selector(|| "files-name-prompt".to_owned())
                                 .w(px(420.0))
                                 .flex()
@@ -10712,7 +10420,7 @@ impl Shell {
                                 .bg(color(role::SURFACE_RAISED))
                                 .shadow_lg()
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                                .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(type_scale::LG)).child(title))
                                 .child(div().text_size(px(type_scale::SM)).text_color(color(role::TEXT_MUTED)).child(description))
                                 .child(
                                     div()
@@ -10736,7 +10444,7 @@ impl Shell {
                                         .justify_end()
                                         .gap_2()
                                         .child(button("files-name-cancel", "Cancel", true, cx.listener(|this, _, window, cx| this.close_prompt(window, cx))))
-                                        .child(button(
+                                        .child(primary_button(
                                             "files-name-confirm",
                                             confirm_label,
                                             true,
@@ -10767,6 +10475,7 @@ impl Shell {
                         .child(
                             div()
                                 .id("delete-prompt")
+                                .track_focus(&self.overlay_focus.prompt)
                                 .debug_selector(|| "delete-prompt".to_owned())
                                 .w(px(420.0))
                                 .flex()
@@ -10779,7 +10488,7 @@ impl Shell {
                                 .bg(color(role::SURFACE_RAISED))
                                 .shadow_lg()
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .child(div().font_weight(FontWeight::SEMIBOLD).child(if is_dir { "Delete folder?" } else { "Delete file?" }))
+                                .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(type_scale::LG)).child(if is_dir { "Delete folder?" } else { "Delete file?" }))
                                 .child(
                                     div()
                                         .text_color(color(role::TEXT_SECONDARY))
@@ -10796,7 +10505,7 @@ impl Shell {
                                         .justify_end()
                                         .gap_2()
                                         .child(button("delete-cancel", "Cancel", true, cx.listener(|this, _, window, cx| this.close_prompt(window, cx))))
-                                        .child(button(
+                                        .child(danger_button(
                                             "delete-confirm",
                                             "Delete",
                                             true,
@@ -10831,6 +10540,7 @@ impl Shell {
                         .child(
                             div()
                                 .id("close-folder-prompt")
+                                .track_focus(&self.overlay_focus.prompt)
                                 .debug_selector(|| "close-folder-prompt".to_owned())
                                 .w(px(440.0))
                                 .flex()
@@ -10843,7 +10553,7 @@ impl Shell {
                                 .bg(color(role::SURFACE_RAISED))
                                 .shadow_lg()
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .child(div().font_weight(FontWeight::SEMIBOLD).child("Close folder?"))
+                                .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(type_scale::LG)).child("Close folder?"))
                                 .child(div().text_color(color(role::TEXT_SECONDARY)).child(description))
                                 .children((!confirm.project_names.is_empty()).then(|| {
                                     div().flex().flex_col().gap_1().children(
@@ -10860,7 +10570,7 @@ impl Shell {
                                         .justify_end()
                                         .gap_2()
                                         .child(button("close-folder-cancel", "Cancel", true, cx.listener(|this, _, window, cx| this.close_prompt(window, cx))))
-                                        .child(button(
+                                        .child(danger_button(
                                             "close-folder-confirm",
                                             "Close folder",
                                             true,
@@ -10890,6 +10600,7 @@ impl Shell {
                         .child(
                             div()
                                 .id("discard-prompt")
+                                .track_focus(&self.overlay_focus.prompt)
                                 .w(px(420.0))
                                 .flex()
                                 .flex_col()
@@ -10901,7 +10612,7 @@ impl Shell {
                                 .bg(color(role::SURFACE_RAISED))
                                 .shadow_lg()
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .child(div().font_weight(FontWeight::SEMIBOLD).child("Discard unsaved changes?"))
+                                .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(type_scale::LG)).child("Discard unsaved changes?"))
                                 .child(
                                     div()
                                         .text_color(color(role::TEXT_SECONDARY))
@@ -10914,7 +10625,7 @@ impl Shell {
                                         .justify_end()
                                         .gap_2()
                                         .child(button("discard-cancel", "Cancel", true, cx.listener(|this, _, window, cx| this.close_prompt(window, cx))))
-                                        .child(button(
+                                        .child(danger_button(
                                             "discard-confirm",
                                             "Discard",
                                             true,
@@ -10965,6 +10676,7 @@ impl Shell {
                         .child(
                             div()
                                 .id("close-prompt")
+                                .track_focus(&self.overlay_focus.prompt)
                                 .w(px(420.0))
                                 .flex()
                                 .flex_col()
@@ -10976,7 +10688,7 @@ impl Shell {
                                 .bg(color(role::SURFACE_RAISED))
                                 .shadow_lg()
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .child(div().font_weight(FontWeight::SEMIBOLD).child("Close terminal?"))
+                                .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(type_scale::LG)).child("Close terminal?"))
                                 .child(
                                     div()
                                         
@@ -10991,7 +10703,7 @@ impl Shell {
                                         .justify_end()
                                         .gap_2()
                                         .child(button("close-cancel", "Cancel", true, cx.listener(|this, _, window, cx| this.close_prompt(window, cx))))
-                                        .child(button("close-confirm", "Close", true, cx.listener(move |this, _, window, cx| this.confirm_close(close.clone(), window, cx)))),
+                                        .child(danger_button("close-confirm", "Close", true, cx.listener(move |this, _, window, cx| this.confirm_close(close.clone(), window, cx)))),
                                 ),
                         )
                         .into_any_element(),
@@ -11018,6 +10730,7 @@ impl Shell {
             .child(
                 div()
                     .id(SharedString::from(format!("tool-panel-{id}")))
+                    .track_focus(&self.overlay_focus.tool)
                     .debug_selector(move || selector.clone())
                     .w(px(width))
                     .max_h(px(620.0))
@@ -11035,12 +10748,13 @@ impl Shell {
                             .flex_none()
                             .items_center()
                             .justify_between()
-                            .h(px(36.0))
-                            .px(px(12.0))
+                            .h(px(44.0))
+                            .pl(px(16.0))
+                            .pr(px(8.0))
                             .border_b_1()
                             .border_color(color(role::BORDER))
-                            .child(div().font_weight(FontWeight::SEMIBOLD).text_color(color(role::TEXT)).child(title))
-                            .child(button("tool-close", "Close", true, cx.listener(|this, _, window, cx| this.close_tool(window, cx)))),
+                            .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(type_scale::LG)).text_color(color(role::TEXT)).child(title))
+                            .child(icon_button("tool-close", icons::icon(icons::WIN_CLOSE, 9.0, 9.0, color(role::TEXT_SECONDARY)), "Close", "Esc", true, cx.listener(|this, _, window, cx| this.close_tool(window, cx)))),
                     )
                     .child(
                         div()
@@ -11050,7 +10764,7 @@ impl Shell {
                             .flex_1()
                             .min_h_0()
                             .overflow_y_scroll()
-                            .p(px(14.0))
+                            .p(px(16.0))
                             .child(body),
                     ),
             )
@@ -11080,7 +10794,7 @@ impl Shell {
                             .border_color(color(if active { role::BORDER_STRONG } else { role::BORDER }))
                             .when(active, |item| item.bg(color(role::SURFACE_SELECTED)))
                             .when(!active, |item| item.hover(|style| style.bg(color(role::SURFACE_HOVER))))
-                            .cursor_pointer()
+                            .control()
                             .text_size(px(type_scale::SM))
                             .text_color(color(if active { role::TEXT } else { role::TEXT_SECONDARY }))
                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -11126,7 +10840,7 @@ impl Shell {
                             .justify_end()
                             .gap(px(8.0))
                             .child(button("worktree-cancel", "Cancel", true, cx.listener(|this, _, window, cx| this.close_tool(window, cx))))
-                            .child(button(
+                            .child(primary_button(
                                 "worktree-create",
                                 if busy { "Creating\u{2026}" } else { "Create worktree" },
                                 !busy,
@@ -11176,7 +10890,7 @@ impl Shell {
                             .px(px(8.0))
                             .py(px(4.0))
                             .rounded(px(radius::CONTROL))
-                            .cursor_pointer()
+                            .control()
                             .when(is_selected, |row| row.bg(color(role::SURFACE_SELECTED)))
                             .when(!is_selected, |row| row.hover(|style| style.bg(color(role::SURFACE_HOVER))))
                             .on_click(cx.listener(move |this, _, window, cx| this.select_note(&id, window, cx)))
@@ -11250,7 +10964,7 @@ impl Shell {
                                     .items_center()
                                     .justify_end()
                                     .gap(px(8.0))
-                                    .child(button("notes-delete", "Delete", !busy, cx.listener(|this, _, window, cx| this.delete_note(window, cx))))
+                                    .child(danger_button("notes-delete", "Delete", !busy, cx.listener(|this, _, window, cx| this.delete_note(window, cx))))
                                     .child(button(
                                         "notes-save",
                                         if busy { "Saving\u{2026}" } else { "Save note" },
@@ -11321,7 +11035,7 @@ impl Shell {
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
-                                    .cursor_pointer()
+                                    .control()
                                     .text_color(color(role::TEXT_SECONDARY))
                                     .on_click(cx.listener(move |_, _, _, _| {
                                         if !item_for_open.url.is_empty() {
@@ -11441,7 +11155,7 @@ impl Shell {
                                     cx,
                                 );
                             })))
-                            .child(button("machine-remove", "Remove", !busy, cx.listener(move |this, _, window, cx| {
+                            .child(danger_button("machine-remove", "Remove", !busy, cx.listener(move |this, _, window, cx| {
                                 this.machine_action(&name_for_remove, MachineAction::Remove, window, cx);
                             }))),
                     );
@@ -11555,7 +11269,7 @@ impl Shell {
                                     cx,
                                 );
                             })))
-                            .child(button("folder-delete", "Delete", true, cx.listener(move |this, _, window, cx| {
+                            .child(danger_button("folder-delete", "Delete", true, cx.listener(move |this, _, window, cx| {
                                 if this.workspace.delete_folder(&id_delete) {
                                     this.rebuild_sidebar();
                                     this.persist_workspace(window, cx);
@@ -11699,7 +11413,7 @@ impl Shell {
                                     .child(div().truncate().text_color(color(role::TEXT)).child(name))
                                     .child(div().truncate().text_size(px(type_scale::XS)).text_color(color(role::TEXT_MUTED)).child(folder.clone())),
                             )
-                            .child(button("worktree-remove", "Remove worktree", !has_tabs, cx.listener(move |_this, _, window, cx| {
+                            .child(danger_button("worktree-remove", "Remove worktree", !has_tabs, cx.listener(move |_this, _, window, cx| {
                                 if !project_path.trim().is_empty() {
                                     let space_id = space_id_for_button.clone();
                                     let root = project_path.clone();
@@ -11768,7 +11482,7 @@ impl Shell {
                         .flex()
                         .items_center()
                         .gap(px(8.0))
-                        .child(div().w(px(250.0)).flex_none().text_color(color(role::TEXT_SECONDARY)).child(label))
+                        .child(div().w(px(SETTING_LABEL_WIDTH)).flex_none().text_color(color(role::TEXT_SECONDARY)).child(label))
                         .child(
                             div()
                                 .id(id)
@@ -11896,22 +11610,9 @@ impl Shell {
                                     .child(div().truncate().text_size(px(type_scale::XS)).text_color(color(role::TEXT_MUTED)).child(integration.detail)),
                             )
                             .child(
-                                div()
-                                    .id(SharedString::from(format!("integration-action-{agent_id}")))
-                                    .debug_selector(move || action_selector_for_element.clone())
-                                    .flex_none()
-                                    .px(px(12.0))
-                                    .py(px(4.0))
-                                    .rounded(px(radius::CONTROL))
-                                    .border_1()
-                                    .border_color(color(role::BORDER))
-                                    .text_color(color(role::TEXT))
-                                    .cursor_pointer()
-                                    .hover(|style| style.bg(color(role::SURFACE_HOVER)))
-                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                button(action_selector_for_element.clone(), action_label, true, cx.listener(move |this, _, window, cx| {
                                         this.integration_action(agent_id, installable, window, cx);
-                                    }))
-                                    .child(action_label),
+                                    })),
                             )
                     }));
                 let body = div()
@@ -11926,7 +11627,7 @@ impl Shell {
                             .justify_end()
                             .gap(px(8.0))
                             .child(button("settings-cancel", "Cancel", true, cx.listener(|this, _, window, cx| this.close_tool(window, cx))))
-                            .child(button("settings-save", "Save settings", true, cx.listener(|this, _, window, cx| this.save_settings(window, cx)))),
+                            .child(primary_button("settings-save", "Save settings", true, cx.listener(|this, _, window, cx| this.save_settings(window, cx)))),
                     )
                     .into_any_element();
                 Some(self.tool_frame("settings", "Settings", 680.0, body, cx))
@@ -12032,7 +11733,7 @@ impl Shell {
                             .border_color(color(role::BORDER))
                             .bg(color(role::SURFACE_TERMINAL))
                             .when(item.terminal.is_some(), |row| {
-                                row.cursor_pointer().hover(|style| style.bg(color(role::SURFACE_HOVER)))
+                                row.control().hover(|style| style.bg(color(role::SURFACE_HOVER)))
                             })
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 if let Some(tag) = toast_tag.as_deref() {
@@ -12184,7 +11885,7 @@ impl Shell {
                     .px(px(8.0))
                     .py(px(1.0))
                     .rounded(px(radius::CONTROL))
-                    .cursor_pointer()
+                    .control()
                     .hover(|style| style.bg(color(role::SURFACE_HOVER)))
                     .text_color(color(if unread > 0 { role::STATUS_WORKING } else { role::TEXT_MUTED }))
                     .on_click(cx.listener(|this, _, _, cx| this.open_notifications(cx)))
@@ -12194,8 +11895,8 @@ impl Shell {
                 div()
                     .id("notice")
                     .truncate()
-                    .cursor_pointer()
-                    .text_color(color(role::STATUS_BLOCKED))
+                    .control()
+                    .text_color(color(role::TEXT))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.notice = None;
                         cx.notify();
@@ -12306,7 +12007,7 @@ fn link_row(project_id: &str, section: &str, item: &GithubItem) -> AnyElement {
         .pl(px(14.0))
         .pr(px(4.0))
         .rounded(px(radius::CONTROL))
-        .cursor_pointer()
+        .control()
         .hover(|style| style.bg(color(role::SURFACE_HOVER)))
         .on_click(move |_, _, _| {
             if !url.is_empty() {
@@ -12346,7 +12047,7 @@ fn links_section(
             .gap(px(4.0))
             .h(px(20.0))
             .rounded(px(radius::CONTROL))
-            .cursor_pointer()
+            .control()
             .hover(|style| style.bg(color(role::SURFACE_HOVER)))
             .on_click(move |_, _, cx| {
                 let key = toggle_key.clone();
@@ -12384,7 +12085,7 @@ fn links_section(
                     .h(px(20.0))
                     .pl(px(14.0))
                     .rounded(px(radius::CONTROL))
-                    .cursor_pointer()
+                    .control()
                     .hover(|style| style.bg(color(role::SURFACE_HOVER)))
                     .text_size(px(type_scale::XS))
                     .text_color(color(role::TEXT_MUTED))
@@ -12425,12 +12126,10 @@ fn project_links_panel(
     let plus_shell = shell.clone();
     let plus_path = path.to_owned();
     let open_selector = format!("project-links-open-all-{project_id}");
-    let open_debug = open_selector.clone();
     let refresh_shell = shell.clone();
     let refresh_path = path.to_owned();
     let refresh_id = project_id.to_owned();
     let refresh_selector = format!("project-links-refresh-{project_id}");
-    let refresh_debug = refresh_selector.clone();
     let header = div()
         .flex()
         .items_center()
@@ -12440,39 +12139,17 @@ fn project_links_panel(
         .child(div().text_size(px(type_scale::XS)).text_color(color(role::TEXT_MUTED)).child(format!("{open_count} open")))
         .child(div().flex_1())
         .child(
-            div()
-                .id(SharedString::from(refresh_selector))
-                .debug_selector(move || refresh_debug.clone())
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(18.0))
-                .rounded(px(radius::MARK))
-                .cursor_pointer()
-                .hover(|style| style.bg(color(role::SURFACE_HOVER)))
-                .on_click(move |_, window, cx| {
+            icon_button(refresh_selector, icons::icon(icons::REFRESH, 11.0, 11.0, color(role::TEXT_SECONDARY)), "Refresh links", "", true, move |_, window, cx| {
                     let id = refresh_id.clone();
                     let path = refresh_path.clone();
                     let _ = refresh_shell.update(cx, |shell, cx| shell.reload_project_links(&id, &path, window, cx));
-                })
-                .child(div().text_size(px(type_scale::SM)).line_height(relative(1.0)).text_color(color(role::TEXT_MUTED)).child("\u{21bb}")),
+                }).size(px(COMPACT_CONTROL)),
         )
         .child(
-            div()
-                .id(SharedString::from(open_selector))
-                .debug_selector(move || open_debug.clone())
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(18.0))
-                .rounded(px(radius::MARK))
-                .cursor_pointer()
-                .hover(|style| style.bg(color(role::SURFACE_HOVER)))
-                .on_click(move |_, window, cx| {
+            icon_button(open_selector, icons::icon(icons::PLUS, 9.0, 9.0, color(role::TEXT_SECONDARY)), "Issues and pull requests", "", true, move |_, window, cx| {
                     let path = plus_path.clone();
                     let _ = plus_shell.update(cx, |shell, cx| shell.open_github_for(Some(path.clone()), window, cx));
-                })
-                .child(div().text_size(px(type_scale::SM)).line_height(relative(1.0)).text_color(color(role::TEXT_SECONDARY)).child("+")),
+                }).size(px(COMPACT_CONTROL)),
         );
     let mut panel = div()
         .id(SharedString::from(selector))
@@ -12709,6 +12386,9 @@ fn collect_tree_rows(
     }
 }
 
+/// Fits the longest setting on one line.
+const SETTING_LABEL_WIDTH: f32 = 340.0;
+
 fn setting_toggle(
     id: &'static str,
     label: &'static str,
@@ -12721,24 +12401,8 @@ fn setting_toggle(
         .flex()
         .items_center()
         .gap(px(8.0))
-        .child(div().w(px(250.0)).flex_none().text_color(color(role::TEXT_SECONDARY)).child(label))
-        .child(
-            div()
-                .id(SharedString::from(format!("{id}-value")))
-                .debug_selector(move || format!("{id}-value"))
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .rounded(px(radius::CONTROL))
-                .border_1()
-                .border_color(color(if on { role::BORDER_STRONG } else { role::BORDER }))
-                .px(px(12.0))
-                .py(px(4.0))
-                .cursor_pointer()
-                .text_color(color(if on { role::STATUS_DONE } else { role::TEXT_MUTED }))
-                .on_click(on_click)
-                .child(if on { "On" } else { "Off" }),
-        )
+        .child(div().w(px(SETTING_LABEL_WIDTH)).flex_none().text_color(color(role::TEXT_SECONDARY)).child(label))
+        .child(switch(format!("{id}-value"), on, on_click))
 }
 
 fn inspector_message(title: impl Into<SharedString>, hint: Option<&str>, tone: u32) -> Div {
@@ -12778,6 +12442,25 @@ fn search_summary(outcome: &SearchOutcome) -> String {
     }
 }
 
+/// Where the keyboard goes while something is open over the workspace.
+struct OverlayFocus {
+    tool: FocusHandle,
+    palette: FocusHandle,
+    prompt: FocusHandle,
+    menu: FocusHandle,
+}
+
+impl OverlayFocus {
+    fn new(cx: &App) -> Self {
+        Self {
+            tool: cx.focus_handle(),
+            palette: cx.focus_handle(),
+            prompt: cx.focus_handle(),
+            menu: cx.focus_handle(),
+        }
+    }
+}
+
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::bench::count(&crate::bench::WINDOW);
@@ -12797,6 +12480,9 @@ impl Render for Shell {
         let tool = self.tool_overlay(cx);
         let palette = self.palette_overlay(cx);
         let prompt = self.prompt_overlay(cx);
+        if self.overlay_open || self.overlay_handle().is_some() {
+            cx.defer_in(window, Self::sync_overlay_focus);
+        }
         div()
             .key_context("Sasori")
             .track_focus(&self.focus)
@@ -13076,6 +12762,68 @@ mod tests {
         assert_eq!(clamp_inspector_width(900.0, 1440.0, 288.0), 720.0);
         assert_eq!(clamp_inspector_width(900.0, 1000.0, 288.0), 374.0, "the center keeps at least 320 px");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    fn an_open_dialog_keeps_the_keyboard_until_it_closes(cx: &mut TestAppContext) {
+        let (shell, cx) = loaded_shell(cx);
+        draw(cx);
+        click(cx, "open-settings");
+        cx.run_until_parked();
+        draw(cx);
+        for keys in ["tab", "shift-tab"] {
+            for step in 0..24 {
+                cx.simulate_keystrokes(keys);
+                draw(cx);
+                shell.update_in(cx, |shell, window, cx| {
+                    assert!(shell.overlay_focus.tool.contains_focused(window, cx), "{keys} {step} left the dialog");
+                    assert!(!shell.overlay_focus.tool.is_focused(window), "{keys} {step} landed on no control");
+                });
+            }
+        }
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        draw(cx);
+        shell.update_in(cx, |shell, window, _| {
+            assert!(shell.tool.is_none());
+            assert!(shell.focus.is_focused(window), "the workspace has the keyboard back");
+        });
+    }
+
+    #[gpui::test]
+    fn clicking_a_control_leaves_the_keyboard_where_it_was(cx: &mut TestAppContext) {
+        let (shell, cx) = loaded_shell(cx);
+        draw(cx);
+        click(cx, "open-settings");
+        cx.run_until_parked();
+        draw(cx);
+        let before = cx.update(|window, cx| window.focused(cx));
+        assert!(before.is_some());
+        click(cx, "settings-copy-select-value");
+        draw(cx);
+        assert!(cx.update(|window, cx| window.focused(cx)) == before, "the field being typed in keeps the keyboard");
+        shell.read_with(cx, |shell, _| assert!(shell.tool.is_some()));
+    }
+
+    #[gpui::test]
+    fn a_focused_control_answers_to_the_keyboard(cx: &mut TestAppContext) {
+        let (shell, cx) = loaded_shell(cx);
+        draw(cx);
+        shell.update_in(cx, |shell, window, cx| {
+            shell.open_text_prompt(super::TextPromptAction::NewFolder, "New folder", String::new(), "", window, cx);
+        });
+        cx.run_until_parked();
+        draw(cx);
+        // From the field, the first control is Cancel.
+        cx.simulate_keystrokes("tab");
+        draw(cx);
+        cx.simulate_keystrokes("enter");
+        cx.simulate_event(gpui::KeyUpEvent { keystroke: gpui::Keystroke::parse("enter").unwrap() });
+        cx.run_until_parked();
+        shell.read_with(cx, |shell, _| {
+            assert!(shell.prompt.is_none(), "Enter pressed Cancel");
+            assert!(shell.workspace.folders.is_empty());
+        });
     }
 
     #[gpui::test]
