@@ -147,6 +147,16 @@ Rediseño visual aprobado el 2027-01-01; fase 1 (base). Reemplaza la regla anter
 - El editor y el inspector se muestran juntos desde 1260 px de ventana, para que el centro conserve 320 px.
 - La fila de tabs pasa por encima del editor y del inspector, así que su ancho ya no reduce la cantidad de tabs visibles.
 
+## Controles (fase 3 del rediseño)
+
+- Todo lo clicable usa `widgets::Control::control()`: puntero, lugar en el orden de Tab, anillo de foco lima y estado pulsado. Encima están `button`, `primary_button`, `danger_button`, `icon_button` y `switch`; no se arman botones a mano.
+- Miden 28 px; 24 px dentro de encabezados y filas. El lima marca solo la acción principal y el foco; un switch encendido es claro, no lima. El rojo es para lo que borra trabajo o termina procesos.
+- Los botones de solo icono llevan `hint` con nombre y atajo, tomado de `Command::shortcut()`.
+- Un clic en un control no mueve el foco: lo conserva la terminal o el campo en uso. Solo Tab lo mueve.
+- Un diálogo o menú abierto toma el teclado (`sync_overlay_focus`), encierra Tab y lo devuelve a la terminal al cerrarse. Antes, abierto con un atajo, Escape llegaba a la terminal. En los menús también sirven las flechas.
+- Fuera de un diálogo, Escape vuelve a la terminal, salvo desde el editor.
+- Los avisos de la barra de estado dejan de usar naranja, que queda reservado para un agente que espera.
+
 ## Marcas (G11)
 
 Icono provisional propio (`scripts/make_icon.py`). No se incluyen logos de agentes.

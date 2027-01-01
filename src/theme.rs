@@ -28,6 +28,10 @@ pub mod role {
 
     /// The main action and keyboard focus, nothing else.
     pub const ACCENT: u32 = 0xD2F36B;
+    pub const ACCENT_HOVER: u32 = 0xDDF78A;
+    pub const ACCENT_PRESSED: u32 = 0xBBDB55;
+    /// Text on the accent.
+    pub const ACCENT_TEXT: u32 = 0x151619;
 
     pub const STATUS_WORKING: u32 = 0xE5B65B;
     /// Orange means one thing in Sasori: an agent is waiting for you.
@@ -37,6 +41,8 @@ pub mod role {
     pub const STATUS_IDLE: u32 = 0x7B8089;
     pub const WARNING_BG: u32 = 0x2A2520;
     pub const ERROR_BG: u32 = 0x2A2022;
+    pub const DANGER_HOVER: u32 = 0x3D2529;
+    pub const DANGER_BORDER: u32 = 0x5C3238;
 
     pub const DIFF_ADDED_BG: u32 = 0x1F3329;
     pub const DIFF_ADDED_TEXT: u32 = 0xD4E8D8;
@@ -147,6 +153,16 @@ mod tests {
                 let floor = if surface == SURFACE_SELECTED { 4.0 } else { 4.5 };
                 assert!(ratio >= floor, "{text:06X} on {surface:06X} is {ratio:.2}:1");
             }
+        }
+        for (text, surface) in [
+            (ACCENT_TEXT, ACCENT),
+            (ACCENT_TEXT, ACCENT_HOVER),
+            (ACCENT_TEXT, ACCENT_PRESSED),
+            (STATUS_ERROR, ERROR_BG),
+            (STATUS_ERROR, DANGER_HOVER),
+        ] {
+            let ratio = contrast(text, surface);
+            assert!(ratio >= 4.5, "{text:06X} on {surface:06X} is {ratio:.2}:1");
         }
     }
 }

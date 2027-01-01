@@ -1,6 +1,6 @@
 //! Small drawing helpers shared by the shell's parts.
 
-use crate::theme::{radius, role};
+use crate::theme::{UI_FONT, radius, role, type_scale};
 use gpui::{prelude::FluentBuilder as _, *};
 use sasori_domain::{AgentState, AgentStatus};
 use std::time::Duration;
@@ -68,28 +68,197 @@ pub fn attention(status: Option<&AgentStatus>) -> Option<(&'static str, Hsla)> {
     }
 }
 
-/// A text button; a disabled one neither hovers nor clicks.
-pub fn button(
-    id: &'static str,
-    label: impl Into<gpui::SharedString>,
+/// The side of a control that stands alone, such as a button in a header.
+pub const CONTROL_SIZE: f32 = 28.0;
+
+/// A ring inside the element, so showing it never moves the layout.
+fn focus_ring(tone: u32) -> Vec<BoxShadow> {
+    vec![BoxShadow {
+        color: color(tone),
+        offset: point(px(0.0), px(0.0)),
+        blur_radius: px(0.0),
+        spread_radius: px(1.5),
+        inset: true,
+    }]
+}
+
+/// What every clickable element shares: the pointer, a place in the Tab order
+/// and a visible focus. A click leaves the keyboard where it was, so the
+/// terminal or the field being typed in keeps it; Tab is what moves it.
+pub trait Control: StatefulInteractiveElement + Styled + Sized {
+    fn control(self) -> Self {
+        self.cursor_pointer()
+            .tab_index(0)
+            .focus_visible(|style| style.shadow(focus_ring(role::ACCENT)))
+            .active(|style| style.bg(color(role::SURFACE_SELECTED)))
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+    }
+
+    /// Name the control on hover, with the keys that do the same.
+    fn hint(self, label: impl Into<SharedString>, keys: impl Into<SharedString>) -> Self {
+        let (label, keys) = (label.into(), keys.into());
+        self.tooltip(move |_, cx| cx.new(|_| Hint { label: label.clone(), keys: keys.clone() }).into())
+    }
+}
+
+impl Control for Stateful<Div> {}
+
+struct Hint {
+    label: SharedString,
+    keys: SharedString,
+}
+
+impl Render for Hint {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .px(px(8.0))
+            .py(px(4.0))
+            .rounded(px(radius::CONTROL))
+            .border_1()
+            .border_color(color(role::BORDER))
+            .bg(color(role::SURFACE_RAISED))
+            .shadow_md()
+            .font_family(UI_FONT)
+            .text_size(px(type_scale::SM))
+            .text_color(color(role::TEXT))
+            .child(self.label.clone())
+            .when(!self.keys.is_empty(), |hint| hint.child(div().text_color(color(role::TEXT_MUTED)).child(self.keys.clone())))
+    }
+}
+
+fn button_base(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
     enabled: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
-    let label = label.into();
+    let id = id.into();
     div()
-        .id(id)
-        .debug_selector(move || id.to_owned())
+        .id(id.clone())
+        .debug_selector(move || id.to_string())
+        .flex()
         .flex_none()
+        .items_center()
+        .justify_center()
+        .h(px(CONTROL_SIZE))
         .px(px(12.0))
-        .py(px(4.0))
         .rounded(px(radius::CONTROL))
         .border_1()
         .border_color(color(role::BORDER))
-        .text_color(color(if enabled { role::TEXT } else { role::TEXT_MUTED }))
-        .when(enabled, |d| {
-            d.cursor_pointer().hover(|d| d.bg(color(role::SURFACE_HOVER))).on_click(on_click)
-        })
-        .child(label)
+        .whitespace_nowrap()
+        .when(enabled, |button| button.control().on_click(on_click))
+        .when(!enabled, |button| button.text_color(color(role::TEXT_DISABLED)))
+        .child(label.into())
+}
+
+/// The everyday button. A disabled one neither hovers, clicks nor takes focus.
+pub fn button(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    enabled: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    button_base(id, label, enabled, on_click).when(enabled, |button| {
+        button
+            .bg(color(role::SURFACE_HOVER))
+            .text_color(color(role::TEXT))
+            .hover(|style| style.bg(color(role::SURFACE_SELECTED)))
+            .active(|style| style.bg(color(role::BORDER)))
+    })
+}
+
+/// The one action a dialog or panel is for.
+pub fn primary_button(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    enabled: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    button_base(id, label, enabled, on_click).font_weight(FontWeight::MEDIUM).when(enabled, |button| {
+        button
+            .border_color(color(role::ACCENT))
+            .bg(color(role::ACCENT))
+            .text_color(color(role::ACCENT_TEXT))
+            .hover(|style| style.bg(color(role::ACCENT_HOVER)))
+            .active(|style| style.bg(color(role::ACCENT_PRESSED)))
+            // The usual ring is the button's own color.
+            .focus_visible(|style| style.border_color(color(role::TEXT)).shadow(focus_ring(role::ACCENT_TEXT)))
+    })
+}
+
+/// Confirms something that loses work or ends a process.
+pub fn danger_button(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    enabled: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    button_base(id, label, enabled, on_click).when(enabled, |button| {
+        button
+            .border_color(color(role::DANGER_BORDER))
+            .bg(color(role::ERROR_BG))
+            .text_color(color(role::STATUS_ERROR))
+            .hover(|style| style.bg(color(role::DANGER_HOVER)))
+            .active(|style| style.bg(color(role::ERROR_BG)))
+    })
+}
+
+/// A square button with only an icon; `hint` names it on hover.
+pub fn icon_button(
+    id: impl Into<SharedString>,
+    icon: Svg,
+    hint: impl Into<SharedString>,
+    keys: impl Into<SharedString>,
+    enabled: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let id = id.into();
+    div()
+        .id(id.clone())
+        .debug_selector(move || id.to_string())
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(CONTROL_SIZE))
+        .rounded(px(radius::CONTROL))
+        .hint(hint, keys)
+        .when(enabled, |button| button.control().hover(|style| style.bg(color(role::SURFACE_HOVER))).on_click(on_click))
+        .child(icon.text_color(color(if enabled { role::TEXT_SECONDARY } else { role::TEXT_DISABLED })))
+}
+
+/// An on/off setting. It is light, not lime: being on is a state, not an action.
+pub fn switch(id: impl Into<SharedString>, on: bool, on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Stateful<Div> {
+    let id = id.into();
+    div()
+        .id(id.clone())
+        .debug_selector(move || id.to_string())
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .w(px(44.0))
+        .h(px(CONTROL_SIZE))
+        .rounded(px(radius::CONTROL))
+        .control()
+        .hover(|style| style.bg(color(role::SURFACE_HOVER)))
+        .on_click(on_click)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .w(px(32.0))
+                .h(px(18.0))
+                .p(px(2.0))
+                .rounded_full()
+                .border_1()
+                .when(on, |track| track.justify_end().border_color(color(role::TEXT)).bg(color(role::TEXT)))
+                .when(!on, |track| track.border_color(color(role::BORDER_STRONG)))
+                .child(div().size(px(12.0)).rounded_full().bg(color(if on { role::SURFACE_APP } else { role::TEXT_MUTED }))),
+        )
 }
 
 /// Corners for content that reaches the edge of a `panel`, inside its border.
