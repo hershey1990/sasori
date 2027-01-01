@@ -15,7 +15,7 @@ use crate::insights::PortInfo;
 use crate::notes::Note;
 use crate::syntax;
 use crate::terminal::{TerminalEvent, TerminalView};
-use crate::theme::{self, declared, observed};
+use crate::theme::{self, hue, radius, role, type_scale};
 use crate::worktrees::{WorktreeRequest, WorktreeSource};
 use gpui::{prelude::FluentBuilder as _, *};
 use gpui_base::input::{
@@ -112,16 +112,16 @@ impl Render for SidebarDragPreview {
                     .h(px(26.0))
                     .flex()
                     .items_center()
-                    .gap(px(6.0))
+                    .gap(px(8.0))
                     .px(px(8.0))
-                    .rounded(px(5.0))
-                    .bg(color(observed::SIDEBAR_CARD))
+                    .rounded(px(radius::CONTROL))
+                    .bg(color(role::SURFACE_RAISED))
                     .border_1()
-                    .border_color(color(observed::TAB_ACTIVE_INDICATOR))
+                    .border_color(color(role::BORDER_STRONG))
                     .shadow_md()
-                    .text_size(px(12.0))
-                    .text_color(color(observed::TITLEBAR_TEXT))
-                    .child(icons::icon(icon, 13.0, 13.0, color(observed::SIDEBAR_ICON)))
+                    .text_size(px(type_scale::SM))
+                    .text_color(color(role::TEXT))
+                    .child(icons::icon(icon, 13.0, 13.0, color(role::TEXT_SECONDARY)))
                     .child(div().flex_1().min_w_0().truncate().child(self.label.clone())),
             )
     }
@@ -712,11 +712,11 @@ impl MachineInfo {
 
     fn state_tone(&self) -> u32 {
         match self.state.as_str() {
-            "connected" => observed::STATUS_DONE,
-            "connecting" => observed::STATUS_WORKING,
-            "needs_login" => observed::STATUS_BLOCKED,
-            "unreachable" => declared::STATUS_ERROR,
-            _ => observed::SIDEBAR_MUTED,
+            "connected" => role::STATUS_DONE,
+            "connecting" => role::STATUS_WORKING,
+            "needs_login" => role::STATUS_BLOCKED,
+            "unreachable" => role::STATUS_ERROR,
+            _ => role::TEXT_MUTED,
         }
     }
 }
@@ -883,15 +883,15 @@ fn agent_icon_kind_for_id(id: &str) -> AgentIconKind {
 
 fn agent_icon_element(kind: AgentIconKind) -> AnyElement {
     match kind {
-        AgentIconKind::Claude => icons::icon(icons::STAR, 14.0, 14.0, color(observed::CLAUDE_ACCENT)).into_any_element(),
+        AgentIconKind::Claude => icons::icon(icons::STAR, 14.0, 14.0, color(hue::CLAUDE)).into_any_element(),
         AgentIconKind::OpenCode => img(icons::opencode_image()).w(px(11.0)).h(px(14.0)).into_any_element(),
-        AgentIconKind::Copilot => icons::icon(icons::ROBOT, 16.0, 15.0, color(declared::TEXT_PRIMARY)).into_any_element(),
-        AgentIconKind::Pi => icons::icon(icons::PI, 15.0, 15.0, color(declared::TEXT_PRIMARY)).into_any_element(),
-        AgentIconKind::Codex => icons::icon(icons::CODEX, 15.0, 15.0, color(observed::SIDEBAR_CODEX_ICON)).into_any_element(),
-        AgentIconKind::Antigravity => icons::icon(icons::ANTIGRAVITY, 15.0, 15.0, color(observed::SIDEBAR_ANTIGRAVITY_ICON)).into_any_element(),
-        AgentIconKind::Doc => icons::icon(icons::DOC, 13.0, 15.0, color(declared::TEXT_PRIMARY)).into_any_element(),
-        AgentIconKind::Generic => icons::icon(icons::ROBOT, 16.0, 15.0, color(declared::TEXT_PRIMARY)).into_any_element(),
-        AgentIconKind::Terminal => icons::icon(icons::TERMINAL, 15.0, 15.0, color(observed::SIDEBAR_ICON)).into_any_element(),
+        AgentIconKind::Copilot => icons::icon(icons::ROBOT, 16.0, 15.0, color(role::TEXT)).into_any_element(),
+        AgentIconKind::Pi => icons::icon(icons::PI, 15.0, 15.0, color(role::TEXT)).into_any_element(),
+        AgentIconKind::Codex => icons::icon(icons::CODEX, 15.0, 15.0, color(hue::CODEX)).into_any_element(),
+        AgentIconKind::Antigravity => icons::icon(icons::ANTIGRAVITY, 15.0, 15.0, color(hue::ANTIGRAVITY)).into_any_element(),
+        AgentIconKind::Doc => icons::icon(icons::DOC, 13.0, 15.0, color(role::TEXT)).into_any_element(),
+        AgentIconKind::Generic => icons::icon(icons::ROBOT, 16.0, 15.0, color(role::TEXT)).into_any_element(),
+        AgentIconKind::Terminal => icons::icon(icons::TERMINAL, 15.0, 15.0, color(role::TEXT_SECONDARY)).into_any_element(),
     }
 }
 
@@ -2513,16 +2513,16 @@ impl Shell {
             .items_center()
             .gap(px(4.0))
             .h(px(24.0))
-            .px(px(7.0))
-            .rounded(px(4.0))
-            .text_size(px(11.0))
+            .px(px(8.0))
+            .rounded(px(radius::CONTROL))
+            .text_size(px(type_scale::SM))
             .line_height(relative(1.0))
-            .text_color(color(if has_folder { observed::TAB_TEXT } else { observed::TEXT_MUTED }))
-            .when(open, |button| button.bg(color(observed::SURFACE_HOVER)))
+            .text_color(color(if has_folder { role::TEXT_SECONDARY } else { role::TEXT_MUTED }))
+            .when(open, |button| button.bg(color(role::SURFACE_HOVER)))
             .when(has_folder, |button| {
                 button
                     .cursor_pointer()
-                    .hover(|style| style.bg(color(observed::SURFACE_HOVER)))
+                    .hover(|style| style.bg(color(role::SURFACE_HOVER)))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.editor_menu_open = !this.editor_menu_open;
                         this.tab_menu_open = false;
@@ -2531,7 +2531,7 @@ impl Shell {
                     }))
             })
             .child("Open with")
-            .child(div().flex_none().text_size(px(9.0)).child("▾"));
+            .child(div().flex_none().text_size(px(type_scale::XS)).child("▾"));
         div().relative().flex_none().h_full().flex().items_center().child(button)
     }
 
@@ -2554,10 +2554,10 @@ impl Shell {
             .flex_col()
             .gap(px(1.0))
             .p(px(4.0))
-            .rounded(px(declared::RADIUS_CONTROL))
+            .rounded(px(radius::CONTROL))
             .border_1()
-            .border_color(color(observed::BORDER))
-            .bg(color(observed::SURFACE_STATUS))
+            .border_color(color(role::BORDER))
+            .bg(color(role::SURFACE_RAISED))
             .shadow_md()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation());
@@ -2571,13 +2571,13 @@ impl Shell {
                 .gap(px(8.0))
                 .h(px(26.0))
                 .px(px(8.0))
-                .rounded(px(4.0))
+                .rounded(px(radius::CONTROL))
                 .cursor_pointer()
-                .hover(|style| style.bg(color(observed::SURFACE_SELECTED)))
-                .text_size(px(11.0))
-                .text_color(color(observed::FILES_TITLE))
+                .hover(|style| style.bg(color(role::SURFACE_SELECTED)))
+                .text_size(px(type_scale::SM))
+                .text_color(color(role::TEXT))
                 .child(label)
-                .child(div().flex_none().text_size(px(9.0)).text_color(color(observed::FILES_TREE_MUTED)).child("↗"))
+                .child(div().flex_none().text_size(px(type_scale::XS)).text_color(color(role::TEXT_MUTED)).child("↗"))
         };
         let vscode_for_click = vscode;
         menu = menu.child(item("open-with-vscode", "Open with VS Code").on_click(cx.listener(move |this, _, window, cx| {
@@ -3859,17 +3859,17 @@ impl Shell {
     fn banner(&self, cx: &mut Context<Self>) -> Option<Div> {
         let (text, tone, retry) = match &self.connection {
             ConnectionState::Connected { .. } => return None,
-            ConnectionState::Connecting => ("Connecting to herdr-core…".to_owned(), observed::TEXT_SECONDARY, None),
+            ConnectionState::Connecting => ("Connecting to herdr-core…".to_owned(), role::TEXT_SECONDARY, None),
             ConnectionState::Reconnecting { reason, attempt, retry_secs } => {
-                (format!("{reason} Retrying in {retry_secs}s (attempt {attempt})."), observed::STATUS_WORKING, Some("Retry now"))
+                (format!("{reason} Retrying in {retry_secs}s (attempt {attempt})."), role::STATUS_WORKING, Some("Retry now"))
             }
-            ConnectionState::Stopped => ("herdr-core is stopped.".to_owned(), observed::STATUS_WORKING, Some("Start core")),
+            ConnectionState::Stopped => ("herdr-core is stopped.".to_owned(), role::STATUS_WORKING, Some("Start core")),
             ConnectionState::NoCore => (
                 "herdr-core isn't installed. Install it from herdr.dev; Sasori connects on its own.".to_owned(),
-                observed::STATUS_BLOCKED,
+                role::STATUS_BLOCKED,
                 Some("Retry now"),
             ),
-            ConnectionState::UpdateRequired { message } => (message.clone(), declared::STATUS_ERROR, Some("Retry now")),
+            ConnectionState::UpdateRequired { message } => (message.clone(), role::STATUS_ERROR, Some("Retry now")),
         };
         Some(
             div()
@@ -3879,9 +3879,9 @@ impl Shell {
                 .gap_2()
                 .px_4()
                 .py_2()
-                .bg(color(observed::SURFACE_STATUS))
+                .bg(color(role::SURFACE_RAISED))
                 .border_b_1()
-                .border_color(color(observed::BORDER))
+                .border_color(color(role::BORDER))
                 .child(div().flex_1().min_w_0().text_color(color(tone)).child(text))
                 .when_some(retry, |row, label| row.child(button("retry", label, true, cx.listener(|this, _, _, _| this.retry())))),
         )
@@ -3962,8 +3962,8 @@ impl Shell {
             .bottom_0()
             .w(px(7.0))
             .cursor_col_resize()
-            .hover(|style| style.bg(color(observed::RESIZE_HANDLE)))
-            .when(active, |style| style.bg(color(observed::RESIZE_HANDLE)))
+            .hover(|style| style.bg(color(role::BORDER_STRONG)))
+            .when(active, |style| style.bg(color(role::BORDER_STRONG)))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, _, cx| {
@@ -5447,10 +5447,10 @@ impl Shell {
             .flex()
             .flex_col()
             .p(px(4.0))
-            .rounded(px(declared::RADIUS_CONTROL))
+            .rounded(px(radius::CONTROL))
             .border_1()
-            .border_color(color(observed::BORDER))
-            .bg(color(observed::SURFACE_STATUS))
+            .border_color(color(role::BORDER))
+            .bg(color(role::SURFACE_RAISED))
             .shadow_lg()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
@@ -5463,11 +5463,11 @@ impl Shell {
                     .gap(px(8.0))
                     .h(px(26.0))
                     .px(px(8.0))
-                    .rounded(px(4.0))
+                    .rounded(px(radius::CONTROL))
                     .cursor_pointer()
-                    .hover(|style| style.bg(color(observed::SURFACE_SELECTED)))
-                    .text_size(px(12.0))
-                    .text_color(color(declared::STATUS_ERROR))
+                    .hover(|style| style.bg(color(role::SURFACE_SELECTED)))
+                    .text_size(px(type_scale::SM))
+                    .text_color(color(role::STATUS_ERROR))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.begin_close_folder(menu_for_click.clone(), window, cx);
                     }))
@@ -5515,10 +5515,10 @@ impl Shell {
             .flex()
             .flex_col()
             .p(px(4.0))
-            .rounded(px(declared::RADIUS_CONTROL))
+            .rounded(px(radius::CONTROL))
             .border_1()
-            .border_color(color(observed::BORDER))
-            .bg(color(observed::SURFACE_STATUS))
+            .border_color(color(role::BORDER))
+            .bg(color(role::SURFACE_RAISED))
             .shadow_lg()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
@@ -5531,15 +5531,15 @@ impl Shell {
                     .gap(px(8.0))
                     .h(px(row_height))
                     .px(px(8.0))
-                    .rounded(px(4.0))
+                    .rounded(px(radius::CONTROL))
                     .cursor_pointer()
-                    .hover(|style| style.bg(color(observed::SURFACE_SELECTED)))
-                    .text_size(px(12.0))
-                    .text_color(color(observed::FILES_TITLE))
+                    .hover(|style| style.bg(color(role::SURFACE_SELECTED)))
+                    .text_size(px(type_scale::SM))
+                    .text_color(color(role::TEXT))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.open_worktree_for_project(&project_for_worktree, WorktreeSource::Name, "", window, cx);
                     }))
-                    .child(icons::icon(icons::BRANCH, 12.0, 12.0, color(observed::BRANCH_ICON)))
+                    .child(icons::icon(icons::BRANCH, 12.0, 12.0, color(hue::BRANCH)))
                     .child("New worktree"),
             );
         if agents.is_empty() {
@@ -5549,8 +5549,8 @@ impl Shell {
                     .items_center()
                     .h(px(row_height))
                     .px(px(8.0))
-                    .text_size(px(11.0))
-                    .text_color(color(observed::TEXT_MUTED))
+                    .text_size(px(type_scale::SM))
+                    .text_color(color(role::TEXT_MUTED))
                     .child("No agent CLIs found on PATH"),
             );
         } else {
@@ -5560,9 +5560,9 @@ impl Shell {
                     .items_center()
                     .h(px(20.0))
                     .px(px(8.0))
-                    .text_size(px(9.5))
+                    .text_size(px(type_scale::XS))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(color(observed::TEXT_MUTED))
+                    .text_color(color(role::TEXT_MUTED))
                     .child("NEW AGENT SESSION"),
             );
             for agent in agents {
@@ -5579,11 +5579,11 @@ impl Shell {
                         .gap(px(8.0))
                         .h(px(row_height))
                         .px(px(8.0))
-                        .rounded(px(4.0))
+                        .rounded(px(radius::CONTROL))
                         .cursor_pointer()
-                        .hover(|style| style.bg(color(observed::SURFACE_SELECTED)))
-                        .text_size(px(12.0))
-                        .text_color(color(observed::FILES_TITLE))
+                        .hover(|style| style.bg(color(role::SURFACE_SELECTED)))
+                        .text_size(px(type_scale::SM))
+                        .text_color(color(role::TEXT))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.project_menu = None;
                             this.spawn_agent_session(&project_id, &agent_for_click, window, cx);
@@ -5602,16 +5602,16 @@ impl Shell {
             }
         }
         if folder_entries > 0 {
-            panel = panel.child(div().flex_none().h(px(1.0)).mx(px(4.0)).my(px(4.0)).bg(color(observed::BORDER)));
+            panel = panel.child(div().flex_none().h(px(1.0)).mx(px(4.0)).my(px(4.0)).bg(color(role::BORDER)));
             panel = panel.child(
                 div()
                     .flex()
                     .items_center()
                     .h(px(20.0))
                     .px(px(8.0))
-                    .text_size(px(9.5))
+                    .text_size(px(type_scale::XS))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(color(observed::TEXT_MUTED))
+                    .text_color(color(role::TEXT_MUTED))
                     .child("ADD TO FOLDER"),
             );
             for folder in &folders {
@@ -5628,10 +5628,10 @@ impl Shell {
                     .gap(px(8.0))
                     .h(px(row_height))
                     .px(px(8.0))
-                    .rounded(px(4.0))
-                    .text_size(px(12.0))
-                    .text_color(color(if current { observed::TEXT_MUTED } else { observed::FILES_TITLE }))
-                    .child(icons::icon(icons::FOLDER, 12.0, 12.0, color(observed::SIDEBAR_ICON)))
+                    .rounded(px(radius::CONTROL))
+                    .text_size(px(type_scale::SM))
+                    .text_color(color(if current { role::TEXT_MUTED } else { role::TEXT }))
+                    .child(icons::icon(icons::FOLDER, 12.0, 12.0, color(role::TEXT_SECONDARY)))
                     .child(
                         div()
                             .flex_1()
@@ -5640,11 +5640,11 @@ impl Shell {
                             .child(format!("Add to folder ({})", folder.name)),
                     );
                 if current {
-                    row = row.child(div().flex_none().text_color(color(observed::STATUS_DONE)).child("\u{2713}"));
+                    row = row.child(div().flex_none().text_color(color(role::STATUS_DONE)).child("\u{2713}"));
                 } else {
                     row = row
                         .cursor_pointer()
-                        .hover(|style| style.bg(color(observed::SURFACE_SELECTED)))
+                        .hover(|style| style.bg(color(role::SURFACE_SELECTED)))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.assign_project_folder(&project_id, Some(&folder_id), window, cx);
                         }));
@@ -5663,11 +5663,11 @@ impl Shell {
                         .gap(px(8.0))
                         .h(px(row_height))
                         .px(px(8.0))
-                        .rounded(px(4.0))
+                        .rounded(px(radius::CONTROL))
                         .cursor_pointer()
-                        .hover(|style| style.bg(color(observed::SURFACE_SELECTED)))
-                        .text_size(px(12.0))
-                        .text_color(color(observed::FILES_TITLE))
+                        .hover(|style| style.bg(color(role::SURFACE_SELECTED)))
+                        .text_size(px(type_scale::SM))
+                        .text_color(color(role::TEXT))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.assign_project_folder(&project_id, None, window, cx);
                         }))
@@ -5677,7 +5677,7 @@ impl Shell {
             }
         }
         panel = panel
-            .child(div().flex_none().h(px(1.0)).mx(px(4.0)).my(px(4.0)).bg(color(observed::BORDER)))
+            .child(div().flex_none().h(px(1.0)).mx(px(4.0)).my(px(4.0)).bg(color(role::BORDER)))
             .child(
                 div()
                     .id("project-menu-new-terminal")
@@ -5687,16 +5687,16 @@ impl Shell {
                     .gap(px(8.0))
                     .h(px(row_height))
                     .px(px(8.0))
-                    .rounded(px(4.0))
+                    .rounded(px(radius::CONTROL))
                     .cursor_pointer()
-                    .hover(|style| style.bg(color(observed::SURFACE_SELECTED)))
-                    .text_size(px(12.0))
-                    .text_color(color(observed::FILES_TITLE))
+                    .hover(|style| style.bg(color(role::SURFACE_SELECTED)))
+                    .text_size(px(type_scale::SM))
+                    .text_color(color(role::TEXT))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.project_menu = None;
                         this.spawn_terminal_in(Some(project_for_terminal.clone()), None, Vec::new(), window, cx);
                     }))
-                    .child(icons::icon(icons::TERMINAL, 13.0, 13.0, color(observed::SIDEBAR_ICON)))
+                    .child(icons::icon(icons::TERMINAL, 13.0, 13.0, color(role::TEXT_SECONDARY)))
                     .child("New terminal"),
             )
             .child(
@@ -5708,11 +5708,11 @@ impl Shell {
                     .gap(px(8.0))
                     .h(px(row_height))
                     .px(px(8.0))
-                    .rounded(px(4.0))
+                    .rounded(px(radius::CONTROL))
                     .cursor_pointer()
-                    .hover(|style| style.bg(color(observed::SURFACE_SELECTED)))
-                    .text_size(px(12.0))
-                    .text_color(color(declared::STATUS_ERROR))
+                    .hover(|style| style.bg(color(role::SURFACE_SELECTED)))
+                    .text_size(px(type_scale::SM))
+                    .text_color(color(role::STATUS_ERROR))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.close_project(&project_for_close, window, cx);
                     }))
@@ -5785,10 +5785,10 @@ impl Shell {
             .flex()
             .flex_col()
             .p(px(4.0))
-            .rounded(px(declared::RADIUS_CONTROL))
+            .rounded(px(radius::CONTROL))
             .border_1()
-            .border_color(color(observed::BORDER))
-            .bg(color(observed::SURFACE_STATUS))
+            .border_color(color(role::BORDER))
+            .bg(color(role::SURFACE_RAISED))
             .shadow_lg()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation());
@@ -5802,14 +5802,14 @@ impl Shell {
                 .items_center()
                 .h(px(26.0))
                 .px(px(8.0))
-                .rounded(px(4.0))
-                .text_size(px(12.0))
-                .text_color(color(if enabled { observed::FILES_TITLE } else { observed::TEXT_MUTED }))
+                .rounded(px(radius::CONTROL))
+                .text_size(px(type_scale::SM))
+                .text_color(color(if enabled { role::TEXT } else { role::TEXT_MUTED }))
                 .child(action.label());
             if enabled {
                 row = row
                     .cursor_pointer()
-                    .hover(|style| style.bg(color(observed::SURFACE_SELECTED)))
+                    .hover(|style| style.bg(color(role::SURFACE_SELECTED)))
                     .on_click(cx.listener(move |this, _, window, cx| this.run_files_menu_action(action, window, cx)));
             }
             panel = panel.child(row);
@@ -6398,12 +6398,12 @@ impl Shell {
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(6.0))
+            .gap(px(8.0))
             .h(px(36.0))
             .px(px(8.0))
             .border_b_1()
-            .border_color(color(observed::BORDER))
-            .bg(color(observed::FILES_NAV_BG));
+            .border_color(color(role::BORDER))
+            .bg(color(role::SURFACE_APP));
         let input_frame = |border: u32| {
             div()
                 .flex()
@@ -6412,8 +6412,8 @@ impl Shell {
                 .items_center()
                 .h(px(26.0))
                 .px(px(8.0))
-                .rounded(px(4.0))
-                .bg(color(observed::SEARCH_INPUT_BG))
+                .rounded(px(radius::CONTROL))
+                .bg(color(role::SURFACE_INPUT))
                 .border_1()
                 .border_color(color(border))
                 .child(Input::new(&input))
@@ -6426,12 +6426,12 @@ impl Shell {
             .flex()
             .items_center()
             .justify_center()
-            .rounded(px(4.0))
+            .rounded(px(radius::CONTROL))
             .cursor_pointer()
-            .hover(|style| style.bg(color(observed::FILES_ROW_HOVER)))
-            .text_size(px(14.0))
+            .hover(|style| style.bg(color(role::SURFACE_HOVER)))
+            .text_size(px(type_scale::MD))
             .line_height(relative(1.0))
-            .text_color(color(observed::FILES_NAV_ICON))
+            .text_color(color(role::TEXT_SECONDARY))
             .on_click(cx.listener(|this, _, window, cx| this.close_editor_bar(window, cx)))
             .child("×");
         match mode {
@@ -6442,28 +6442,28 @@ impl Shell {
                         .id(id)
                         .debug_selector(move || id.to_owned())
                         .flex_none()
-                        .px(px(6.0))
+                        .px(px(8.0))
                         .py(px(2.0))
-                        .rounded(px(4.0))
+                        .rounded(px(radius::CONTROL))
                         .cursor_pointer()
-                        .hover(|style| style.bg(color(observed::FILES_ROW_HOVER)))
-                        .text_size(px(11.0))
+                        .hover(|style| style.bg(color(role::SURFACE_HOVER)))
+                        .text_size(px(type_scale::SM))
                         .line_height(relative(1.2))
-                        .text_color(color(observed::FILES_NAV_ICON))
+                        .text_color(color(role::TEXT_SECONDARY))
                         .on_click(cx.listener(move |this, _, window, cx| this.editor_find_step(direction, window, cx)))
                         .child(label)
                 };
                 Some(
                     background
-                        .child(input_frame(observed::SEARCH_INPUT_BORDER))
+                        .child(input_frame(role::BORDER_STRONG))
                         .child(
                             div()
                                 .id("editor-find-count")
                                 .debug_selector(|| "editor-find-count".to_owned())
                                 .flex_none()
                                 .min_w(px(30.0))
-                                .text_size(px(11.0))
-                                .text_color(color(observed::SEARCH_MUTED))
+                                .text_size(px(type_scale::SM))
+                                .text_color(color(role::TEXT_MUTED))
                                 .child(count),
                         )
                         .child(nav("editor-find-prev", "Prev", -1))
@@ -6472,27 +6472,27 @@ impl Shell {
                 )
             }
             EditorBarMode::GoToLine => {
-                let border = if error.is_some() { observed::FILES_ERROR } else { observed::BORDER };
+                let border = if error.is_some() { role::STATUS_ERROR } else { role::BORDER };
                 Some(
                     background
-                        .child(div().flex_none().text_size(px(11.0)).text_color(color(observed::SEARCH_MUTED)).child("Line"))
+                        .child(div().flex_none().text_size(px(type_scale::SM)).text_color(color(role::TEXT_MUTED)).child("Line"))
                         .child(input_frame(border))
                         .when(error.is_some(), |row| {
-                            row.child(div().flex_none().truncate().max_w(px(130.0)).text_size(px(11.0)).text_color(color(observed::FILES_ERROR)).child(error.clone().unwrap_or_default()))
+                            row.child(div().flex_none().truncate().max_w(px(130.0)).text_size(px(type_scale::SM)).text_color(color(role::STATUS_ERROR)).child(error.clone().unwrap_or_default()))
                         })
                         .child(
                             div()
                                 .id("editor-goto-submit")
                                 .debug_selector(|| "editor-goto-submit".to_owned())
                                 .flex_none()
-                                .px(px(6.0))
+                                .px(px(8.0))
                                 .py(px(2.0))
-                                .rounded(px(4.0))
+                                .rounded(px(radius::CONTROL))
                                 .cursor_pointer()
-                                .hover(|style| style.bg(color(observed::FILES_ROW_HOVER)))
-                                .text_size(px(11.0))
+                                .hover(|style| style.bg(color(role::SURFACE_HOVER)))
+                                .text_size(px(type_scale::SM))
                                 .line_height(relative(1.2))
-                                .text_color(color(observed::FILES_NAV_ICON))
+                                .text_color(color(role::TEXT_SECONDARY))
                                 .on_click(cx.listener(|this, _, window, cx| this.submit_go_to_line(window, cx)))
                                 .child("Go"),
                         )
@@ -6513,18 +6513,18 @@ impl Shell {
             .right(px(12.0))
             .flex()
             .items_center()
-            .gap(px(6.0))
+            .gap(px(8.0))
             .h(px(30.0))
-            .px(px(10.0))
-            .rounded(px(4.0))
-            .bg(color(0x292B30))
-            .hover(|style| style.bg(color(observed::SIDEBAR_CARD)))
+            .px(px(12.0))
+            .rounded(px(radius::CONTROL))
+            .bg(color(role::SURFACE_SELECTED))
+            .hover(|style| style.bg(color(role::SURFACE_RAISED)))
             .cursor_pointer()
-            .text_size(px(12.0))
+            .text_size(px(type_scale::SM))
             .font_weight(FontWeight::SEMIBOLD)
-            .text_color(color(0xE1E3E7))
+            .text_color(color(role::TEXT))
             .on_click(cx.listener(|this, _, window, cx| this.toggle_files(window, cx)))
-            .child(icons::icon(icons::DOC, 12.0, 14.0, color(0xE1E3E7)))
+            .child(icons::icon(icons::DOC, 12.0, 14.0, color(role::TEXT)))
             .child("Files")
             .into_any_element()
     }
@@ -6552,9 +6552,9 @@ impl Shell {
                 .flex_none()
                 .w(px(width))
                 .h_full()
-                .bg(color(observed::FILES_PANEL_BG))
+                .bg(color(role::SURFACE_PANEL))
                 .border_l_1()
-                .border_color(color(observed::BORDER))
+                .border_color(color(role::BORDER))
                 .child(div().flex().flex_col().flex_1().min_h_0().child(content))
                 .child(self.inspector_nav(cx))
                 .child(handle),
@@ -6571,8 +6571,8 @@ impl Shell {
             .items_stretch()
             .h(px(FILES_HEADER_HEIGHT))
             .border_b_1()
-            .border_color(color(observed::BORDER))
-            .bg(color(observed::FILES_PANEL_BG));
+            .border_color(color(role::BORDER))
+            .bg(color(role::SURFACE_PANEL));
         for (kind, label, id) in [
             (ChangesTab::Changes, format!("Changes ({total})"), "changes-tab-changes"),
             (ChangesTab::History, "History".to_owned(), "changes-tab-history"),
@@ -6589,14 +6589,14 @@ impl Shell {
                     .justify_center()
                     .cursor_pointer()
                     .when(selected, |item| {
-                        item.bg(color(observed::FILES_NAV_ACTIVE)).border_b_2().border_color(color(observed::TAB_ACTIVE_INDICATOR))
+                        item.bg(color(role::SURFACE_SELECTED)).border_b_2().border_color(color(role::TEXT))
                     })
                     .when(!selected, |item| {
-                        item.hover(|style| style.bg(color(observed::FILES_ROW_HOVER)))
+                        item.hover(|style| style.bg(color(role::SURFACE_HOVER)))
                     })
-                    .text_size(px(12.0))
+                    .text_size(px(type_scale::SM))
                     .font_weight(if selected { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
-                    .text_color(color(if selected { observed::FILES_TITLE } else { observed::FILES_NAV_ICON }))
+                    .text_color(color(if selected { role::TEXT } else { role::TEXT_SECONDARY }))
                     .on_click(cx.listener(move |this, _, window, cx| this.show_changes_tab(kind, window, cx)))
                     .child(label),
             );
@@ -6613,13 +6613,13 @@ impl Shell {
             self.changes.message = input.read(cx).value().to_string();
         }
         if self.changes.root.is_none() {
-            return inspector_message("No project folder in this space.", Some("Add a folder with + to see its changes."), observed::TEXT_MUTED);
+            return inspector_message("No project folder in this space.", Some("Add a folder with + to see its changes."), role::TEXT_MUTED);
         }
         if !self.changes.status_loaded {
-            return inspector_message("Loading changes.", None, observed::FILES_TREE_MUTED);
+            return inspector_message("Loading changes.", None, role::TEXT_MUTED);
         }
         let Some(repo) = self.changes.status.clone() else {
-            return inspector_message("Not a git repository.", Some("Changes and commits need a git checkout."), observed::TEXT_MUTED);
+            return inspector_message("Not a git repository.", Some("Changes and commits need a git checkout."), role::TEXT_MUTED);
         };
         let staged: Vec<_> = repo.staged().cloned().collect();
         let unstaged: Vec<_> = repo.unstaged().cloned().collect();
@@ -6632,10 +6632,10 @@ impl Shell {
                     .id("changes-busy")
                     .debug_selector(|| "changes-busy".to_owned())
                     .flex_none()
-                    .px(px(10.0))
+                    .px(px(12.0))
                     .py(px(4.0))
-                    .text_size(px(10.5))
-                    .text_color(color(observed::STATUS_WORKING))
+                    .text_size(px(type_scale::XS))
+                    .text_color(color(role::STATUS_WORKING))
                     .child(op.busy_label()),
             );
         }
@@ -6646,23 +6646,23 @@ impl Shell {
                 .items_center()
                 .justify_between()
                 .h(px(30.0))
-                .px(px(10.0))
-                .text_size(px(11.0))
-                .child(div().text_color(color(observed::FILES_TITLE)).child("Uncommitted"))
+                .px(px(12.0))
+                .text_size(px(type_scale::SM))
+                .child(div().text_color(color(role::TEXT)).child("Uncommitted"))
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(6.0))
-                        .child(div().text_color(color(observed::CHANGES_ADDED)).child(format!("+{}", repo.total_added())))
-                        .child(div().text_color(color(observed::CHANGES_DELETED)).child(format!("-{}", repo.total_deleted()))),
+                        .gap(px(8.0))
+                        .child(div().text_color(color(role::STATUS_DONE)).child(format!("+{}", repo.total_added())))
+                        .child(div().text_color(color(role::STATUS_ERROR)).child(format!("-{}", repo.total_deleted()))),
                 ),
         );
         let has_unstaged = !unstaged.is_empty();
         let can_stage_all = !busy && (has_unstaged || !staged.is_empty());
         let stage_label = if has_unstaged { "Stage all" } else { "Unstage all" };
         body = body.child(
-            div().flex().flex_none().items_center().h(px(30.0)).px(px(10.0)).child(
+            div().flex().flex_none().items_center().h(px(30.0)).px(px(12.0)).child(
                 div()
                     .id("changes-stage-all")
                     .debug_selector(|| "changes-stage-all".to_owned())
@@ -6670,16 +6670,16 @@ impl Shell {
                     .items_center()
                     .h(px(24.0))
                     .px(px(8.0))
-                    .rounded(px(4.0))
+                    .rounded(px(radius::CONTROL))
                     .border_1()
-                    .border_color(color(observed::BORDER))
-                    .bg(color(observed::CHANGES_SECTION_BG))
-                    .text_size(px(11.0))
-                    .text_color(color(if can_stage_all { observed::FILES_TITLE } else { observed::TEXT_MUTED }))
+                    .border_color(color(role::BORDER))
+                    .bg(color(role::SURFACE_PANEL))
+                    .text_size(px(type_scale::SM))
+                    .text_color(color(if can_stage_all { role::TEXT } else { role::TEXT_MUTED }))
                     .when(can_stage_all, |button| {
                         button
                             .cursor_pointer()
-                            .hover(|style| style.bg(color(observed::SURFACE_SELECTED)))
+                            .hover(|style| style.bg(color(role::SURFACE_SELECTED)))
                             .on_click(cx.listener(|this, _, window, cx| this.start_stage_all(window, cx)))
                     })
                     .child(stage_label),
@@ -6688,7 +6688,7 @@ impl Shell {
 
         let mut list = div().id("changes-lists").flex().flex_col().flex_1().min_h_0().overflow_y_scroll();
         if staged.is_empty() && unstaged.is_empty() {
-            list = list.child(inspector_message("No uncommitted changes.", Some("The working tree is clean."), observed::FILES_TREE_MUTED));
+            list = list.child(inspector_message("No uncommitted changes.", Some("The working tree is clean."), role::TEXT_MUTED));
         } else {
             for (label, is_staged, entries) in [("STAGED", true, staged), ("UNSTAGED", false, unstaged)] {
                 let count = entries.len();
@@ -6697,14 +6697,14 @@ impl Shell {
                         .flex()
                         .flex_none()
                         .items_center()
-                        .gap(px(6.0))
+                        .gap(px(8.0))
                         .h(px(24.0))
-                        .px(px(10.0))
-                        .text_size(px(10.0))
+                        .px(px(12.0))
+                        .text_size(px(type_scale::XS))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(color(observed::FILES_TREE_MUTED))
+                        .text_color(color(role::TEXT_MUTED))
                         .child(label)
-                        .child(div().text_color(color(observed::SEARCH_LINE_NUMBER)).child(count.to_string())),
+                        .child(div().text_color(color(role::TEXT_MUTED)).child(count.to_string())),
                 );
                 for entry in entries {
                     let rel = entry.rel.clone();
@@ -6730,10 +6730,10 @@ impl Shell {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .rounded(px(2.0))
+                        .rounded(px(radius::MARK))
                         .border_1()
-                        .border_color(color(if is_staged { observed::FILES_NAV_ICON_ACTIVE } else { observed::FILES_TREE_MUTED }))
-                        .when(is_staged, |check| check.bg(color(observed::FILES_NAV_ACTIVE)))
+                        .border_color(color(if is_staged { role::TEXT } else { role::TEXT_MUTED }))
+                        .when(is_staged, |check| check.bg(color(role::SURFACE_SELECTED)))
                         .when(!busy, |check| check.cursor_pointer())
                         .when(!busy, |check| {
                             check.on_click(cx.listener(move |this, _, window, cx| {
@@ -6744,9 +6744,9 @@ impl Shell {
                         .when(is_staged, |check| {
                             check.child(
                                 div()
-                                    .text_size(px(9.0))
+                                    .text_size(px(type_scale::XS))
                                     .line_height(relative(1.0))
-                                    .text_color(color(observed::FILES_TITLE))
+                                    .text_color(color(role::TEXT))
                                     .child("✓"),
                             )
                         });
@@ -6757,13 +6757,13 @@ impl Shell {
                             .flex()
                             .flex_none()
                             .items_center()
-                            .gap(px(6.0))
+                            .gap(px(8.0))
                             .h(px(26.0))
                             .pl(px(10.0))
                             .pr(px(8.0))
                             .cursor_pointer()
-                            .when(selected, |row| row.bg(color(observed::CHANGES_ROW_SELECTED)))
-                            .when(!selected, |row| row.hover(|style| style.bg(color(observed::FILES_ROW_HOVER))))
+                            .when(selected, |row| row.bg(color(role::SURFACE_SELECTED)))
+                            .when(!selected, |row| row.hover(|style| style.bg(color(role::SURFACE_HOVER))))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.select_change(rel_for_select.clone(), is_staged, window, cx);
                             }))
@@ -6773,8 +6773,8 @@ impl Shell {
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
-                                    .text_size(px(12.0))
-                                    .text_color(color(if selected { observed::FILES_TITLE } else { observed::FILES_TREE_TEXT }))
+                                    .text_size(px(type_scale::SM))
+                                    .text_color(color(if selected { role::TEXT } else { role::TEXT_SECONDARY }))
                                     .child(name),
                             )
                             .child(change_stats(added, deleted))
@@ -6799,18 +6799,18 @@ impl Shell {
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(6.0))
+            .gap(px(8.0))
             .h(px(32.0))
-            .px(px(10.0))
+            .px(px(12.0))
             .border_t_1()
             .border_b_1()
-            .border_color(color(observed::BORDER))
-            .bg(color(observed::CHANGES_SECTION_BG))
-            .text_size(px(11.0))
-            .child(icons::icon(icons::BRANCH, 11.0, 13.0, color(observed::FILES_NAV_ICON)))
-            .child(div().flex_1().min_w_0().truncate().text_color(color(observed::FILES_TREE_TEXT)).child(branch));
+            .border_color(color(role::BORDER))
+            .bg(color(role::SURFACE_PANEL))
+            .text_size(px(type_scale::SM))
+            .child(icons::icon(icons::BRANCH, 11.0, 13.0, color(role::TEXT_SECONDARY)))
+            .child(div().flex_1().min_w_0().truncate().text_color(color(role::TEXT_SECONDARY)).child(branch));
         if !divergence.is_empty() {
-            branch_bar = branch_bar.child(div().flex_none().text_color(color(observed::FILES_TREE_MUTED)).child(divergence));
+            branch_bar = branch_bar.child(div().flex_none().text_color(color(role::TEXT_MUTED)).child(divergence));
         }
         branch_bar = branch_bar.child(
             div()
@@ -6821,15 +6821,15 @@ impl Shell {
                 .items_center()
                 .h(px(22.0))
                 .px(px(8.0))
-                .rounded(px(4.0))
+                .rounded(px(radius::CONTROL))
                 .border_1()
-                .border_color(color(observed::BORDER))
-                .text_size(px(10.5))
-                .text_color(color(if can_push { observed::FILES_TITLE } else { observed::TEXT_MUTED }))
+                .border_color(color(role::BORDER))
+                .text_size(px(type_scale::XS))
+                .text_color(color(if can_push { role::TEXT } else { role::TEXT_MUTED }))
                 .when(can_push, |button| {
                     button
                         .cursor_pointer()
-                        .hover(|style| style.bg(color(observed::SURFACE_SELECTED)))
+                        .hover(|style| style.bg(color(role::SURFACE_SELECTED)))
                         .on_click(cx.listener(|this, _, window, cx| this.start_change_op(ChangeOp::Push, None, window, cx)))
                 })
                 .child(publish_label),
@@ -6843,18 +6843,18 @@ impl Shell {
             .flex()
             .flex_none()
             .flex_col()
-            .gap(px(6.0))
+            .gap(px(8.0))
             .px(px(8.0))
             .py(px(8.0))
-            .bg(color(observed::CHANGES_CARD_BG));
+            .bg(color(role::SURFACE_PANEL));
         if let Some(error) = &self.changes.error {
             commit_section = commit_section.child(
                 div()
                     .id("changes-error")
                     .debug_selector(|| "changes-error".to_owned())
-                    .text_size(px(10.5))
+                    .text_size(px(type_scale::XS))
                     .line_height(relative(1.35))
-                    .text_color(color(observed::FILES_ERROR))
+                    .text_color(color(role::STATUS_ERROR))
                     .child(error.clone()),
             );
         }
@@ -6863,9 +6863,9 @@ impl Shell {
                 div()
                     .id("changes-success")
                     .debug_selector(|| "changes-success".to_owned())
-                    .text_size(px(10.5))
+                    .text_size(px(type_scale::XS))
                     .line_height(relative(1.35))
-                    .text_color(color(observed::CHANGES_ADDED))
+                    .text_color(color(role::STATUS_DONE))
                     .child(success.clone()),
             );
         }
@@ -6874,15 +6874,15 @@ impl Shell {
                 div()
                     .id("changes-ai-status")
                     .debug_selector(|| "changes-ai-status".to_owned())
-                    .text_size(px(10.5))
-                    .text_color(color(observed::CHANGES_AI_ACCENT))
+                    .text_size(px(type_scale::XS))
+                    .text_color(color(role::AI))
                     .child(format!("Generating commit message with {}…", self.changes.provider.label())),
             );
         } else if matches!(self.changes.ai, AiState::Ready) {
             commit_section = commit_section.child(
                 div()
-                    .text_size(px(10.5))
-                    .text_color(color(observed::FILES_TREE_MUTED))
+                    .text_size(px(type_scale::XS))
+                    .text_color(color(role::TEXT_MUTED))
                     .child("Draft ready — review it before committing."),
             );
         }
@@ -6895,11 +6895,11 @@ impl Shell {
                     .w_full()
                     .min_h(px(64.0))
                     .px(px(8.0))
-                    .py(px(6.0))
-                    .rounded(px(4.0))
+                    .py(px(8.0))
+                    .rounded(px(radius::CONTROL))
                     .border_1()
-                    .border_color(color(observed::BORDER))
-                    .bg(color(observed::SEARCH_INPUT_BG))
+                    .border_color(color(role::BORDER))
+                    .bg(color(role::SURFACE_INPUT))
                     .child(div().w_full().child(Textarea::new(input))),
             );
         }
@@ -6909,10 +6909,10 @@ impl Shell {
                 .debug_selector(|| "changes-provider-menu".to_owned())
                 .flex()
                 .flex_col()
-                .rounded(px(4.0))
+                .rounded(px(radius::CONTROL))
                 .border_1()
-                .border_color(color(observed::BORDER))
-                .bg(color(observed::SURFACE_STATUS))
+                .border_color(color(role::BORDER))
+                .bg(color(role::SURFACE_RAISED))
                 .p(px(3.0));
             for provider in CommitAiProvider::ALL {
                 let provider = *provider;
@@ -6927,20 +6927,20 @@ impl Shell {
                         .items_center()
                         .justify_between()
                         .h(px(24.0))
-                        .px(px(6.0))
-                        .rounded(px(3.0))
+                        .px(px(8.0))
+                        .rounded(px(radius::CONTROL))
                         .cursor_pointer()
-                        .when(selected, |row| row.bg(color(observed::SURFACE_SELECTED)))
-                        .hover(|style| style.bg(color(observed::SURFACE_SELECTED)))
-                        .text_size(px(11.0))
-                        .text_color(color(observed::FILES_TITLE))
+                        .when(selected, |row| row.bg(color(role::SURFACE_SELECTED)))
+                        .hover(|style| style.bg(color(role::SURFACE_SELECTED)))
+                        .text_size(px(type_scale::SM))
+                        .text_color(color(role::TEXT))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.changes.provider = provider;
                             this.changes.provider_menu_open = false;
                             cx.notify();
                         }))
                         .child(provider.label())
-                        .child(div().text_color(color(observed::FILES_TREE_MUTED)).child(provider.model())),
+                        .child(div().text_color(color(role::TEXT_MUTED)).child(provider.model())),
                 );
             }
             commit_section = commit_section.child(menu);
@@ -6951,10 +6951,10 @@ impl Shell {
                 .debug_selector(|| "changes-commit-menu-list".to_owned())
                 .flex()
                 .flex_col()
-                .rounded(px(4.0))
+                .rounded(px(radius::CONTROL))
                 .border_1()
-                .border_color(color(observed::BORDER))
-                .bg(color(observed::SURFACE_STATUS))
+                .border_color(color(role::BORDER))
+                .bg(color(role::SURFACE_RAISED))
                 .p(px(3.0));
             for (op, label, id) in [
                 (ChangeOp::Commit, "Commit staged", "changes-commit-menu-commit"),
@@ -6969,13 +6969,13 @@ impl Shell {
                         .flex()
                         .items_center()
                         .h(px(24.0))
-                        .px(px(6.0))
-                        .rounded(px(3.0))
-                        .text_size(px(11.0))
-                        .text_color(color(if enabled { observed::FILES_TITLE } else { observed::TEXT_MUTED }))
+                        .px(px(8.0))
+                        .rounded(px(radius::CONTROL))
+                        .text_size(px(type_scale::SM))
+                        .text_color(color(if enabled { role::TEXT } else { role::TEXT_MUTED }))
                         .when(enabled, |row| {
                             row.cursor_pointer()
-                                .hover(|style| style.bg(color(observed::SURFACE_SELECTED)))
+                                .hover(|style| style.bg(color(role::SURFACE_SELECTED)))
                                 .on_click(cx.listener(move |this, _, window, cx| this.start_change_op(op, None, window, cx)))
                         })
                         .child(label),
@@ -6995,15 +6995,15 @@ impl Shell {
             .justify_between()
             .gap(px(4.0))
             .h(px(26.0))
-            .px(px(6.0))
-            .rounded(px(4.0))
+            .px(px(8.0))
+            .rounded(px(radius::CONTROL))
             .border_1()
-            .border_color(color(observed::BORDER))
-            .bg(color(observed::CHANGES_SECTION_BG))
-            .text_size(px(10.5))
-            .text_color(color(if provider_enabled { observed::FILES_TREE_TEXT } else { observed::TEXT_MUTED }))
+            .border_color(color(role::BORDER))
+            .bg(color(role::SURFACE_PANEL))
+            .text_size(px(type_scale::XS))
+            .text_color(color(if provider_enabled { role::TEXT_SECONDARY } else { role::TEXT_MUTED }))
             .when(provider_enabled, |button| {
-                button.cursor_pointer().hover(|style| style.bg(color(observed::SURFACE_SELECTED))).on_click(
+                button.cursor_pointer().hover(|style| style.bg(color(role::SURFACE_SELECTED))).on_click(
                     cx.listener(|this, _, _, cx| {
                         this.changes.provider_menu_open = !this.changes.provider_menu_open;
                         this.changes.commit_menu_open = false;
@@ -7021,14 +7021,14 @@ impl Shell {
                 .flex_none()
                 .items_center()
                 .h(px(26.0))
-                .px(px(7.0))
-                .rounded(px(4.0))
+                .px(px(8.0))
+                .rounded(px(radius::CONTROL))
                 .border_1()
-                .border_color(color(observed::BORDER))
+                .border_color(color(role::BORDER))
                 .cursor_pointer()
-                .hover(|style| style.bg(color(observed::SURFACE_SELECTED)))
-                .text_size(px(10.5))
-                .text_color(color(observed::FILES_TITLE))
+                .hover(|style| style.bg(color(role::SURFACE_SELECTED)))
+                .text_size(px(type_scale::XS))
+                .text_color(color(role::TEXT))
                 .on_click(cx.listener(|this, _, _, cx| this.cancel_ai_message(cx)))
                 .child("Cancel")
         } else {
@@ -7040,17 +7040,17 @@ impl Shell {
                 .flex_none()
                 .items_center()
                 .h(px(26.0))
-                .px(px(7.0))
-                .rounded(px(4.0))
+                .px(px(8.0))
+                .rounded(px(radius::CONTROL))
                 .border_1()
-                .border_color(color(observed::BORDER))
-                .bg(color(observed::CHANGES_SECTION_BG))
-                .text_size(px(10.5))
-                .text_color(color(if enabled { observed::CHANGES_AI_ACCENT } else { observed::TEXT_MUTED }))
+                .border_color(color(role::BORDER))
+                .bg(color(role::SURFACE_PANEL))
+                .text_size(px(type_scale::XS))
+                .text_color(color(if enabled { role::AI } else { role::TEXT_MUTED }))
                 .when(enabled, |button| {
                     button
                         .cursor_pointer()
-                        .hover(|style| style.bg(color(observed::SURFACE_SELECTED)))
+                        .hover(|style| style.bg(color(role::SURFACE_SELECTED)))
                         .on_click(cx.listener(|this, _, window, cx| this.request_ai_message(window, cx)))
                 })
                 .child("Generate")
@@ -7064,16 +7064,16 @@ impl Shell {
             .items_center()
             .h(px(26.0))
             .px(px(8.0))
-            .rounded(px(4.0))
+            .rounded(px(radius::CONTROL))
             .border_1()
-            .border_color(color(observed::BORDER))
-            .bg(color(observed::CHANGES_SECTION_BG))
-            .text_size(px(10.5))
-            .text_color(color(if can_commit { observed::FILES_TITLE } else { observed::TEXT_MUTED }))
+            .border_color(color(role::BORDER))
+            .bg(color(role::SURFACE_PANEL))
+            .text_size(px(type_scale::XS))
+            .text_color(color(if can_commit { role::TEXT } else { role::TEXT_MUTED }))
             .when(can_commit, |button| {
                 button
                     .cursor_pointer()
-                    .hover(|style| style.bg(color(observed::SURFACE_SELECTED)))
+                    .hover(|style| style.bg(color(role::SURFACE_SELECTED)))
                     .on_click(cx.listener(|this, _, window, cx| this.start_change_op(ChangeOp::Commit, None, window, cx)))
             })
             .child(commit_label);
@@ -7087,14 +7087,14 @@ impl Shell {
             .justify_center()
             .w(px(22.0))
             .h(px(26.0))
-            .rounded(px(4.0))
+            .rounded(px(radius::CONTROL))
             .border_1()
-            .border_color(color(observed::BORDER))
-            .bg(color(observed::CHANGES_SECTION_BG))
-            .text_size(px(10.5))
-            .text_color(color(if menu_enabled { observed::FILES_TREE_TEXT } else { observed::TEXT_MUTED }))
+            .border_color(color(role::BORDER))
+            .bg(color(role::SURFACE_PANEL))
+            .text_size(px(type_scale::XS))
+            .text_color(color(if menu_enabled { role::TEXT_SECONDARY } else { role::TEXT_MUTED }))
             .when(menu_enabled, |button| {
-                button.cursor_pointer().hover(|style| style.bg(color(observed::SURFACE_SELECTED))).on_click(
+                button.cursor_pointer().hover(|style| style.bg(color(role::SURFACE_SELECTED))).on_click(
                     cx.listener(|this, _, _, cx| {
                         this.changes.commit_menu_open = !this.changes.commit_menu_open;
                         this.changes.provider_menu_open = false;
@@ -7115,8 +7115,8 @@ impl Shell {
         );
         commit_section = commit_section.child(
             div()
-                .text_size(px(10.0))
-                .text_color(color(observed::FILES_TREE_MUTED))
+                .text_size(px(type_scale::XS))
+                .text_color(color(role::TEXT_MUTED))
                 .child(format!(
                     "{staged_count} staged {} · review before committing",
                     if staged_count == 1 { "file" } else { "files" }
@@ -7128,11 +7128,11 @@ impl Shell {
 
     fn history_tab_body(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> Div {
         match &self.changes.history {
-            HistoryState::Idle | HistoryState::Loading => inspector_message("Loading history.", None, observed::FILES_TREE_MUTED),
+            HistoryState::Idle | HistoryState::Loading => inspector_message("Loading history.", None, role::TEXT_MUTED),
             HistoryState::Error(error) => {
                 let message = error.clone();
                 let mut panel = div().flex().flex_col().flex_1().min_h_0();
-                panel = panel.child(inspector_message(message, None, observed::FILES_ERROR));
+                panel = panel.child(inspector_message(message, None, role::STATUS_ERROR));
                 panel.child(
                     div().flex().flex_none().justify_center().pb(px(12.0)).child(button(
                         "changes-history-retry",
@@ -7143,7 +7143,7 @@ impl Shell {
                 )
             }
             HistoryState::Ready(entries) if entries.is_empty() => {
-                inspector_message("No commits yet.", Some("Commit staged files to start the history."), observed::FILES_TREE_MUTED)
+                inspector_message("No commits yet.", Some("Commit staged files to start the history."), role::TEXT_MUTED)
             }
             HistoryState::Ready(entries) => {
                 let now = now_ms();
@@ -7159,22 +7159,22 @@ impl Shell {
                             .flex()
                             .flex_col()
                             .gap(px(2.0))
-                            .px(px(10.0))
-                            .py(px(6.0))
+                            .px(px(12.0))
+                            .py(px(8.0))
                             .border_b_1()
-                            .border_color(color(observed::BORDER))
+                            .border_color(color(role::BORDER))
                             .child(
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap(px(6.0))
-                                    .child(div().flex_none().text_size(px(10.5)).text_color(color(observed::FILES_TREE_MUTED)).child(entry.hash))
-                                    .child(div().flex_1().min_w_0().truncate().text_size(px(11.5)).text_color(color(observed::FILES_TITLE)).child(entry.subject)),
+                                    .gap(px(8.0))
+                                    .child(div().flex_none().text_size(px(type_scale::XS)).text_color(color(role::TEXT_MUTED)).font_family(theme::CODE_FONT).child(entry.hash))
+                                    .child(div().flex_1().min_w_0().truncate().text_size(px(type_scale::SM)).text_color(color(role::TEXT)).child(entry.subject)),
                             )
                             .child(
                                 div()
-                                    .text_size(px(10.0))
-                                    .text_color(color(observed::FILES_TREE_MUTED))
+                                    .text_size(px(type_scale::XS))
+                                    .text_color(color(role::TEXT_MUTED))
                                     .child(format!("{} · {}", entry.author, age)),
                             ),
                     );
@@ -7199,20 +7199,20 @@ impl Shell {
             .h(px(34.0))
             .px(px(12.0))
             .border_b_1()
-            .border_color(color(observed::BORDER))
-            .bg(color(observed::TAB_BAR_BG))
-            .text_size(px(11.5))
-            .child(icons::icon(icons::BRANCH, 12.0, 14.0, color(observed::FILES_NAV_ICON)))
+            .border_color(color(role::BORDER))
+            .bg(color(role::SURFACE_APP))
+            .text_size(px(type_scale::SM))
+            .child(icons::icon(icons::BRANCH, 12.0, 14.0, color(role::TEXT_SECONDARY)))
             .child(
                 div()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(color(observed::FILES_TITLE))
+                    .text_color(color(role::TEXT))
                     .child(format!("Uncommitted changes · {total} {file_word}")),
             )
             .child(div().flex_1())
-            .child(div().text_color(color(observed::CHANGES_ADDED)).child(format!("+{added}")))
-            .child(div().text_color(color(observed::CHANGES_DELETED)).child(format!("-{deleted}")))
-            .child(div().px(px(4.0)).text_color(color(observed::FILES_TREE_MUTED)).child("Split"))
+            .child(div().text_color(color(role::STATUS_DONE)).child(format!("+{added}")))
+            .child(div().text_color(color(role::STATUS_ERROR)).child(format!("-{deleted}")))
+            .child(div().px(px(4.0)).text_color(color(role::TEXT_MUTED)).child("Split"))
             .child(
                 div()
                     .id("changes-diff-stage-all")
@@ -7221,15 +7221,15 @@ impl Shell {
                     .items_center()
                     .h(px(22.0))
                     .px(px(8.0))
-                    .rounded(px(4.0))
+                    .rounded(px(radius::CONTROL))
                     .border_1()
-                    .border_color(color(observed::BORDER))
-                    .text_size(px(10.5))
-                    .text_color(color(if busy || total == 0 { observed::TEXT_MUTED } else { observed::FILES_TITLE }))
+                    .border_color(color(role::BORDER))
+                    .text_size(px(type_scale::XS))
+                    .text_color(color(if busy || total == 0 { role::TEXT_MUTED } else { role::TEXT }))
                     .when(!busy && total > 0, |button| {
                         button
                             .cursor_pointer()
-                            .hover(|style| style.bg(color(observed::SURFACE_SELECTED)))
+                            .hover(|style| style.bg(color(role::SURFACE_SELECTED)))
                             .on_click(cx.listener(|this, _, window, cx| this.start_stage_all(window, cx)))
                     })
                     .child("Stage all"),
@@ -7238,7 +7238,7 @@ impl Shell {
             let body = div().flex().flex_1().min_h_0().child(inspector_message(
                 "Select a changed file to see its diff.",
                 Some("Pick a staged or unstaged file in the Changes panel."),
-                observed::FILES_TREE_MUTED,
+                role::TEXT_MUTED,
             ));
             return div()
                 .flex()
@@ -7247,7 +7247,7 @@ impl Shell {
                 .min_w_0()
                 .min_h_0()
                 .h_full()
-                .bg(color(observed::SURFACE_TERMINAL))
+                .bg(color(role::SURFACE_TERMINAL))
                 .child(header)
                 .child(body)
                 .into_any_element();
@@ -7279,12 +7279,12 @@ impl Shell {
             .h(px(32.0))
             .px(px(12.0))
             .border_b_1()
-            .border_color(color(observed::BORDER))
-            .bg(color(observed::CHANGES_FILE_HEADER_BG))
-            .text_size(px(11.5))
+            .border_color(color(role::BORDER))
+            .bg(color(role::SURFACE_PANEL))
+            .text_size(px(type_scale::SM))
             .child(file_icon(&name))
-            .child(div().font_weight(FontWeight::SEMIBOLD).text_color(color(observed::FILES_TITLE)).child(name))
-            .child(div().min_w_0().truncate().text_size(px(10.5)).text_color(color(observed::FILES_TREE_MUTED)).child(dir))
+            .child(div().font_weight(FontWeight::SEMIBOLD).text_color(color(role::TEXT)).child(name))
+            .child(div().min_w_0().truncate().text_size(px(type_scale::XS)).text_color(color(role::TEXT_MUTED)).child(dir))
             .child(div().flex_1())
             .child(change_stats(added, deleted))
             .child(
@@ -7294,16 +7294,16 @@ impl Shell {
                     .flex()
                     .items_center()
                     .h(px(22.0))
-                    .px(px(7.0))
-                    .rounded(px(4.0))
+                    .px(px(8.0))
+                    .rounded(px(radius::CONTROL))
                     .border_1()
-                    .border_color(color(observed::BORDER))
-                    .text_size(px(10.5))
-                    .text_color(color(if busy { observed::TEXT_MUTED } else { observed::FILES_TITLE }))
+                    .border_color(color(role::BORDER))
+                    .text_size(px(type_scale::XS))
+                    .text_color(color(if busy { role::TEXT_MUTED } else { role::TEXT }))
                     .when(!busy, |button| {
                         button
                             .cursor_pointer()
-                            .hover(|style| style.bg(color(observed::SURFACE_SELECTED)))
+                            .hover(|style| style.bg(color(role::SURFACE_SELECTED)))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.start_stage_toggle(rel_toggle.clone(), staged, window, cx);
                             }))
@@ -7317,14 +7317,14 @@ impl Shell {
                     .flex()
                     .items_center()
                     .h(px(22.0))
-                    .px(px(7.0))
-                    .rounded(px(4.0))
+                    .px(px(8.0))
+                    .rounded(px(radius::CONTROL))
                     .border_1()
-                    .border_color(color(observed::BORDER))
+                    .border_color(color(role::BORDER))
                     .cursor_pointer()
-                    .hover(|style| style.bg(color(observed::SURFACE_SELECTED)))
-                    .text_size(px(10.5))
-                    .text_color(color(observed::FILES_TITLE))
+                    .hover(|style| style.bg(color(role::SURFACE_SELECTED)))
+                    .text_size(px(type_scale::XS))
+                    .text_color(color(role::TEXT))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.request_open_file(rel_open.clone(), None, window, cx);
                     }))
@@ -7334,11 +7334,11 @@ impl Shell {
             DiffState::Empty => div().flex().flex_1().min_h_0().child(inspector_message(
                 "Select a changed file to see its diff.",
                 None,
-                observed::FILES_TREE_MUTED,
+                role::TEXT_MUTED,
             )),
             DiffState::Loading => {
                 let mut panel = div().flex().flex_col().flex_1().min_h_0();
-                panel = panel.child(inspector_message("Loading diff.", None, observed::FILES_TREE_MUTED));
+                panel = panel.child(inspector_message("Loading diff.", None, role::TEXT_MUTED));
                 panel = panel.child(
                     div().flex().flex_none().justify_center().pb(px(12.0)).child(button(
                         "changes-diff-cancel",
@@ -7351,7 +7351,7 @@ impl Shell {
             }
             DiffState::Cancelled => {
                 let mut panel = div().flex().flex_col().flex_1().min_h_0();
-                panel = panel.child(inspector_message("Diff cancelled.", None, observed::FILES_TREE_MUTED));
+                panel = panel.child(inspector_message("Diff cancelled.", None, role::TEXT_MUTED));
                 panel = panel.child(
                     div().flex().flex_none().justify_center().pb(px(12.0)).child(button(
                         "changes-diff-retry",
@@ -7365,7 +7365,7 @@ impl Shell {
             DiffState::Error(message) => {
                 let message = message.clone();
                 let mut panel = div().flex().flex_col().flex_1().min_h_0();
-                panel = panel.child(inspector_message(message, None, observed::FILES_ERROR));
+                panel = panel.child(inspector_message(message, None, role::STATUS_ERROR));
                 panel = panel.child(
                     div().flex().flex_none().justify_center().pb(px(12.0)).child(button(
                         "changes-diff-retry",
@@ -7378,18 +7378,19 @@ impl Shell {
             }
             DiffState::Ready(file) => {
                 if file.is_empty() {
-                    div().flex().flex_1().min_h_0().child(inspector_message("No changes in this view.", None, observed::FILES_TREE_MUTED))
+                    div().flex().flex_1().min_h_0().child(inspector_message("No changes in this view.", None, role::TEXT_MUTED))
                 } else {
                     let rows = file.split_rows();
                     let mut list = div()
                         .id("changes-diff")
+                        .font_family(theme::CODE_FONT)
                         .debug_selector(|| "changes-diff".to_owned())
                         .flex()
                         .flex_col()
                         .flex_1()
                         .min_h_0()
                         .overflow_y_scroll()
-                        .bg(color(0x111316));
+                        .bg(color(role::SURFACE_TERMINAL));
                     let mut shown = 0usize;
                     for row in rows {
                         if shown >= 4000 {
@@ -7397,9 +7398,9 @@ impl Shell {
                                 div()
                                     .flex_none()
                                     .px(px(12.0))
-                                    .py(px(6.0))
-                                    .text_size(px(10.5))
-                                    .text_color(color(observed::FILES_TREE_MUTED))
+                                    .py(px(8.0))
+                                    .text_size(px(type_scale::XS))
+                                    .text_color(color(role::TEXT_MUTED))
                                     .child("Diff truncated after 4000 rows."),
                             );
                             break;
@@ -7414,9 +7415,9 @@ impl Shell {
                                         .flex()
                                         .items_center()
                                         .px(px(12.0))
-                                        .bg(color(observed::CHANGES_HUNK_BG))
-                                        .text_size(px(11.0))
-                                        .text_color(color(observed::FILES_TREE_MUTED))
+                                        .bg(color(role::SURFACE_PANEL))
+                                        .text_size(px(type_scale::SM))
+                                        .text_color(color(role::TEXT_MUTED))
                                         .child(header),
                                 );
                             }
@@ -7426,8 +7427,8 @@ impl Shell {
                                         .flex_none()
                                         .px(px(12.0))
                                         .py(px(8.0))
-                                        .text_size(px(11.0))
-                                        .text_color(color(observed::FILES_TREE_MUTED))
+                                        .text_size(px(type_scale::SM))
+                                        .text_color(color(role::TEXT_MUTED))
                                         .child(note),
                                 );
                             }
@@ -7438,8 +7439,8 @@ impl Shell {
                                         .flex_none()
                                         .items_stretch()
                                         .min_w_0()
-                                        .child(diff_cell(old, false))
-                                        .child(diff_cell(new, true)),
+                                        .child(diff_cell(old))
+                                        .child(diff_cell(new)),
                                 );
                             }
                         }
@@ -7455,7 +7456,7 @@ impl Shell {
             .min_w_0()
             .min_h_0()
             .h_full()
-            .bg(color(observed::SURFACE_TERMINAL))
+            .bg(color(role::SURFACE_TERMINAL))
             .child(header)
             .child(file_header)
             .child(body)
@@ -7472,14 +7473,14 @@ impl Shell {
             .h(px(FILES_HEADER_HEIGHT))
             .pl(px(12.0))
             .pr(px(4.0))
-            .child(icons::icon(icons::FOLDER, 15.0, 15.0, color(observed::FILES_TREE_FOLDER)))
+            .child(icons::icon(icons::FOLDER, 15.0, 15.0, color(hue::FOLDER)))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .truncate()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(color(observed::FILES_TITLE))
+                    .text_color(color(role::TEXT))
                     .child(title),
             )
             .child(
@@ -7491,18 +7492,18 @@ impl Shell {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded(px(4.0))
+                    .rounded(px(radius::CONTROL))
                     .cursor_pointer()
-                    .hover(|style| style.bg(color(observed::FILES_ROW_HOVER)))
-                    .text_size(px(15.0))
+                    .hover(|style| style.bg(color(role::SURFACE_HOVER)))
+                    .text_size(px(type_scale::LG))
                     .line_height(relative(1.0))
-                    .text_color(color(observed::FILES_NAV_ICON))
+                    .text_color(color(role::TEXT_SECONDARY))
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_files(window, cx)))
                     .child("×"),
             );
         let mut panel = div().flex().flex_col().flex_1().min_h_0().child(header);
         if self.files.root.is_none() {
-            panel = panel.child(inspector_message("No project folder in this space.", Some("Add a folder with + to browse its files."), observed::TEXT_MUTED));
+            panel = panel.child(inspector_message("No project folder in this space.", Some("Add a folder with + to browse its files."), role::TEXT_MUTED));
             return panel;
         }
         let root_node = self.files.nodes.get("");
@@ -7511,7 +7512,7 @@ impl Shell {
             .and_then(|node| node.error.clone())
             .filter(|_| root_node.is_some_and(|node| node.entries.is_empty()));
         if first_load {
-            panel = panel.child(inspector_message("Loading files…", None, observed::FILES_TREE_MUTED));
+            panel = panel.child(inspector_message("Loading files…", None, role::TEXT_MUTED));
         } else if let Some(error) = root_error {
             panel = panel.child(
                 div()
@@ -7526,8 +7527,8 @@ impl Shell {
                             .flex_col()
                             .items_center()
                             .gap(px(8.0))
-                            .px(px(20.0))
-                            .child(div().text_color(color(observed::FILES_ERROR)).child(error))
+                            .px(px(24.0))
+                            .child(div().text_color(color(role::STATUS_ERROR)).child(error))
                             .child(button(
                                 "files-retry",
                                 "Retry",
@@ -7551,7 +7552,7 @@ impl Shell {
                             this.open_files_menu(event.position.x, event.position.y, String::new(), name, true, cx);
                         }),
                     )
-                    .child(inspector_message("No files in this folder.", None, observed::FILES_TREE_MUTED)),
+                    .child(inspector_message("No files in this folder.", None, role::TEXT_MUTED)),
             );
         } else {
             let tree_list = self.files.tree_list.clone();
@@ -7578,10 +7579,10 @@ impl Shell {
                             .styles(|styles| {
                                 styles
                                     .track(|track| track.width(px(10.0)))
-                                    .track_hover(|track| track.width(px(10.0)).bg(color(observed::FILES_ROW_HOVER)))
-                                    .thumb(|thumb| thumb.bg(color(observed::FILES_TREE_MUTED)).width(px(6.0)).inset(px(2.0)).radius(px(3.0)))
-                                    .thumb_hover(|thumb| thumb.bg(color(observed::FILES_TREE_TEXT)).width(px(7.0)).inset(px(1.5)).radius(px(3.5)))
-                                    .thumb_active(|thumb| thumb.bg(color(observed::FILES_TITLE)).width(px(7.0)).inset(px(1.5)).radius(px(3.5)))
+                                    .track_hover(|track| track.width(px(10.0)).bg(color(role::SURFACE_HOVER)))
+                                    .thumb(|thumb| thumb.bg(color(role::TEXT_MUTED)).width(px(6.0)).inset(px(2.0)).radius(px(3.0)))
+                                    .thumb_hover(|thumb| thumb.bg(color(role::TEXT_SECONDARY)).width(px(7.0)).inset(px(1.5)).radius(px(3.5)))
+                                    .thumb_active(|thumb| thumb.bg(color(role::TEXT)).width(px(7.0)).inset(px(1.5)).radius(px(3.5)))
                             }),
                     ),
             );
@@ -7600,24 +7601,24 @@ impl Shell {
                 .flex()
                 .flex_none()
                 .items_center()
-                .gap(px(6.0))
+                .gap(px(8.0))
                 .h(px(FILES_ROW_HEIGHT))
                 .pl(px(indent + 14.0 + 2.0 + 14.0 + 6.0))
                 .pr(px(8.0))
-                .text_size(px(12.0))
-                .text_color(color(if error { observed::FILES_ERROR } else { observed::FILES_TREE_MUTED }))
+                .text_size(px(type_scale::SM))
+                .text_color(color(if error { role::STATUS_ERROR } else { role::TEXT_MUTED }))
                 .child(div().flex_1().min_w_0().truncate().child(text));
             if retry.is_some() {
                 message = message.child(
                     div()
                         .id(SharedString::from(format!("tree-retry-{index}")))
                         .flex_none()
-                        .px(px(5.0))
+                        .px(px(4.0))
                         .py(px(1.0))
-                        .rounded(px(4.0))
+                        .rounded(px(radius::CONTROL))
                         .cursor_pointer()
-                        .hover(|style| style.bg(color(observed::FILES_ROW_HOVER)))
-                        .text_color(color(observed::FILES_NAV_ICON))
+                        .hover(|style| style.bg(color(role::SURFACE_HOVER)))
+                        .text_color(color(role::TEXT_SECONDARY))
                         .on_click(cx.listener(|this, _, window, cx| this.refresh_files_tree(window, cx)))
                         .child("Retry"),
                 );
@@ -7628,7 +7629,7 @@ impl Shell {
         let expanded = matches!(kind, TreeRowKind::Dir { expanded: true, .. });
         let linked = matches!(kind, TreeRowKind::Dir { linked: true, .. });
         let dim = if ignored { 0.55 } else { 1.0 };
-        let chevron_color = if ignored { observed::FILES_TREE_IGNORED } else { observed::FILES_TREE_CHEVRON };
+        let chevron_color = if ignored { role::TEXT_DISABLED } else { role::TEXT_MUTED };
         let chevron: AnyElement = if is_dir {
             if expanded {
                 icons::icon(icons::CHEVRON_DOWN, 8.0, 5.0, color(chevron_color)).into_any_element()
@@ -7639,13 +7640,13 @@ impl Shell {
             div().into_any_element()
         };
         let icon: AnyElement = if is_dir {
-            let folder_color = if ignored { observed::FILES_TREE_IGNORED } else { observed::FILES_TREE_FOLDER };
+            let folder_color = if ignored { role::TEXT_DISABLED } else { hue::FOLDER };
             icons::icon(icons::FOLDER, 14.0, 14.0, color(folder_color)).into_any_element()
         } else {
             file_icon(&name)
         };
         let label = if is_dir && linked { format!("{name} ↗") } else { name.clone() };
-        let text_color = if ignored { observed::FILES_TREE_IGNORED } else { observed::FILES_TREE_TEXT };
+        let text_color = if ignored { role::TEXT_DISABLED } else { role::TEXT_SECONDARY };
         let marker = status.map(git_marker);
         let active = match self.files.open_file.as_ref() {
             Some(OpenFileView::Ready(file)) => file.rel == rel,
@@ -7667,9 +7668,9 @@ impl Shell {
             .pl(px(indent))
             .pr(px(8.0))
             .cursor_pointer()
-            .when(active, |row| row.bg(color(observed::FILES_NAV_ACTIVE)))
+            .when(active, |row| row.bg(color(role::SURFACE_SELECTED)))
             .when(cut, |row| row.opacity(0.55))
-            .hover(|style| style.bg(color(observed::FILES_ROW_HOVER)))
+            .hover(|style| style.bg(color(role::SURFACE_HOVER)))
             .on_click(cx.listener(move |this, _, window, cx| this.activate_tree_row(index, window, cx)))
             .on_mouse_down(
                 MouseButton::Right,
@@ -7693,7 +7694,7 @@ impl Shell {
                 div()
                     .ml(px(6.0))
                     .flex_none()
-                    .text_size(px(11.0))
+                    .text_size(px(type_scale::SM))
                     .line_height(relative(1.0))
                     .font_weight(FontWeight::BOLD)
                     .text_color(color(tone))
@@ -7759,25 +7760,25 @@ impl Shell {
             .flex()
             .items_center()
             .justify_center()
-            .rounded(px(4.0))
+            .rounded(px(radius::CONTROL))
             .cursor_pointer()
-            .hover(|style| style.bg(color(observed::FILES_ROW_HOVER)))
-            .text_size(px(15.0))
+            .hover(|style| style.bg(color(role::SURFACE_HOVER)))
+            .text_size(px(type_scale::LG))
             .line_height(relative(1.0))
-            .text_color(color(observed::FILES_NAV_ICON))
+            .text_color(color(role::TEXT_SECONDARY))
             .on_click(cx.listener(|this, _, window, cx| this.close_open_file(window, cx)))
             .child("×");
         let mut header = div()
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(6.0))
+            .gap(px(8.0))
             .h(px(theme::HEADER_HEIGHT))
             .pl(px(10.0))
             .pr(px(if self.workspace.files_visible { 4.0 } else { 4.0 + FILES_REOPEN_RESERVED_RIGHT }))
             .border_b_1()
-            .border_color(color(observed::BORDER))
-            .bg(color(observed::FILES_PANEL_BG))
+            .border_color(color(role::BORDER))
+            .bg(color(role::SURFACE_PANEL))
             .child(file_icon(&name))
             .child(
                 div()
@@ -7785,7 +7786,7 @@ impl Shell {
                     .max_w(px(180.0))
                     .truncate()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(color(observed::FILES_TITLE))
+                    .text_color(color(role::TEXT))
                     .child(name.clone()),
             );
         if let Snapshot::Ready { language, .. } = &snapshot {
@@ -7796,8 +7797,8 @@ impl Shell {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(11.0))
-                    .text_color(color(observed::FILES_TREE_MUTED))
+                    .text_size(px(type_scale::SM))
+                    .text_color(color(role::TEXT_MUTED))
                     .child(syntax::language_label(language)),
             );
         } else {
@@ -7805,7 +7806,7 @@ impl Shell {
         }
         if let Snapshot::Ready { dirty, saving, .. } = &snapshot {
             if *dirty {
-                header = header.child(div().flex_none().text_color(color(observed::TAB_ACTIVE_INDICATOR)).child("●"));
+                header = header.child(div().flex_none().text_color(color(role::STATUS_WORKING)).child("●"));
             }
             let can_save = *dirty && !*saving;
             let save_label = if *saving { "Saving…" } else { "Save" };
@@ -7814,18 +7815,18 @@ impl Shell {
                     .id("file-save")
                     .debug_selector(|| "file-save".to_owned())
                     .flex_none()
-                    .px(px(7.0))
+                    .px(px(8.0))
                     .py(px(2.0))
-                    .rounded(px(4.0))
+                    .rounded(px(radius::CONTROL))
                     .border_1()
-                    .border_color(color(observed::BORDER))
-                    .text_size(px(11.0))
+                    .border_color(color(role::BORDER))
+                    .text_size(px(type_scale::SM))
                     .line_height(relative(1.2))
-                    .text_color(color(if can_save { observed::FILES_TITLE } else { observed::FILES_TREE_MUTED }))
+                    .text_color(color(if can_save { role::TEXT } else { role::TEXT_MUTED }))
                     .when(can_save, |button| {
                         button
                             .cursor_pointer()
-                            .hover(|style| style.bg(color(observed::FILES_ROW_HOVER)))
+                            .hover(|style| style.bg(color(role::SURFACE_HOVER)))
                             .on_click(cx.listener(|this, _, window, cx| this.save_open_file(window, cx)))
                     })
                     .child(save_label),
@@ -7835,16 +7836,16 @@ impl Shell {
                     .id("file-reload-button")
                     .debug_selector(|| "file-reload-button".to_owned())
                     .flex_none()
-                    .px(px(7.0))
+                    .px(px(8.0))
                     .py(px(2.0))
-                    .rounded(px(4.0))
+                    .rounded(px(radius::CONTROL))
                     .border_1()
-                    .border_color(color(observed::BORDER))
-                    .text_size(px(11.0))
+                    .border_color(color(role::BORDER))
+                    .text_size(px(type_scale::SM))
                     .line_height(relative(1.2))
-                    .text_color(color(observed::FILES_TITLE))
+                    .text_color(color(role::TEXT))
                     .cursor_pointer()
-                    .hover(|style| style.bg(color(observed::FILES_ROW_HOVER)))
+                    .hover(|style| style.bg(color(role::SURFACE_HOVER)))
                     .on_click(cx.listener(|this, _, window, cx| this.request_reload_open_file(window, cx)))
                     .child("Reload"),
             );
@@ -7857,11 +7858,11 @@ impl Shell {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded(px(4.0))
+                    .rounded(px(radius::CONTROL))
                     .cursor_pointer()
-                    .hover(|style| style.bg(color(observed::FILES_ROW_HOVER)))
+                    .hover(|style| style.bg(color(role::SURFACE_HOVER)))
                     .on_click(cx.listener(|this, _, _, _| this.open_external_file()))
-                    .child(icons::icon(icons::EXTERNAL, 12.0, 12.0, color(observed::FILES_NAV_ICON))),
+                    .child(icons::icon(icons::EXTERNAL, 12.0, 12.0, color(role::TEXT_SECONDARY))),
             );
         }
         header = header.child(close);
@@ -7871,7 +7872,7 @@ impl Shell {
         }
         match snapshot {
             Snapshot::Loading { .. } => {
-                panel = panel.child(inspector_message("Loading file…", None, observed::FILES_TREE_MUTED));
+                panel = panel.child(inspector_message("Loading file…", None, role::TEXT_MUTED));
             }
             Snapshot::Error { message, .. } => {
                 panel = panel.child(
@@ -7890,8 +7891,8 @@ impl Shell {
                                 .gap(px(8.0))
                                 .w_full()
                                 .min_w_0()
-                                .px(px(20.0))
-                                .child(div().w_full().min_w_0().text_center().text_color(color(observed::FILES_ERROR)).child(message))
+                                .px(px(24.0))
+                                .child(div().w_full().min_w_0().text_center().text_color(color(role::STATUS_ERROR)).child(message))
                                 .child(button(
                                     "file-retry",
                                     "Retry",
@@ -7923,26 +7924,26 @@ impl Shell {
                             .flex_none()
                             .items_center()
                             .gap(px(8.0))
-                            .px(px(10.0))
-                            .py(px(5.0))
-                            .bg(color(0x2A2520))
+                            .px(px(12.0))
+                            .py(px(4.0))
+                            .bg(color(role::WARNING_BG))
                             .border_b_1()
-                            .border_color(color(observed::BORDER))
-                            .child(div().flex_1().min_w_0().text_size(px(11.0)).text_color(color(observed::FILES_WARNING)).child(text))
+                            .border_color(color(role::BORDER))
+                            .child(div().flex_1().min_w_0().text_size(px(type_scale::SM)).text_color(color(role::STATUS_WORKING)).child(text))
                             .child(
                                 div()
                                     .id("file-reload")
                                     .debug_selector(|| "file-reload".to_owned())
                                     .flex_none()
-                                    .px(px(7.0))
+                                    .px(px(8.0))
                                     .py(px(2.0))
-                                    .rounded(px(4.0))
+                                    .rounded(px(radius::CONTROL))
                                     .border_1()
-                                    .border_color(color(observed::BORDER))
+                                    .border_color(color(role::BORDER))
                                     .cursor_pointer()
-                                    .hover(|style| style.bg(color(observed::FILES_ROW_HOVER)))
-                                    .text_size(px(11.0))
-                                    .text_color(color(observed::FILES_TITLE))
+                                    .hover(|style| style.bg(color(role::SURFACE_HOVER)))
+                                    .text_size(px(type_scale::SM))
+                                    .text_color(color(role::TEXT))
                                     .on_click(cx.listener(|this, _, window, cx| this.reload_open_file(window, cx)))
                                     .child("Reload"),
                             ),
@@ -7956,12 +7957,12 @@ impl Shell {
                             .flex()
                             .flex_none()
                             .items_center()
-                            .px(px(10.0))
-                            .py(px(5.0))
-                            .bg(color(0x2A2022))
+                            .px(px(12.0))
+                            .py(px(4.0))
+                            .bg(color(role::ERROR_BG))
                             .border_b_1()
-                            .border_color(color(observed::BORDER))
-                            .child(div().flex_1().min_w_0().text_size(px(11.0)).text_color(color(observed::FILES_ERROR)).child(text)),
+                            .border_color(color(role::BORDER))
+                            .child(div().flex_1().min_w_0().text_size(px(type_scale::SM)).text_color(color(role::STATUS_ERROR)).child(text)),
                     );
                 }
                 panel = panel
@@ -7972,8 +7973,8 @@ impl Shell {
                             .min_h_0()
                             .min_w_0()
                             .overflow_hidden()
-                            .bg(color(observed::FILES_EDITOR_BG))
-                            .child(div().size_full().child(Editor::new(&editor))),
+                            .bg(color(role::SURFACE_PANEL))
+                            .child(div().size_full().font_family(theme::CODE_FONT).child(Editor::new(&editor))),
                     )
                     .child(
                         div()
@@ -7982,12 +7983,12 @@ impl Shell {
                             .items_center()
                             .gap(px(8.0))
                             .h(px(24.0))
-                            .px(px(10.0))
+                            .px(px(12.0))
                             .border_t_1()
-                            .border_color(color(observed::BORDER))
-                            .bg(color(observed::FILES_NAV_BG))
-                            .text_size(px(11.0))
-                            .text_color(color(observed::FILES_TREE_MUTED))
+                            .border_color(color(role::BORDER))
+                            .bg(color(role::SURFACE_APP))
+                            .text_size(px(type_scale::SM))
+                            .text_color(color(role::TEXT_MUTED))
                             .child(div().flex_1().min_w_0().truncate().child(rel))
                             .child(
                                 div()
@@ -7999,8 +8000,8 @@ impl Shell {
                             .child(div().id("editor-language").debug_selector(|| "editor-language".to_owned()).flex_none().child(syntax::language_label(language)))
                             .child(div().flex_none().child("UTF-8"))
                             .child(div().flex_none().child(if crlf { "CRLF" } else { "LF" }))
-                            .when(dirty, |footer| footer.child(div().flex_none().text_color(color(observed::TAB_ACTIVE_INDICATOR)).child("Modified")))
-                            .when(!dirty && saved, |footer| footer.child(div().flex_none().text_color(color(observed::FILES_SAVED)).child("Saved"))),
+                            .when(dirty, |footer| footer.child(div().flex_none().text_color(color(role::STATUS_WORKING)).child("Modified")))
+                            .when(!dirty && saved, |footer| footer.child(div().flex_none().text_color(color(role::STATUS_DONE)).child("Saved"))),
                     );
             }
         }
@@ -8016,9 +8017,9 @@ impl Shell {
             .flex_none()
             .w(px(width))
             .h_full()
-            .bg(color(observed::FILES_EDITOR_BG))
+            .bg(color(role::SURFACE_PANEL))
             .border_l_1()
-            .border_color(color(observed::BORDER))
+            .border_color(color(role::BORDER))
             .child(panel)
             .child(handle)
             .into_any_element()
@@ -8037,15 +8038,15 @@ impl Shell {
             .justify_center()
             .h(px(22.0))
             .px(px(4.0))
-            .rounded(px(3.0))
+            .rounded(px(radius::CONTROL))
             .cursor_pointer()
-            .text_size(px(11.0))
+            .text_size(px(type_scale::SM))
             .line_height(relative(1.0))
             .when(self.files.case_sensitive, |button| {
-                button.bg(color(observed::FILES_NAV_ACTIVE)).text_color(color(observed::FILES_TITLE))
+                button.bg(color(role::SURFACE_SELECTED)).text_color(color(role::TEXT))
             })
             .when(!self.files.case_sensitive, |button| {
-                button.text_color(color(observed::SEARCH_MUTED)).hover(|style| style.bg(color(observed::FILES_ROW_HOVER)))
+                button.text_color(color(role::TEXT_MUTED)).hover(|style| style.bg(color(role::SURFACE_HOVER)))
             })
             .on_click(cx.listener(|this, _, window, cx| this.toggle_search_case(window, cx)))
             .child("Aa");
@@ -8058,15 +8059,15 @@ impl Shell {
             .justify_center()
             .h(px(22.0))
             .px(px(4.0))
-            .rounded(px(3.0))
+            .rounded(px(radius::CONTROL))
             .cursor_pointer()
-            .text_size(px(11.0))
+            .text_size(px(type_scale::SM))
             .line_height(relative(1.0))
             .when(self.files.regex, |button| {
-                button.bg(color(observed::FILES_NAV_ACTIVE)).text_color(color(observed::FILES_TITLE))
+                button.bg(color(role::SURFACE_SELECTED)).text_color(color(role::TEXT))
             })
             .when(!self.files.regex, |button| {
-                button.text_color(color(observed::SEARCH_MUTED)).hover(|style| style.bg(color(observed::FILES_ROW_HOVER)))
+                button.text_color(color(role::TEXT_MUTED)).hover(|style| style.bg(color(role::SURFACE_HOVER)))
             })
             .on_click(cx.listener(|this, _, window, cx| this.toggle_search_regex(window, cx)))
             .child(".*");
@@ -8076,28 +8077,28 @@ impl Shell {
             .gap(px(4.0))
             .h(px(32.0))
             .px(px(8.0))
-            .rounded(px(4.0))
-            .bg(color(observed::SEARCH_INPUT_BG))
+            .rounded(px(radius::CONTROL))
+            .bg(color(role::SURFACE_INPUT))
             .border_1()
-            .border_color(color(observed::SEARCH_INPUT_BORDER))
+            .border_color(color(role::BORDER_STRONG))
             .child(div().flex_1().min_w_0().child(Input::new(&query_input)))
             .child(toggle_case)
             .child(toggle_regex);
         let scope = if self.files.include.trim().is_empty() { ".".to_owned() } else { self.files.include.trim().to_owned() };
-        let options_chevron: AnyElement = icons::icon(icons::CHEVRON_DOWN, 8.0, 5.0, color(observed::FILES_TREE_CHEVRON)).into_any_element();
+        let options_chevron: AnyElement = icons::icon(icons::CHEVRON_DOWN, 8.0, 5.0, color(role::TEXT_MUTED)).into_any_element();
         let options_row = div()
             .id("search-options")
             .debug_selector(|| "search-options".to_owned())
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(6.0))
+            .gap(px(8.0))
             .h(px(30.0))
             .px(px(12.0))
             .cursor_pointer()
-            .text_size(px(12.0))
-            .text_color(color(observed::SEARCH_OPTION))
-            .hover(|style| style.text_color(color(observed::FILES_TITLE)))
+            .text_size(px(type_scale::SM))
+            .text_color(color(role::TEXT_SECONDARY))
+            .hover(|style| style.text_color(color(role::TEXT)))
             .on_click(cx.listener(|this, _, window, cx| this.toggle_search_filters(window, cx)))
             .child(options_chevron)
             .child(div().flex_1().min_w_0().truncate().child(format!("Include: {scope}")));
@@ -8112,12 +8113,12 @@ impl Shell {
                     .flex_none()
                     .flex_col()
                     .pt(px(10.0))
-                    .child(div().px(px(12.0)).font_weight(FontWeight::SEMIBOLD).text_color(color(observed::SEARCH_TITLE)).child("SEARCH IN FILES"))
-                    .child(div().px(px(10.0)).pt(px(8.0)).child(query_row)),
+                    .child(div().px(px(12.0)).font_weight(FontWeight::SEMIBOLD).text_color(color(role::TEXT)).child("SEARCH IN FILES"))
+                    .child(div().px(px(12.0)).pt(px(8.0)).child(query_row)),
             )
             .child(options_row);
         if self.files.filters_open {
-            let mut filters = div().flex().flex_none().flex_col().gap(px(5.0)).px(px(12.0)).pb(px(6.0));
+            let mut filters = div().flex().flex_none().flex_col().gap(px(4.0)).px(px(12.0)).pb(px(6.0));
             for (label, input, id, debug) in [
                 ("Include", include_input, "search-include-input", "search-include"),
                 ("Exclude", exclude_input, "search-exclude-input", "search-exclude"),
@@ -8127,8 +8128,8 @@ impl Shell {
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(6.0))
-                            .child(div().flex_none().w(px(52.0)).text_size(px(11.0)).text_color(color(observed::SEARCH_MUTED)).child(label))
+                            .gap(px(8.0))
+                            .child(div().flex_none().w(px(52.0)).text_size(px(type_scale::SM)).text_color(color(role::TEXT_MUTED)).child(label))
                             .child(
                                 div()
                                     .id(id)
@@ -8138,11 +8139,11 @@ impl Shell {
                                     .min_w_0()
                                     .items_center()
                                     .h(px(28.0))
-                                    .px(px(6.0))
-                                    .rounded(px(4.0))
-                                    .bg(color(observed::SEARCH_INPUT_BG))
+                                    .px(px(8.0))
+                                    .rounded(px(radius::CONTROL))
+                                    .bg(color(role::SURFACE_INPUT))
                                     .border_1()
-                                    .border_color(color(observed::BORDER))
+                                    .border_color(color(role::BORDER))
                                     .child(Input::new(&input)),
                             ),
                     );
@@ -8165,20 +8166,20 @@ impl Shell {
                     .px(px(12.0))
                     .pt(px(10.0))
                     .pb(px(8.0))
-                    .text_size(px(12.0))
-                    .text_color(color(observed::SEARCH_META))
+                    .text_size(px(type_scale::SM))
+                    .text_color(color(role::TEXT_SECONDARY))
                     .child(summary),
             );
         }
-        panel = panel.child(div().flex().flex_none().h(px(1.0)).bg(color(observed::BORDER)));
+        panel = panel.child(div().flex().flex_none().h(px(1.0)).bg(color(role::BORDER)));
         let body: AnyElement = match &self.files.search_status {
             SearchStatus::Idle => inspector_message(
                 "Search inside the workspace",
                 Some("Type to search file contents. Use Aa for case and .* for regex."),
-                observed::FILES_TREE_MUTED,
+                role::TEXT_MUTED,
             )
             .into_any_element(),
-            SearchStatus::Loading => inspector_message("Searching…", Some("Scanning files that match Include and Exclude."), observed::SEARCH_META).into_any_element(),
+            SearchStatus::Loading => inspector_message("Searching…", Some("Scanning files that match Include and Exclude."), role::TEXT_SECONDARY).into_any_element(),
             SearchStatus::Error(error) => {
                 let error = error.clone();
                 div()
@@ -8198,7 +8199,7 @@ impl Shell {
                             .w_full()
                             .min_w_0()
                             .px(px(16.0))
-                            .child(div().w_full().min_w_0().text_center().text_color(color(observed::FILES_ERROR)).child(error))
+                            .child(div().w_full().min_w_0().text_center().text_color(color(role::STATUS_ERROR)).child(error))
                             .child(button(
                                 "search-retry",
                                 "Retry",
@@ -8210,7 +8211,7 @@ impl Shell {
             }
             SearchStatus::Ready(outcome) if outcome.total == 0 => {
                 let query = self.files.query.trim().to_owned();
-                inspector_message(format!("No results for “{query}”"), Some("Try another query or adjust Include and Exclude."), observed::FILES_TREE_MUTED).into_any_element()
+                inspector_message(format!("No results for “{query}”"), Some("Try another query or adjust Include and Exclude."), role::TEXT_MUTED).into_any_element()
             }
             SearchStatus::Ready(_) => list(self.files.search_list.clone(), cx.processor(|this, index, _, cx| this.search_row_element(index, cx)))
                 .flex_1()
@@ -8232,9 +8233,9 @@ impl Shell {
                 let toggle_rel = rel.clone();
                 let selector = format!("search-file-{rel}");
                 let chevron: AnyElement = if collapsed {
-                    icons::icon(icons::CHEVRON_RIGHT, 5.0, 8.0, color(observed::FILES_TREE_CHEVRON)).into_any_element()
+                    icons::icon(icons::CHEVRON_RIGHT, 5.0, 8.0, color(role::TEXT_MUTED)).into_any_element()
                 } else {
-                    icons::icon(icons::CHEVRON_DOWN, 8.0, 5.0, color(observed::FILES_TREE_CHEVRON)).into_any_element()
+                    icons::icon(icons::CHEVRON_DOWN, 8.0, 5.0, color(role::TEXT_MUTED)).into_any_element()
                 };
                 div()
                     .id(SharedString::from(format!("search-file-row-{index}")))
@@ -8243,12 +8244,12 @@ impl Shell {
                     .flex()
                     .flex_none()
                     .items_center()
-                    .gap(px(6.0))
+                    .gap(px(8.0))
                     .h(px(24.0))
                     .pl(px(10.0))
                     .pr(px(10.0))
                     .cursor_pointer()
-                    .hover(|style| style.bg(color(observed::FILES_ROW_HOVER)))
+                    .hover(|style| style.bg(color(role::SURFACE_HOVER)))
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle_search_collapsed(&toggle_rel, cx)))
                     .child(div().size(px(12.0)).flex_none().flex().items_center().justify_center().child(chevron))
                     .child(file_icon(&name))
@@ -8258,10 +8259,10 @@ impl Shell {
                             .max_w(px(150.0))
                             .truncate()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(color(observed::SEARCH_RESULT_TITLE))
+                            .text_color(color(role::TEXT))
                             .child(name),
                     )
-                    .child(div().flex_1().min_w_0().truncate().text_size(px(11.0)).text_color(color(observed::SEARCH_MUTED)).child(parent))
+                    .child(div().flex_1().min_w_0().truncate().text_size(px(type_scale::SM)).text_color(color(role::TEXT_MUTED)).child(parent))
                     .into_any_element()
             }
             SearchRow::Match { file: file_index, match_index } => {
@@ -8283,7 +8284,7 @@ impl Shell {
                     .pl(px(28.0))
                     .pr(px(10.0))
                     .cursor_pointer()
-                    .hover(|style| style.bg(color(observed::FILES_ROW_HOVER)))
+                    .hover(|style| style.bg(color(role::SURFACE_HOVER)))
                     .on_click(cx.listener(move |this, _, window, cx| this.request_open_file(rel.clone(), Some(line), window, cx)))
                     .child(
                         div()
@@ -8291,8 +8292,8 @@ impl Shell {
                             .w(px(34.0))
                             .flex()
                             .justify_end()
-                            .text_size(px(11.0))
-                            .text_color(color(observed::SEARCH_LINE_NUMBER))
+                            .text_size(px(type_scale::SM))
+                            .text_color(color(role::TEXT_MUTED))
                             .child(line.to_string()),
                     )
                     .child(
@@ -8300,9 +8301,10 @@ impl Shell {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(11.5))
+                            .text_size(px(type_scale::SM))
                             .line_height(relative(1.35))
-                            .text_color(color(observed::SEARCH_SNIPPET))
+                            .font_family(theme::CODE_FONT)
+                            .text_color(color(role::TEXT_SECONDARY))
                             .child(snippet),
                     )
                     .into_any_element()
@@ -8325,12 +8327,12 @@ impl Shell {
             .flex_none()
             .items_center()
             .justify_end()
-            .gap(px(5.0))
+            .gap(px(4.0))
             .h(px(FILES_NAV_HEIGHT))
-            .px(px(10.0))
-            .bg(color(observed::FILES_NAV_BG))
+            .px(px(12.0))
+            .bg(color(role::SURFACE_APP))
             .border_t_1()
-            .border_color(color(observed::BORDER))
+            .border_color(color(role::BORDER))
             .child(
                 div()
                     .id("files-nav-files")
@@ -8341,10 +8343,10 @@ impl Shell {
                     .flex_none()
                     .items_center()
                     .justify_center()
-                    .rounded(px(4.0))
+                    .rounded(px(radius::CONTROL))
                     .cursor_pointer()
-                    .when(files_selected, |button| button.bg(color(observed::FILES_NAV_ACTIVE)))
-                    .when(!files_selected, |button| button.hover(|style| style.bg(color(observed::FILES_ROW_HOVER))))
+                    .when(files_selected, |button| button.bg(color(role::SURFACE_SELECTED)))
+                    .when(!files_selected, |button| button.hover(|style| style.bg(color(role::SURFACE_HOVER))))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.files.mode = InspectorMode::Files;
                         cx.notify();
@@ -8353,7 +8355,7 @@ impl Shell {
                         icons::DOC,
                         12.0,
                         14.0,
-                        color(if files_selected { observed::FILES_NAV_ICON_ACTIVE } else { observed::FILES_NAV_ICON }),
+                        color(if files_selected { role::TEXT } else { role::TEXT_SECONDARY }),
                     )),
             )
             .child(
@@ -8366,22 +8368,22 @@ impl Shell {
                     .items_center()
                     .gap(px(4.0))
                     .px(px(4.0))
-                    .rounded(px(4.0))
+                    .rounded(px(radius::CONTROL))
                     .cursor_pointer()
-                    .when(changes_selected, |button| button.bg(color(observed::FILES_NAV_ACTIVE)))
-                    .when(!changes_selected, |button| button.hover(|style| style.bg(color(observed::FILES_ROW_HOVER))))
+                    .when(changes_selected, |button| button.bg(color(role::SURFACE_SELECTED)))
+                    .when(!changes_selected, |button| button.hover(|style| style.bg(color(role::SURFACE_HOVER))))
                     .on_click(cx.listener(|this, _, window, cx| this.open_changes(window, cx)))
                     .child(icons::icon(
                         icons::BRANCH,
                         11.0,
                         13.0,
-                        color(if changes_selected { observed::FILES_NAV_ICON_ACTIVE } else { observed::FILES_NAV_ICON }),
+                        color(if changes_selected { role::TEXT } else { role::TEXT_SECONDARY }),
                     ))
                     .child(
                         div()
-                            .text_size(px(11.0))
+                            .text_size(px(type_scale::SM))
                             .line_height(relative(1.0))
-                            .text_color(color(if changes_selected { observed::FILES_NAV_ICON_ACTIVE } else { observed::FILES_NAV_ICON }))
+                            .text_color(color(if changes_selected { role::TEXT } else { role::TEXT_SECONDARY }))
                             .child(changes.to_string()),
                     ),
             )
@@ -8395,16 +8397,16 @@ impl Shell {
                     .flex_none()
                     .items_center()
                     .justify_center()
-                    .rounded(px(4.0))
+                    .rounded(px(radius::CONTROL))
                     .cursor_pointer()
-                    .when(search_selected, |button| button.bg(color(observed::FILES_NAV_ACTIVE)))
-                    .when(!search_selected, |button| button.hover(|style| style.bg(color(observed::FILES_ROW_HOVER))))
+                    .when(search_selected, |button| button.bg(color(role::SURFACE_SELECTED)))
+                    .when(!search_selected, |button| button.hover(|style| style.bg(color(role::SURFACE_HOVER))))
                     .on_click(cx.listener(|this, _, window, cx| this.open_search(window, cx)))
                     .child(icons::icon(
                         icons::SEARCH,
                         12.0,
                         12.0,
-                        color(if search_selected { observed::FILES_NAV_ICON_ACTIVE } else { observed::FILES_NAV_ICON }),
+                        color(if search_selected { role::TEXT } else { role::TEXT_SECONDARY }),
                     )),
             )
     }
@@ -8418,14 +8420,14 @@ impl Shell {
             .items_center()
             .justify_center()
             .size(px(20.0))
-            .rounded(px(4.0))
+            .rounded(px(radius::CONTROL))
             .cursor_pointer()
-            .hover(|style| style.bg(color(observed::SURFACE_HOVER)))
+            .hover(|style| style.bg(color(role::SURFACE_HOVER)))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.sidebar_collapsed = collapse;
                 cx.notify();
             }))
-            .child(icons::icon(icons::PANEL_LEFT, 14.0, 12.0, color(observed::SIDEBAR_ICON)))
+            .child(icons::icon(icons::PANEL_LEFT, 14.0, 12.0, color(role::TEXT_SECONDARY)))
     }
 
     fn tab_bar_sidebar_toggle(&mut self, cx: &mut Context<Self>) -> Div {
@@ -8740,13 +8742,13 @@ impl Shell {
             .flex_col()
             .gap(px(8.0))
             .p(px(10.0))
-            .rounded(px(8.0))
+            .rounded(px(radius::PANEL))
             .border_1()
-            .border_color(color(observed::BORDER))
-            .bg(color(observed::SURFACE_STATUS))
+            .border_color(color(role::BORDER))
+            .bg(color(role::SURFACE_RAISED))
             .shadow_md()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(13.0)).text_color(color(observed::TITLEBAR_TEXT)).child("Switch branch"))
+            .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(type_scale::MD)).text_color(color(role::TEXT)).child("Switch branch"))
             .child(
                 div()
                     .id("branch-search")
@@ -8755,17 +8757,17 @@ impl Shell {
                     .items_center()
                     .h(px(28.0))
                     .px(px(8.0))
-                    .rounded(px(5.0))
+                    .rounded(px(radius::CONTROL))
                     .border_1()
-                    .border_color(color(observed::TAB_ACTIVE_INDICATOR))
-                    .bg(color(observed::SURFACE_TERMINAL))
+                    .border_color(color(role::ACCENT))
+                    .bg(color(role::SURFACE_TERMINAL))
                     .child(Input::new(&input)),
             )
             .child(
                 div()
-                    .text_size(px(9.5))
+                    .text_size(px(type_scale::XS))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(color(observed::TEXT_MUTED))
+                    .text_color(color(role::TEXT_MUTED))
                     .child("LOCAL BRANCHES"),
             );
         let mut list = div().id("branch-list").flex().flex_col().gap(px(2.0)).min_h_0().overflow_y_scroll();
@@ -8774,7 +8776,7 @@ impl Shell {
                 div()
                     .px(px(8.0))
                     .py(px(8.0))
-                    .text_color(color(observed::SIDEBAR_MUTED))
+                    .text_color(color(role::TEXT_MUTED))
                     .child("No matching branches"),
             );
         }
@@ -8794,10 +8796,10 @@ impl Shell {
                     .gap(px(8.0))
                     .h(px(28.0))
                     .px(px(8.0))
-                    .rounded(px(5.0))
+                    .rounded(px(radius::CONTROL))
                     .when(!blocked, |row| row.cursor_pointer())
-                    .when(is_current || index == selected, |row| row.bg(color(observed::SURFACE_SELECTED)))
-                    .when(!is_current && index != selected, |row| row.hover(|style| style.bg(color(observed::SIDEBAR_HOVER))))
+                    .when(is_current || index == selected, |row| row.bg(color(role::SURFACE_SELECTED)))
+                    .when(!is_current && index != selected, |row| row.hover(|style| style.bg(color(role::SURFACE_HOVER))))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.choose_branch(click_branch.clone(), false, window, cx);
                     }))
@@ -8805,7 +8807,7 @@ impl Shell {
                         icons::BRANCH,
                         11.0,
                         11.0,
-                        color(if is_current { observed::BRANCH_ICON } else { observed::SIDEBAR_WORKTREE_BRANCH }),
+                        color(if is_current { hue::BRANCH } else { role::TEXT_MUTED }),
                     ))
                     .child(
                         div()
@@ -8813,11 +8815,11 @@ impl Shell {
                             .min_w_0()
                             .truncate()
                             .font_weight(if is_current { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
-                            .text_color(color(if is_current { observed::TITLEBAR_TEXT } else { observed::SIDEBAR_WORKTREE_TEXT }))
+                            .text_color(color(if is_current { role::TEXT } else { role::TEXT_SECONDARY }))
                             .child(branch),
                     )
                     .when(is_current, |row| {
-                        row.child(div().flex_none().text_color(color(observed::STATUS_DONE)).child("\u{2713}"))
+                        row.child(div().flex_none().text_color(color(role::STATUS_DONE)).child("\u{2713}"))
                     }),
             );
         }
@@ -8827,9 +8829,9 @@ impl Shell {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(6.0))
-                    .text_size(px(11.0))
-                    .text_color(color(observed::STATUS_WORKING))
+                    .gap(px(8.0))
+                    .text_size(px(type_scale::SM))
+                    .text_color(color(role::STATUS_WORKING))
                     .child(format!("Switching to {pending}\u{2026}")),
             );
         }
@@ -8839,16 +8841,16 @@ impl Shell {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(6.0))
+                    .gap(px(8.0))
                     .p(px(8.0))
-                    .rounded(px(5.0))
-                    .bg(color(observed::SURFACE_TERMINAL))
+                    .rounded(px(radius::CONTROL))
+                    .bg(color(role::SURFACE_TERMINAL))
                     .border_1()
-                    .border_color(color(observed::STATUS_WORKING))
+                    .border_color(color(role::STATUS_WORKING))
                     .child(
                         div()
-                            .text_size(px(11.0))
-                            .text_color(color(observed::FILES_WARNING))
+                            .text_size(px(type_scale::SM))
+                            .text_color(color(role::STATUS_WORKING))
                             .child("The working tree has local changes. Switch anyway?"),
                     )
                     .child(
@@ -8856,7 +8858,7 @@ impl Shell {
                             .flex()
                             .items_center()
                             .justify_end()
-                            .gap(px(6.0))
+                            .gap(px(8.0))
                             .child(button(
                                 "branch-confirm-cancel",
                                 "Cancel",
@@ -8881,7 +8883,7 @@ impl Shell {
             let _ = branch;
         }
         if let Some(error) = error {
-            menu = menu.child(div().text_size(px(11.0)).text_color(color(declared::STATUS_ERROR)).child(error));
+            menu = menu.child(div().text_size(px(type_scale::SM)).text_color(color(role::STATUS_ERROR)).child(error));
         }
         Some(
             div()
@@ -8910,7 +8912,7 @@ impl Shell {
             .h(px(theme::HEADER_HEIGHT))
             .pl(px(14.0))
             .pr(px(6.0))
-            .bg(color(observed::TITLEBAR_BG))
+            .bg(color(role::SURFACE_APP))
             .cursor_pointer()
             .on_click(cx.listener(|this, _, window, cx| this.toggle_selector(window, cx)))
             .child(
@@ -8920,7 +8922,7 @@ impl Shell {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(img(icons::sasori_mark()).w(px(20.0)).h(px(20.0)).rounded(px(4.0))),
+                    .child(img(icons::sasori_mark()).w(px(20.0)).h(px(20.0)).rounded(px(radius::CONTROL))),
             )
             .child(
                 div()
@@ -8928,17 +8930,17 @@ impl Shell {
                     .flex_1()
                     .min_w_0()
                     .items_center()
-                    .gap(px(3.0))
+                    .gap(px(4.0))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .truncate()
                             
-                            .text_color(color(observed::TITLEBAR_MUTED))
+                            .text_color(color(role::TEXT_SECONDARY))
                             .child(selector_label),
                     )
-                    .child(icons::icon(icons::CHEVRON_DOWN, 8.0, 5.0, color(observed::TITLEBAR_MUTED))),
+                    .child(icons::icon(icons::CHEVRON_DOWN, 8.0, 5.0, color(role::TEXT_SECONDARY))),
             );
         let search = div()
             .id("palette-open")
@@ -8946,29 +8948,29 @@ impl Shell {
             .flex_1()
             .min_w_0()
             .items_center()
-            .gap(px(6.0))
+            .gap(px(8.0))
             .h(px(30.0))
-            .px(px(11.0))
-            .rounded(px(5.0))
-            .bg(color(observed::SURFACE_HOVER))
+            .px(px(12.0))
+            .rounded(px(radius::CONTROL))
+            .bg(color(role::SURFACE_HOVER))
             .cursor_pointer()
-            .hover(|style| style.bg(color(observed::SIDEBAR_CARD)))
+            .hover(|style| style.bg(color(role::SURFACE_RAISED)))
             .on_click(cx.listener(|this, _, window, cx| this.open_palette(window, cx)))
-            .child(icons::icon(icons::SEARCH, 12.0, 12.0, color(observed::SIDEBAR_SEARCH_TEXT)))
+            .child(icons::icon(icons::SEARCH, 12.0, 12.0, color(role::TEXT_SECONDARY)))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .truncate()
                     
-                    .text_color(color(observed::SIDEBAR_SEARCH_TEXT))
+                    .text_color(color(role::TEXT_SECONDARY))
                     .child("Search or run"),
             )
             .child(
                 div()
                     .flex_none()
                     
-                    .text_color(color(observed::SIDEBAR_SEARCH_SHORTCUT))
+                    .text_color(color(role::TEXT_MUTED))
                     .child("Ctrl ⇧ P"),
             );
 
@@ -8976,7 +8978,7 @@ impl Shell {
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(6.0))
+            .gap(px(8.0))
             .mt(px(10.0))
             .mx(px(10.0))
             .child(search)
@@ -8992,7 +8994,7 @@ impl Shell {
             .mt(px(14.0))
             .pl(px(14.0))
             .pr(px(11.0))
-            .child(div().font_weight(FontWeight::SEMIBOLD).text_color(color(observed::TEXT_SECONDARY)).child("PROJECTS"))
+            .child(div().font_weight(FontWeight::SEMIBOLD).text_color(color(role::TEXT_SECONDARY)).child("PROJECTS"))
             .child(
                 div()
                     .flex()
@@ -9007,9 +9009,9 @@ impl Shell {
                             .justify_center()
                             .w(px(22.0))
                             .h(px(20.0))
-                            .rounded(px(4.0))
+                            .rounded(px(radius::CONTROL))
                             .cursor_pointer()
-                            .hover(|style| style.bg(color(observed::SIDEBAR_CARD)))
+                            .hover(|style| style.bg(color(role::SURFACE_RAISED)))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_text_prompt(
                                     TextPromptAction::NewFolder,
@@ -9027,16 +9029,16 @@ impl Shell {
                                     .items_center()
                                     .justify_center()
                                     .size(px(16.0))
-                                    .child(icons::icon(icons::FOLDER, 13.0, 13.0, color(observed::SIDEBAR_ICON)))
+                                    .child(icons::icon(icons::FOLDER, 13.0, 13.0, color(role::TEXT_SECONDARY)))
                                     .child(
                                         div()
                                             .absolute()
                                             .right(px(0.0))
                                             .bottom(px(-1.0))
-                                            .text_size(px(10.0))
+                                            .text_size(px(type_scale::XS))
                                             .line_height(relative(1.0))
                                             .font_weight(FontWeight::BOLD)
-                                            .text_color(color(observed::SIDEBAR_ICON))
+                                            .text_color(color(role::TEXT_SECONDARY))
                                             .child("+"),
                                     ),
                             ),
@@ -9050,11 +9052,11 @@ impl Shell {
                             .justify_center()
                             .w(px(22.0))
                             .h(px(20.0))
-                            .rounded(px(4.0))
+                            .rounded(px(radius::CONTROL))
                             .cursor_pointer()
-                            .hover(|style| style.bg(color(observed::SIDEBAR_CARD)))
+                            .hover(|style| style.bg(color(role::SURFACE_RAISED)))
                             .on_click(cx.listener(|this, _, window, cx| this.open_organize(window, cx)))
-                            .child(icons::icon(icons::LIST, 9.0, 7.0, color(observed::SIDEBAR_ICON))),
+                            .child(icons::icon(icons::LIST, 9.0, 7.0, color(role::TEXT_SECONDARY))),
                     )
                     .child(
                         div()
@@ -9064,14 +9066,14 @@ impl Shell {
                             .justify_center()
                             .w(px(22.0))
                             .h(px(20.0))
-                            .rounded(px(4.0))
+                            .rounded(px(radius::CONTROL))
                             .when(add_enabled, |button| {
                                 button
                                     .cursor_pointer()
-                                    .hover(|style| style.bg(color(observed::SIDEBAR_CARD)))
+                                    .hover(|style| style.bg(color(role::SURFACE_RAISED)))
                                     .on_click(cx.listener(|this, _, window, cx| this.open_project_prompt(window, cx)))
                             })
-                            .child(icons::icon(icons::PLUS, 9.0, 9.0, color(if add_enabled { observed::SIDEBAR_ICON } else { observed::STATUS_IDLE }))),
+                            .child(icons::icon(icons::PLUS, 9.0, 9.0, color(if add_enabled { role::TEXT_SECONDARY } else { role::STATUS_IDLE }))),
                     ),
             );
 
@@ -9087,10 +9089,10 @@ impl Shell {
             .flex_col()
             .h(px(67.0))
             .border_t_1()
-            .border_color(color(observed::BORDER))
+            .border_color(color(role::BORDER))
             .justify_end()
             .pb(px(10.0))
-            .px(px(14.0))
+            .px(px(12.0))
             .child(
                 div()
                     .flex()
@@ -9103,12 +9105,12 @@ impl Shell {
                             .flex()
                             .flex_1()
                             .items_center()
-                            .gap(px(6.0))
+                            .gap(px(8.0))
                             .cursor_pointer()
-                            .hover(|style| style.bg(color(observed::SIDEBAR_HOVER)))
+                            .hover(|style| style.bg(color(role::SURFACE_HOVER)))
                             .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx)))
-                            .child(icons::icon(icons::GEAR, 13.0, 13.0, color(observed::SIDEBAR_FOOTER_TEXT)))
-                            .child(div().text_color(color(observed::SIDEBAR_FOOTER_TEXT)).child("Settings")),
+                            .child(icons::icon(icons::GEAR, 13.0, 13.0, color(role::TEXT_SECONDARY)))
+                            .child(div().text_color(color(role::TEXT_SECONDARY)).child("Settings")),
                     )
                     .child(
                         div()
@@ -9118,13 +9120,13 @@ impl Shell {
                             .flex_1()
                             .justify_center()
                             .items_center()
-                            .gap(px(6.0))
+                            .gap(px(8.0))
                             .cursor_pointer()
-                            .hover(|style| style.bg(color(observed::SIDEBAR_HOVER)))
+                            .hover(|style| style.bg(color(role::SURFACE_HOVER)))
                             .on_click(cx.listener(|this, _, _, cx| this.open_help(cx)))
-                            .text_color(color(observed::SIDEBAR_FOOTER_TEXT))
+                            .text_color(color(role::TEXT_SECONDARY))
                             .child("Help")
-                            .child(div().text_color(color(observed::SIDEBAR_ICON)).child("?")),
+                            .child(div().text_color(color(role::TEXT_SECONDARY)).child("?")),
                     ),
             );
 
@@ -9135,9 +9137,9 @@ impl Shell {
             .flex_none()
             .w(px(width))
             .h_full()
-            .bg(color(observed::SURFACE_SHELL))
+            .bg(color(role::SURFACE_APP))
             .border_r_1()
-            .border_color(color(observed::BORDER))
+            .border_color(color(role::BORDER))
             .child(titlebar)
             .child(search_row)
             .child(projects_header)
@@ -9160,15 +9162,15 @@ impl Shell {
                 .pl(px(15.0))
                 .pr(px(14.0))
                 .cursor_pointer()
-                .hover(|style| style.bg(color(observed::SIDEBAR_HOVER)))
+                .hover(|style| style.bg(color(role::SURFACE_HOVER)))
                 .on_click(cx.listener(|this, _, window, cx| this.open_machines(window, cx)))
-                .text_color(color(observed::TEXT_MUTED))
+                .text_color(color(role::TEXT_MUTED))
                 .child(div().flex_none().size(px(6.0)).rounded_full().bg(color(match state.as_str() {
-                    "connected" => observed::STATUS_DONE,
-                    "connecting" => observed::STATUS_WORKING,
-                    "needs_login" => observed::STATUS_BLOCKED,
-                    "unreachable" => declared::STATUS_ERROR,
-                    _ => observed::SIDEBAR_MUTED,
+                    "connected" => role::STATUS_DONE,
+                    "connecting" => role::STATUS_WORKING,
+                    "needs_login" => role::STATUS_BLOCKED,
+                    "unreachable" => role::STATUS_ERROR,
+                    _ => role::TEXT_MUTED,
                 })))
                 .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(name.to_uppercase()))
                 .child(div().flex_none().truncate().max_w(px(78.0)).child(detail))
@@ -9192,12 +9194,12 @@ impl Shell {
                     .flex()
                     .flex_none()
                     .items_center()
-                    .gap(px(7.0))
+                    .gap(px(8.0))
                     .h(px(30.0))
                     .pl(px(SIDEBAR_ROW_PADDING))
                     .pr(px(14.0))
                     .cursor_pointer()
-                    .hover(|style| style.bg(color(observed::SIDEBAR_HOVER)))
+                    .hover(|style| style.bg(color(role::SURFACE_HOVER)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if this.workspace.toggle_folder_collapsed(&toggle) {
                             this.rebuild_sidebar();
@@ -9224,8 +9226,8 @@ impl Shell {
                             .downcast_ref::<FolderDrag>()
                             .is_some_and(|folder| folder.folder_id != can_drop_folder_id),
                     })
-                    .drag_over::<ProjectDrag>(|style, _, _, _| style.bg(color(observed::SURFACE_SELECTED)))
-                    .drag_over::<FolderDrag>(|style, _, _, _| style.bg(color(observed::SURFACE_SELECTED)))
+                    .drag_over::<ProjectDrag>(|style, _, _, _| style.bg(color(role::SURFACE_SELECTED)))
+                    .drag_over::<FolderDrag>(|style, _, _, _| style.bg(color(role::SURFACE_SELECTED)))
                     .on_drop::<ProjectDrag>({
                         let folder_id = drop_folder_id.clone();
                         cx.listener(move |this, drag: &ProjectDrag, window, cx| {
@@ -9247,9 +9249,9 @@ impl Shell {
                             .justify_center()
                             .size(px(16.0))
                             .child(if collapsed {
-                                icons::icon(chevron, 5.0, 8.0, color(observed::SIDEBAR_ICON)).into_any_element()
+                                icons::icon(chevron, 5.0, 8.0, color(role::TEXT_SECONDARY)).into_any_element()
                             } else {
-                                icons::icon(chevron, 8.0, 5.0, color(observed::SIDEBAR_ICON)).into_any_element()
+                                icons::icon(chevron, 8.0, 5.0, color(role::TEXT_SECONDARY)).into_any_element()
                             }),
                     )
                     .child(
@@ -9259,10 +9261,10 @@ impl Shell {
                             .items_center()
                             .justify_center()
                             .size(px(18.0))
-                            .child(icons::icon(icons::FOLDER, 13.0, 13.0, color(observed::SIDEBAR_ICON))),
+                            .child(icons::icon(icons::FOLDER, 13.0, 13.0, color(role::TEXT_SECONDARY))),
                     )
-                    .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).text_color(color(observed::SIDEBAR_WORKTREE_TEXT)).child(name))
-                    .child(div().flex_none().text_color(color(observed::SIDEBAR_COUNT)).child(projects.to_string()))
+                    .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).text_color(color(role::TEXT_SECONDARY)).child(name))
+                    .child(div().flex_none().text_color(color(role::TEXT_MUTED)).child(projects.to_string()))
                     .into_any_element()
             }
             SidebarRow::Empty { text } => div()
@@ -9272,9 +9274,9 @@ impl Shell {
                 .flex_none()
                 .items_center()
                 .h(px(32.0))
-                .px(px(15.0))
+                .px(px(16.0))
                 
-                .text_color(color(observed::SIDEBAR_MUTED))
+                .text_color(color(role::TEXT_MUTED))
                 .child(text)
                 .into_any_element(),
             SidebarRow::Gap { height } => div().h(px(height as f32)).into_any_element(),
@@ -9292,19 +9294,19 @@ impl Shell {
                     }
                 });
                 let count = if sleeping {
-                    div().flex_none().text_color(color(observed::SIDEBAR_MUTED)).child("z")
+                    div().flex_none().text_color(color(role::TEXT_MUTED)).child("z")
                 } else {
-                    div().flex_none().text_color(color(observed::SIDEBAR_COUNT)).child(agent_count.to_string())
+                    div().flex_none().text_color(color(role::TEXT_MUTED)).child(agent_count.to_string())
                 };
                 let row_padding = SIDEBAR_ROW_PADDING
                     + if project.folder_id.is_some() { SIDEBAR_FOLDER_CHILD_INDENT } else { 0.0 };
                 let header_height = if active { SIDEBAR_PROJECT_HEIGHT } else { SIDEBAR_INACTIVE_PROJECT_HEIGHT };
                 let name_color = if sleeping {
-                    observed::SIDEBAR_MUTED
+                    role::TEXT_MUTED
                 } else if active {
-                    observed::SIDEBAR_PROJECT_ACTIVE
+                    role::TEXT
                 } else {
-                    observed::SIDEBAR_PROJECT_INACTIVE
+                    role::TEXT
                 };
                 let toggle_project = project_id.clone();
                 let toggle_selector = format!("project-toggle-{project_id}");
@@ -9314,7 +9316,7 @@ impl Shell {
                     .w_full()
                     .flex()
                     .items_center()
-                    .gap(px(7.0))
+                    .gap(px(8.0))
                     .h(px(header_height))
                     .pl(px(row_padding))
                     .pr(px(15.0))
@@ -9327,17 +9329,17 @@ impl Shell {
                             .items_center()
                             .justify_center()
                             .size(px(16.0))
-                            .rounded(px(4.0))
+                            .rounded(px(radius::MARK))
                             .cursor_pointer()
-                            .hover(|style| style.bg(color(observed::SURFACE_SELECTED)))
+                            .hover(|style| style.bg(color(role::SURFACE_SELECTED)))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
                                 this.toggle_project(&toggle_project, window, cx);
                             }))
                             .child(if project.collapsed {
-                                icons::icon(chevron, 5.0, 8.0, color(observed::SIDEBAR_ICON)).into_any_element()
+                                icons::icon(chevron, 5.0, 8.0, color(role::TEXT_SECONDARY)).into_any_element()
                             } else {
-                                icons::icon(chevron, 8.0, 5.0, color(observed::SIDEBAR_ICON)).into_any_element()
+                                icons::icon(chevron, 8.0, 5.0, color(role::TEXT_SECONDARY)).into_any_element()
                             }),
                     )
                     .child(self.project_badge(Some(&project_id), &project.name, 18.0))
@@ -9403,9 +9405,9 @@ impl Shell {
                                 .justify_center()
                                 .gap(px(2.0))
                                 .w(px(18.0))
-                                .rounded(px(4.0))
+                                .rounded(px(radius::CONTROL))
                                 .cursor_pointer()
-                                .hover(|style| style.bg(color(observed::SIDEBAR_HOVER)))
+                                .hover(|style| style.bg(color(role::SURFACE_HOVER)))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     cx.stop_propagation();
                                     this.open_terminal(TerminalId::new(address.clone()), window, cx);
@@ -9446,7 +9448,7 @@ impl Shell {
                     .flex_none()
                     .flex_col()
                     .cursor_pointer()
-                    .hover(|style| style.bg(color(observed::SURFACE_HOVER)))
+                    .hover(|style| style.bg(color(role::SURFACE_HOVER)))
                     .on_click(on_select)
                     .child(header)
                     .when_some(agent_strip, |row, strip| row.child(strip))
@@ -9468,7 +9470,7 @@ impl Shell {
                     .can_drop(move |drag, _, _| drag
                         .downcast_ref::<ProjectDrag>()
                         .is_some_and(|project| project.project_id != can_drop_project_id))
-                    .drag_over::<ProjectDrag>(|style, _, _, _| style.bg(color(observed::SURFACE_SELECTED)))
+                    .drag_over::<ProjectDrag>(|style, _, _, _| style.bg(color(role::SURFACE_SELECTED)))
                     .on_drop::<ProjectDrag>(cx.listener(move |this, drag: &ProjectDrag, window, cx| {
                         this.drag_project_onto_project(&drag.project_id, &drop_target_id, window, cx);
                     }));
@@ -9509,34 +9511,34 @@ impl Shell {
                             .flex_col()
                             .gap(px(4.0))
                             .p(px(10.0))
-                            .rounded(px(6.0))
+                            .rounded(px(radius::CONTROL))
                             .border_1()
-                            .border_color(color(observed::BORDER))
-                            .bg(color(observed::SURFACE_STATUS))
+                            .border_color(color(role::BORDER))
+                            .bg(color(role::SURFACE_RAISED))
                             .shadow_md()
-                            .child(div().font_weight(FontWeight::SEMIBOLD).text_color(color(observed::TITLEBAR_TEXT)).child(hover_name))
-                            .child(div().text_size(px(11.0)).text_color(color(observed::FILES_TREE_MUTED)).child(content_path.clone()))
+                            .child(div().font_weight(FontWeight::SEMIBOLD).text_color(color(role::TEXT)).child(hover_name))
+                            .child(div().text_size(px(type_scale::SM)).text_color(color(role::TEXT_MUTED)).child(content_path.clone()))
                             .child(
                                 div()
-                                    .text_size(px(11.0))
-                                    .text_color(color(observed::FILES_TREE_TEXT))
+                                    .text_size(px(type_scale::SM))
+                                    .text_color(color(role::TEXT_SECONDARY))
                                     .child(format!("branch: {branch} \u{b7} {local_branches} local branches")),
                             );
                         if let Some(changes) = changes {
-                            let mut summary = div().flex().items_center().gap(px(8.0)).text_size(px(10.5));
+                            let mut summary = div().flex().items_center().gap(px(8.0)).text_size(px(type_scale::XS));
                             if changes.files == 0 && changes.added == 0 && changes.deleted == 0 {
-                                summary = summary.child(div().text_color(color(observed::FILES_TREE_MUTED)).child("Working tree clean"));
+                                summary = summary.child(div().text_color(color(role::TEXT_MUTED)).child("Working tree clean"));
                             } else {
-                                summary = summary.child(div().text_color(color(observed::FILES_TREE_TEXT)).child(format!(
+                                summary = summary.child(div().text_color(color(role::TEXT_SECONDARY)).child(format!(
                                     "{} changed {}",
                                     changes.files,
                                     if changes.files == 1 { "file" } else { "files" }
                                 )));
                                 if changes.added > 0 {
-                                    summary = summary.child(div().text_color(color(observed::CHANGES_ADDED)).child(format!("+{}", format_diff_stat(changes.added))));
+                                    summary = summary.child(div().text_color(color(role::STATUS_DONE)).child(format!("+{}", format_diff_stat(changes.added))));
                                 }
                                 if changes.deleted > 0 {
-                                    summary = summary.child(div().text_color(color(observed::CHANGES_DELETED)).child(format!("-{}", format_diff_stat(changes.deleted))));
+                                    summary = summary.child(div().text_color(color(role::STATUS_ERROR)).child(format!("-{}", format_diff_stat(changes.deleted))));
                                 }
                             }
                             if changes.ahead > 0 || changes.behind > 0 {
@@ -9547,15 +9549,15 @@ impl Shell {
                                 if changes.behind > 0 {
                                     divergence.push_str(&format!("\u{2193}{}", changes.behind));
                                 }
-                                summary = summary.child(div().text_color(color(observed::FILES_TREE_MUTED)).child(divergence.trim().to_owned()));
+                                summary = summary.child(div().text_color(color(role::TEXT_MUTED)).child(divergence.trim().to_owned()));
                             }
                             card = card.child(summary);
                         }
                         if hover_sleeping {
                             card = card.child(
                                 div()
-                                    .text_size(px(11.0))
-                                    .text_color(color(observed::STATUS_WORKING))
+                                    .text_size(px(type_scale::SM))
+                                    .text_color(color(role::STATUS_WORKING))
                                     .child("Sleeping \u{2014} terminals keep running"),
                             );
                         }
@@ -9581,11 +9583,11 @@ impl Shell {
                 .child(
                     div()
                         .size_full()
-                        .bg(color(observed::SIDEBAR_CARD))
+                        .bg(color(role::SURFACE_RAISED))
                         .border_l_1()
                         .border_r_1()
                         .border_b_1()
-                        .border_color(color(observed::SIDEBAR_CARD_BORDER))
+                        .border_color(color(role::BORDER))
                         .rounded_bl(px(10.0))
                         .rounded_br(px(10.0)),
                 )
@@ -9625,11 +9627,11 @@ impl Shell {
                     .size_full()
                     .flex()
                     .flex_col()
-                    .bg(color(observed::SIDEBAR_CARD))
+                    .bg(color(role::SURFACE_RAISED))
                     .border_t_1()
                     .border_l_1()
                     .border_r_1()
-                    .border_color(color(observed::SIDEBAR_CARD_BORDER))
+                    .border_color(color(role::BORDER))
                     .rounded_tl(px(10.0))
                     .rounded_tr(px(10.0))
                     .pt(px(5.0))
@@ -9641,15 +9643,15 @@ impl Shell {
                             .gap(px(8.0))
                             .pl(px(8.0))
                             .pr(px(8.0))
-                            .child(icons::icon(icons::BRANCH, 12.0, 12.0, color(observed::BRANCH_ICON)))
+                            .child(icons::icon(icons::BRANCH, 12.0, 12.0, color(hue::BRANCH)))
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
-                                    .text_size(px(11.0))
+                                    .text_size(px(type_scale::SM))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(color(observed::SIDEBAR_CARD_TITLE))
+                                    .text_color(color(role::TEXT))
                                     .child(title),
                             )
                             .child(
@@ -9660,13 +9662,13 @@ impl Shell {
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .rounded(px(4.0))
-                                    .bg(color(observed::SIDEBAR_CARD_BADGE_BG))
+                                    .rounded(px(radius::MARK))
+                                    .bg(color(role::SURFACE_RAISED))
                                     .border_1()
-                                    .border_color(color(observed::SIDEBAR_CARD_BADGE_BORDER))
-                                    .text_size(px(10.0))
+                                    .border_color(color(role::BORDER))
+                                    .text_size(px(type_scale::XS))
                                     .line_height(relative(1.0))
-                                    .text_color(color(observed::SIDEBAR_CARD_BADGE_TEXT))
+                                    .text_color(color(role::TEXT_SECONDARY))
                                     .child("primary"),
                             ),
                     )
@@ -9683,8 +9685,8 @@ impl Shell {
                                         .flex_1()
                                         .min_w_0()
                                         .truncate()
-                                        .text_size(px(12.5))
-                                        .text_color(color(observed::SIDEBAR_MUTED))
+                                        .text_size(px(type_scale::MD))
+                                        .text_color(color(role::TEXT_MUTED))
                                         .child(branch),
                                 ),
                         )
@@ -9701,11 +9703,11 @@ impl Shell {
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
-                                    .text_size(px(12.5))
-                                    .text_color(color(observed::SIDEBAR_SUMMARY))
+                                    .text_size(px(type_scale::MD))
+                                    .text_color(color(role::TEXT_MUTED))
                                     .child(agents),
                             )
-                            .child(icons::icon(icons::CHEVRON_DOWN, 9.0, 5.7, color(observed::SIDEBAR_SUMMARY))),
+                            .child(icons::icon(icons::CHEVRON_DOWN, 9.0, 5.7, color(role::TEXT_MUTED))),
                     ),
             )
             .into_any_element()
@@ -9720,21 +9722,21 @@ impl Shell {
         let kind = agent_icon_kind(data.as_ref(), status.as_ref());
         let right = if let Some((word, _)) = attention(status.as_ref()) {
             let tone = if matches!(status.as_ref().map(|status| &status.state), Some(AgentState::Failed)) {
-                color(declared::STATUS_ERROR)
+                color(role::STATUS_ERROR)
             } else {
-                color(observed::SIDEBAR_ATTENTION)
+                color(role::STATUS_BLOCKED)
             };
             Some((word.to_owned(), tone, 9.0))
         } else {
             relative_activity(data.as_ref().and_then(|terminal| terminal.activity_ms), now_ms())
-                .map(|text| (text, color(observed::SIDEBAR_AGENT_ACTIVITY), 10.0))
+                .map(|text| (text, color(role::TEXT_MUTED), 10.0))
         };
         let label_color = if selected {
-            color(observed::SIDEBAR_AGENT_SELECTED_TEXT)
+            color(role::TEXT)
         } else {
             match status.as_ref().map(|status| &status.state) {
-                Some(AgentState::Working | AgentState::Blocked | AgentState::Failed) => color(observed::SIDEBAR_AGENT_TEXT),
-                _ => color(observed::SIDEBAR_AGENT_DONE_TEXT),
+                Some(AgentState::Working | AgentState::Blocked | AgentState::Failed) => color(role::TEXT_SECONDARY),
+                _ => color(role::TEXT_SECONDARY),
             }
         };
         let left = 9.0 + depth as f32 * 14.0;
@@ -9747,11 +9749,11 @@ impl Shell {
                     .size_full()
                     .flex()
                     .items_start()
-                    .bg(color(observed::SIDEBAR_CARD))
+                    .bg(color(role::SURFACE_RAISED))
                     .border_l_1()
                     .border_r_1()
-                    .border_color(color(observed::SIDEBAR_CARD_BORDER))
-                    .px(px(5.0))
+                    .border_color(color(role::BORDER))
+                    .px(px(4.0))
                     .child(
                         div()
                             .id(SharedString::from(format!("agent-{address}")))
@@ -9759,12 +9761,12 @@ impl Shell {
                             .w_full()
                             .flex()
                             .items_center()
-                            .rounded(px(4.0))
+                            .rounded(px(radius::CONTROL))
                             .pl(px(left))
                             .pr(px(9.0))
                             .cursor_pointer()
-                            .when(selected, |row| row.bg(color(observed::SURFACE_SELECTED)))
-                            .when(!selected, |row| row.hover(|style| style.bg(color(observed::SIDEBAR_HOVER))))
+                            .when(selected, |row| row.bg(color(role::SURFACE_SELECTED)))
+                            .when(!selected, |row| row.hover(|style| style.bg(color(role::SURFACE_HOVER))))
                             .on_click(cx.listener(move |this, _, window, cx| this.open_terminal(TerminalId::new(address.clone()), window, cx)))
                             .child(status_dot(status.as_ref()))
                             .child(
@@ -9819,7 +9821,7 @@ impl Shell {
             .mt(px(3.0))
             .flex()
             .items_center()
-            .gap(px(7.0))
+            .gap(px(8.0))
             .child(status_dot_sized(status.as_ref(), 8.0));
         if has_icon {
             leading = leading
@@ -9834,7 +9836,7 @@ impl Shell {
             .pl(px(18.0 + depth as f32 * 12.0))
             .pr(px(10.0))
             .cursor_pointer()
-            .hover(|style| style.bg(color(observed::SIDEBAR_HOVER)))
+            .hover(|style| style.bg(color(role::SURFACE_HOVER)))
             .on_click(cx.listener(move |this, _, window, cx| this.open_terminal(TerminalId::new(address.clone()), window, cx)))
             .child(leading)
             .child(
@@ -9849,7 +9851,7 @@ impl Shell {
                         div()
                             .h(px(20.0))
                             .truncate()
-                            .text_color(color(observed::SIDEBAR_WORKTREE_TEXT))
+                            .text_color(color(role::TEXT_SECONDARY))
                             .child(label),
                     )
                     .child(
@@ -9857,7 +9859,7 @@ impl Shell {
                             .mt(px(2.0))
                             .h(px(20.0))
                             .truncate()
-                            .text_color(color(observed::SIDEBAR_WORKTREE_BRANCH))
+                            .text_color(color(role::TEXT_MUTED))
                             .child(subtitle),
                     ),
             )
@@ -9885,7 +9887,7 @@ impl Shell {
             .pl(px(14.0))
             .pr(px(10.0))
             .cursor_pointer()
-            .hover(|style| style.bg(color(observed::SIDEBAR_HOVER)))
+            .hover(|style| style.bg(color(role::SURFACE_HOVER)))
             .on_click(cx.listener(move |this, _, window, cx| this.select_space(&click_space, window, cx)))
             .child(
                 div()
@@ -9894,7 +9896,7 @@ impl Shell {
                     .h(px(20.0))
                     .flex()
                     .items_center()
-                    .child(icons::icon(icons::BRANCH, 14.0, 14.0, color(observed::BRANCH_ICON))),
+                    .child(icons::icon(icons::BRANCH, 14.0, 14.0, color(hue::BRANCH))),
             )
             .child(
                 div()
@@ -9908,7 +9910,7 @@ impl Shell {
                         div()
                             .h(px(20.0))
                             .truncate()
-                            .text_color(color(observed::SIDEBAR_WORKTREE_TEXT))
+                            .text_color(color(role::TEXT_SECONDARY))
                             .child(title),
                     )
                     .child(
@@ -9916,7 +9918,7 @@ impl Shell {
                             .mt(px(2.0))
                             .h(px(20.0))
                             .truncate()
-                            .text_color(color(observed::SIDEBAR_WORKTREE_BRANCH))
+                            .text_color(color(role::TEXT_MUTED))
                             .child(branch),
                     ),
             )
@@ -9958,9 +9960,9 @@ impl Shell {
                 .h_full()
                 .window_control_area(area)
                 .hover(move |style| {
-                    style.bg(color(if close { observed::WINDOW_CLOSE_HOVER } else { observed::WINDOW_CONTROL_HOVER }))
+                    style.bg(color(if close { role::WINDOW_CLOSE_HOVER } else { role::SURFACE_HOVER }))
                 })
-                .child(icons::icon(icon, 10.0, 10.0, color(observed::WINDOW_CONTROL_ICON)))
+                .child(icons::icon(icon, 10.0, 10.0, color(role::TEXT)))
         };
         div()
             .id("window-controls")
@@ -9969,7 +9971,7 @@ impl Shell {
             .flex_none()
             .items_center()
             .h_full()
-            .bg(color(observed::TITLEBAR_CONTROLS))
+            .bg(color(role::SURFACE_APP))
             .child(control("window-minimize", icons::WIN_MINIMIZE, WindowControlArea::Min, false))
             .child(control("window-maximize", icons::WIN_MAXIMIZE, WindowControlArea::Max, false))
             .child(control("window-close", icons::WIN_CLOSE, WindowControlArea::Close, true))
@@ -9983,16 +9985,16 @@ impl Shell {
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(6.0))
+            .gap(px(8.0))
             .min_w(px(160.0))
             .max_w(px(226.0))
             .h_full()
             .px(px(12.0))
             .cursor_pointer()
-            .bg(color(if active { observed::TAB_ACTIVE_BG } else { observed::TAB_BAR_BG }))
+            .bg(color(if active { role::SURFACE_SELECTED } else { role::SURFACE_APP }))
             .border_b_2()
-            .border_color(color(if active { observed::TAB_ACTIVE_INDICATOR } else { observed::TAB_BAR_BG }))
-            .hover(|style| style.bg(color(if active { observed::TAB_ACTIVE_BG } else { observed::SURFACE_HOVER })))
+            .border_color(color(if active { role::TEXT } else { role::SURFACE_APP }))
+            .hover(|style| style.bg(color(if active { role::SURFACE_SELECTED } else { role::SURFACE_HOVER })))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.changes.center_open = true;
                 this.changes.tab = ChangesTab::Changes;
@@ -10002,7 +10004,7 @@ impl Shell {
                 icons::BRANCH,
                 12.0,
                 14.0,
-                color(if active { observed::TAB_ACTIVE_TEXT } else { observed::TAB_TEXT }),
+                color(if active { role::TEXT } else { role::TEXT_SECONDARY }),
             ))
             .child(
                 div()
@@ -10010,7 +10012,7 @@ impl Shell {
                     .min_w_0()
                     .truncate()
                     .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
-                    .text_color(color(if active { observed::TAB_ACTIVE_TEXT } else { observed::TAB_TEXT }))
+                    .text_color(color(if active { role::TEXT } else { role::TEXT_SECONDARY }))
                     .child("Uncommitted changes"),
             )
             .child(
@@ -10023,11 +10025,11 @@ impl Shell {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded(px(3.0))
-                    .text_size(px(13.0))
+                    .rounded(px(radius::MARK))
+                    .text_size(px(type_scale::MD))
                     .line_height(relative(1.0))
-                    .text_color(color(if active { observed::TAB_ACTIVE_TEXT } else { observed::PANE_CONTROL }))
-                    .hover(|style| style.bg(color(observed::SURFACE_SELECTED)).text_color(color(declared::TEXT_PRIMARY)))
+                    .text_color(color(if active { role::TEXT } else { role::TEXT_SECONDARY }))
+                    .hover(|style| style.bg(color(role::SURFACE_SELECTED)).text_color(color(role::TEXT)))
                     .cursor_pointer()
                     .child("x")
                     .on_click(cx.listener(|this, _, window, cx| {
@@ -10049,9 +10051,9 @@ impl Shell {
                 .flex_none()
                 .items_center()
                 .h(px(TAB_BAR_HEIGHT))
-                .bg(color(observed::TAB_BAR_BG))
+                .bg(color(role::SURFACE_APP))
                 .border_b_1()
-                .border_color(color(observed::BORDER));
+                .border_color(color(role::BORDER));
             if self.sidebar_collapsed {
                 bar = bar.child(self.tab_bar_sidebar_toggle(cx));
             }
@@ -10091,14 +10093,14 @@ impl Shell {
                 .justify_center()
                 .w(px(28.0))
                 .h_full()
-                .rounded(px(4.0))
-                .text_size(px(17.0))
+                .rounded(px(radius::CONTROL))
+                .text_size(px(type_scale::LG))
                 .line_height(relative(1.0))
-                .text_color(color(if enabled { observed::PANE_CONTROL } else { observed::TEXT_MUTED }))
+                .text_color(color(if enabled { role::TEXT_SECONDARY } else { role::TEXT_MUTED }))
                 .when(enabled, |button| {
                     button
                         .cursor_pointer()
-                        .hover(|style| style.bg(color(observed::SURFACE_HOVER)))
+                        .hover(|style| style.bg(color(role::SURFACE_HOVER)))
                         .on_click(cx.listener(|this, _, window, cx| this.new_terminal(window, cx)))
                 })
                 .child("+")
@@ -10109,9 +10111,9 @@ impl Shell {
                 .flex_none()
                 .items_stretch()
                 .h(px(TAB_BAR_HEIGHT))
-                .bg(color(observed::TAB_BAR_BG))
+                .bg(color(role::SURFACE_APP))
                 .border_b_1()
-                .border_color(color(observed::BORDER));
+                .border_color(color(role::BORDER));
             if self.sidebar_collapsed {
                 bar = bar.child(self.tab_bar_sidebar_toggle(cx));
             }
@@ -10128,7 +10130,7 @@ impl Shell {
                         .items_center()
                         .pl(px(12.0))
                         .window_control_area(WindowControlArea::Drag)
-                        .text_color(color(observed::TAB_TEXT))
+                        .text_color(color(role::TEXT_SECONDARY))
                         .child("No tabs in this space"),
                 )
                 .child(self.open_with_selector(cx))
@@ -10162,9 +10164,9 @@ impl Shell {
             .flex_none()
             .items_stretch()
             .h(px(TAB_BAR_HEIGHT))
-            .bg(color(observed::TAB_BAR_BG))
+            .bg(color(role::SURFACE_APP))
             .border_b_1()
-            .border_color(color(observed::BORDER));
+            .border_color(color(role::BORDER));
         if self.sidebar_collapsed {
             bar = bar.child(self.tab_bar_sidebar_toggle(cx));
         }
@@ -10181,16 +10183,16 @@ impl Shell {
                     .flex()
                     .flex_none()
                     .items_center()
-                    .gap(px(6.0))
+                    .gap(px(8.0))
                     .min_w(px(118.0))
                     .max_w(px(226.0))
                     .h_full()
                     .px(px(12.0))
                     .cursor_pointer()
-                    .bg(color(if active { observed::TAB_ACTIVE_BG } else { observed::TAB_BAR_BG }))
+                    .bg(color(if active { role::SURFACE_SELECTED } else { role::SURFACE_APP }))
                     .border_b_2()
-                    .border_color(color(if active { observed::TAB_ACTIVE_INDICATOR } else { observed::TAB_BAR_BG }))
-                    .hover(|style| style.bg(color(if active { observed::TAB_ACTIVE_BG } else { observed::SURFACE_HOVER })))
+                    .border_color(color(if active { role::TEXT } else { role::SURFACE_APP }))
+                    .hover(|style| style.bg(color(if active { role::SURFACE_SELECTED } else { role::SURFACE_HOVER })))
                     .on_click(cx.listener(move |this, _, window, cx| this.select_tab(&space_for_select, &tab_id, window, cx)))
                     .child(
                         div()
@@ -10209,11 +10211,11 @@ impl Shell {
                             
                             .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
                             .text_color(color(if active {
-                                observed::TAB_ACTIVE_TEXT
+                                role::TEXT
                             } else if kind == AgentIconKind::Terminal {
-                                observed::TAB_TERMINAL_TEXT
+                                role::TEXT_SECONDARY
                             } else {
-                                observed::TAB_TEXT
+                                role::TEXT_SECONDARY
                             }))
                             .child(label),
                     )
@@ -10226,11 +10228,11 @@ impl Shell {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .rounded(px(3.0))
-                            .text_size(px(13.0))
+                            .rounded(px(radius::MARK))
+                            .text_size(px(type_scale::MD))
                             .line_height(relative(1.0))
-                            .text_color(color(if active { observed::TAB_ACTIVE_TEXT } else { observed::PANE_CONTROL }))
-                            .hover(|style| style.bg(color(observed::SURFACE_SELECTED)).text_color(color(declared::TEXT_PRIMARY)))
+                            .text_color(color(if active { role::TEXT } else { role::TEXT_SECONDARY }))
+                            .hover(|style| style.bg(color(role::SURFACE_SELECTED)).text_color(color(role::TEXT)))
                             .cursor_pointer()
                             .child("×")
                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -10282,10 +10284,10 @@ impl Shell {
             .flex()
             .flex_col()
             .p_1()
-            .rounded(px(declared::RADIUS_CONTROL))
+            .rounded(px(radius::CONTROL))
             .border_1()
-            .border_color(color(observed::BORDER))
-            .bg(color(observed::SURFACE_STATUS))
+            .border_color(color(role::BORDER))
+            .bg(color(role::SURFACE_RAISED))
             .shadow_md();
         for tab in &space.tabs {
             let tab_id = tab.id.clone();
@@ -10300,10 +10302,10 @@ impl Shell {
                     .gap_2()
                     .px_2()
                     .py_1()
-                    .rounded(px(declared::RADIUS_CONTROL))
+                    .rounded(px(radius::CONTROL))
                     .cursor_pointer()
-                    .when(active, |row| row.bg(color(observed::SURFACE_SELECTED)))
-                    .hover(|style| style.bg(color(observed::SURFACE_HOVER)))
+                    .when(active, |row| row.bg(color(role::SURFACE_SELECTED)))
+                    .hover(|style| style.bg(color(role::SURFACE_HOVER)))
                     .child(div().flex_1().min_w_0().truncate().child(label))
                     .on_click(cx.listener(move |this, _, window, cx| this.select_tab(&space_id, &tab_id, window, cx))),
             );
@@ -10343,11 +10345,11 @@ impl Shell {
             None => label.clone(),
         };
         let title_color = if focused && kind == AgentIconKind::Claude {
-            color(observed::PANE_CLAUDE_TITLE)
+            color(role::TEXT)
         } else if focused {
-            color(observed::PANE_TITLE_ACTIVE)
+            color(role::TEXT)
         } else {
-            color(observed::PANE_TITLE)
+            color(role::TEXT_SECONDARY)
         };
         let space_for_focus = space_id.to_owned();
         let tab_for_focus = tab_id.to_owned();
@@ -10368,7 +10370,7 @@ impl Shell {
                 .flex_1()
                 .items_center()
                 .justify_center()
-                .text_color(color(observed::TEXT_MUTED))
+                .text_color(color(role::TEXT_MUTED))
                 .child(if self.connection.can_act() { "Connecting terminal…" } else { "Terminal not attached" })
         };
         let control = |id: String, icon: &'static [u8], size: f32| {
@@ -10381,10 +10383,10 @@ impl Shell {
                 .items_center()
                 .justify_center()
                 .size(px(24.0))
-                .rounded(px(4.0))
+                .rounded(px(radius::CONTROL))
                 .cursor_pointer()
-                .hover(|style| style.bg(color(observed::PANE_CONTROL_HOVER)))
-                .child(icons::icon(icon, size, size, color(observed::PANE_CONTROL)))
+                .hover(|style| style.bg(color(role::SURFACE_HOVER)))
+                .child(icons::icon(icon, size, size, color(role::TEXT_SECONDARY)))
         };
         div()
             .id(SharedString::from(format!("pane-{pane_id}")))
@@ -10394,22 +10396,22 @@ impl Shell {
             .min_w_0()
             .min_h_0()
             .h_full()
-            .bg(color(observed::SURFACE_TERMINAL))
+            .bg(color(role::SURFACE_TERMINAL))
             .border_1()
-            .border_color(color(observed::BORDER))
+            .border_color(color(role::BORDER))
             .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| this.focus_pane(&space_for_focus, &tab_for_focus, &pane_for_focus, window, cx)))
             .child(
                 div()
                     .flex()
                     .flex_none()
                     .items_center()
-                    .gap(px(5.0))
+                    .gap(px(4.0))
                     .h(px(theme::HEADER_HEIGHT))
                     .pl(px(14.0))
                     .pr(px(if reserve_files_button { 10.0 + FILES_REOPEN_RESERVED_RIGHT } else { 10.0 }))
-                    .bg(color(observed::PANE_HEADING))
+                    .bg(color(role::SURFACE_PANEL))
                     .border_b_1()
-                    .border_color(color(observed::BORDER))
+                    .border_color(color(role::BORDER))
                     .child(
                         div()
                             .flex_none()
@@ -10503,16 +10505,16 @@ impl Shell {
                                 .w(px(3.0))
                                 .h_full()
                                 .mx_auto()
-                                .bg(color(observed::BORDER))
-                                .group_hover(line_group, |style| style.bg(color(observed::RESIZE_HANDLE)))
+                                .bg(color(role::BORDER))
+                                .group_hover(line_group, |style| style.bg(color(role::BORDER_STRONG)))
                         } else {
                             div()
                                 .flex_none()
                                 .h(px(3.0))
                                 .w_full()
                                 .my_auto()
-                                .bg(color(observed::BORDER))
-                                .group_hover(line_group, |style| style.bg(color(observed::RESIZE_HANDLE)))
+                                .bg(color(role::BORDER))
+                                .group_hover(line_group, |style| style.bg(color(role::BORDER_STRONG)))
                         };
                         let mut divider = if is_row {
                             div()
@@ -10586,8 +10588,8 @@ impl Shell {
                 .items_center()
                 .justify_center()
                 .gap_2()
-                .text_color(color(observed::TEXT_MUTED))
-                .child(div().font_weight(FontWeight::SEMIBOLD).text_color(color(observed::FILES_TITLE)).child(format!("{name} is sleeping.")))
+                .text_color(color(role::TEXT_MUTED))
+                .child(div().font_weight(FontWeight::SEMIBOLD).text_color(color(role::TEXT)).child(format!("{name} is sleeping.")))
                 .child(div().child("Terminals keep running in herdr-core. Wake the project to show them again."))
                 .child(button("wake-project", "Wake project", true, cx.listener(|this, _, window, cx| this.toggle_sleep_active(window, cx))))
                 .into_any_element()
@@ -10617,7 +10619,7 @@ impl Shell {
                 .items_center()
                 .justify_center()
                 .gap_2()
-                .text_color(color(observed::TEXT_MUTED))
+                .text_color(color(role::TEXT_MUTED))
                 .child(if self.workspace.projects.is_empty() { "No projects yet." } else { "No terminal in this space." })
                 .child(div().child("Add a project folder with + or start a terminal with Ctrl+Shift+T."))
                 .child(button("empty-new-terminal", "New terminal", self.can_create(), cx.listener(|this, _, window, cx| this.new_terminal(window, cx))))
@@ -10643,7 +10645,7 @@ impl Shell {
             .flex_1()
             .min_w_0()
             .h_full()
-            .bg(color(observed::SURFACE_TERMINAL))
+            .bg(color(role::SURFACE_TERMINAL))
             .children(banner)
             .child(tab_bar)
             .child(body)
@@ -10665,21 +10667,21 @@ impl Shell {
                     .items_center()
                     .gap_2()
                     .px_2()
-                    .py(px(5.0))
-                    .rounded(px(declared::RADIUS_CONTROL))
+                    .py(px(4.0))
+                    .rounded(px(radius::CONTROL))
                     .cursor_pointer()
-                    .when(index == selected.min(commands.len().saturating_sub(1)), |row| row.bg(color(observed::SURFACE_SELECTED)))
-                    .hover(|style| style.bg(color(observed::SURFACE_HOVER)))
+                    .when(index == selected.min(commands.len().saturating_sub(1)), |row| row.bg(color(role::SURFACE_SELECTED)))
+                    .hover(|style| style.bg(color(role::SURFACE_HOVER)))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.palette = None;
                         this.run_command(command, window, cx);
                     }))
                     .child(div().flex_1().min_w_0().truncate().child(command.label()))
-                    .child(div().flex_none().text_color(color(observed::TEXT_MUTED)).child(command.shortcut())),
+                    .child(div().flex_none().text_color(color(role::TEXT_MUTED)).child(command.shortcut())),
             );
         }
         if commands.is_empty() {
-            list = list.child(div().px_2().py_2().text_color(color(observed::TEXT_MUTED)).child("No matching commands"));
+            list = list.child(div().px_2().py_2().text_color(color(role::TEXT_MUTED)).child("No matching commands"));
         }
         Some(
             div()
@@ -10702,13 +10704,13 @@ impl Shell {
                         .flex()
                         .flex_col()
                         .p_3()
-                        .rounded(px(8.0))
+                        .rounded(px(radius::PANEL))
                         .border_1()
-                        .border_color(color(observed::BORDER))
-                        .bg(color(observed::SURFACE_STATUS))
+                        .border_color(color(role::BORDER))
+                        .bg(color(role::SURFACE_RAISED))
                         .shadow_lg()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .child(div().flex().items_center().px_2().py_1().rounded(px(declared::RADIUS_CONTROL)).border_1().border_color(color(declared::ACCENT_ACTION)).bg(color(observed::SURFACE_TERMINAL)).child(Input::new(&input)))
+                        .child(div().flex().items_center().px_2().py_1().rounded(px(radius::CONTROL)).border_1().border_color(color(role::ACCENT)).bg(color(role::SURFACE_TERMINAL)).child(Input::new(&input)))
                         .child(list),
                 )
                 .into_any_element(),
@@ -10745,14 +10747,14 @@ impl Shell {
                                 .flex_col()
                                 .gap_2()
                                 .p_4()
-                                .rounded(px(8.0))
+                                .rounded(px(radius::PANEL))
                                 .border_1()
-                                .border_color(color(observed::BORDER))
-                                .bg(color(observed::SURFACE_STATUS))
+                                .border_color(color(role::BORDER))
+                                .bg(color(role::SURFACE_RAISED))
                                 .shadow_lg()
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
-                                .child(div().text_size(px(12.0)).text_color(color(observed::TEXT_MUTED)).child(description))
+                                .child(div().text_size(px(type_scale::SM)).text_color(color(role::TEXT_MUTED)).child(description))
                                 .child(
                                     div()
                                         .id("text-prompt-input")
@@ -10761,13 +10763,13 @@ impl Shell {
                                         .items_center()
                                         .px_2()
                                         .py_1()
-                                        .rounded(px(declared::RADIUS_CONTROL))
+                                        .rounded(px(radius::CONTROL))
                                         .border_1()
-                                        .border_color(color(if error.is_some() { observed::FILES_ERROR } else { observed::BORDER }))
-                                        .bg(color(observed::SURFACE_TERMINAL))
+                                        .border_color(color(if error.is_some() { role::STATUS_ERROR } else { role::BORDER }))
+                                        .bg(color(role::SURFACE_TERMINAL))
                                         .child(Input::new(&input)),
                                 )
-                                .children(error.map(|error| div().text_color(color(declared::STATUS_ERROR)).child(error)))
+                                .children(error.map(|error| div().text_color(color(role::STATUS_ERROR)).child(error)))
                                 .child(
                                     div()
                                         .flex()
@@ -10825,14 +10827,14 @@ impl Shell {
                                 .flex_col()
                                 .gap_2()
                                 .p_4()
-                                .rounded(px(8.0))
+                                .rounded(px(radius::PANEL))
                                 .border_1()
-                                .border_color(color(observed::BORDER))
-                                .bg(color(observed::SURFACE_STATUS))
+                                .border_color(color(role::BORDER))
+                                .bg(color(role::SURFACE_RAISED))
                                 .shadow_lg()
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
-                                .child(div().text_size(px(12.0)).text_color(color(observed::TEXT_MUTED)).child(description))
+                                .child(div().text_size(px(type_scale::SM)).text_color(color(role::TEXT_MUTED)).child(description))
                                 .child(
                                     div()
                                         .id("files-name-input")
@@ -10841,13 +10843,13 @@ impl Shell {
                                         .items_center()
                                         .px_2()
                                         .py_1()
-                                        .rounded(px(declared::RADIUS_CONTROL))
+                                        .rounded(px(radius::CONTROL))
                                         .border_1()
-                                        .border_color(color(if error.is_some() { observed::FILES_ERROR } else { observed::BORDER }))
-                                        .bg(color(observed::SURFACE_TERMINAL))
+                                        .border_color(color(if error.is_some() { role::STATUS_ERROR } else { role::BORDER }))
+                                        .bg(color(role::SURFACE_TERMINAL))
                                         .child(Input::new(&input)),
                                 )
-                                .children(error.map(|error| div().text_color(color(declared::STATUS_ERROR)).child(error)))
+                                .children(error.map(|error| div().text_color(color(role::STATUS_ERROR)).child(error)))
                                 .child(
                                     div()
                                         .flex()
@@ -10892,16 +10894,16 @@ impl Shell {
                                 .flex_col()
                                 .gap_3()
                                 .p_4()
-                                .rounded(px(8.0))
+                                .rounded(px(radius::PANEL))
                                 .border_1()
-                                .border_color(color(observed::BORDER))
-                                .bg(color(observed::SURFACE_STATUS))
+                                .border_color(color(role::BORDER))
+                                .bg(color(role::SURFACE_RAISED))
                                 .shadow_lg()
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .child(div().font_weight(FontWeight::SEMIBOLD).child(if is_dir { "Delete folder?" } else { "Delete file?" }))
                                 .child(
                                     div()
-                                        .text_color(color(observed::TEXT_SECONDARY))
+                                        .text_color(color(role::TEXT_SECONDARY))
                                         .child(if is_dir {
                                             format!("Delete {name} and everything inside it? This can't be undone.")
                                         } else {
@@ -10956,20 +10958,20 @@ impl Shell {
                                 .flex_col()
                                 .gap_3()
                                 .p_4()
-                                .rounded(px(8.0))
+                                .rounded(px(radius::PANEL))
                                 .border_1()
-                                .border_color(color(observed::BORDER))
-                                .bg(color(observed::SURFACE_STATUS))
+                                .border_color(color(role::BORDER))
+                                .bg(color(role::SURFACE_RAISED))
                                 .shadow_lg()
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .child(div().font_weight(FontWeight::SEMIBOLD).child("Close folder?"))
-                                .child(div().text_color(color(observed::TEXT_SECONDARY)).child(description))
+                                .child(div().text_color(color(role::TEXT_SECONDARY)).child(description))
                                 .children((!confirm.project_names.is_empty()).then(|| {
                                     div().flex().flex_col().gap_1().children(
                                         confirm
                                             .project_names
                                             .iter()
-                                            .map(|name| div().text_color(color(declared::TEXT_PRIMARY)).child(format!("\u{2022} {name}"))),
+                                            .map(|name| div().text_color(color(role::TEXT)).child(format!("\u{2022} {name}"))),
                                     )
                                 }))
                                 .child(
@@ -11014,16 +11016,16 @@ impl Shell {
                                 .flex_col()
                                 .gap_3()
                                 .p_4()
-                                .rounded(px(8.0))
+                                .rounded(px(radius::PANEL))
                                 .border_1()
-                                .border_color(color(observed::BORDER))
-                                .bg(color(observed::SURFACE_STATUS))
+                                .border_color(color(role::BORDER))
+                                .bg(color(role::SURFACE_RAISED))
                                 .shadow_lg()
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .child(div().font_weight(FontWeight::SEMIBOLD).child("Discard unsaved changes?"))
                                 .child(
                                     div()
-                                        .text_color(color(observed::TEXT_SECONDARY))
+                                        .text_color(color(role::TEXT_SECONDARY))
                                         .child(format!("{name} has changes that haven't been saved.")),
                                 )
                                 .child(
@@ -11089,20 +11091,20 @@ impl Shell {
                                 .flex_col()
                                 .gap_3()
                                 .p_4()
-                                .rounded(px(8.0))
+                                .rounded(px(radius::PANEL))
                                 .border_1()
-                                .border_color(color(observed::BORDER))
-                                .bg(color(observed::SURFACE_STATUS))
+                                .border_color(color(role::BORDER))
+                                .bg(color(role::SURFACE_RAISED))
                                 .shadow_lg()
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .child(div().font_weight(FontWeight::SEMIBOLD).child("Close terminal?"))
                                 .child(
                                     div()
                                         
-                                        .text_color(color(observed::TEXT_SECONDARY))
+                                        .text_color(color(role::TEXT_SECONDARY))
                                         .child("This ends the terminal and its program in herdr-core:"),
                                 )
-                                .child(div().flex().flex_col().gap_1().children(labels.into_iter().map(|label| div().text_color(color(declared::TEXT_PRIMARY)).child(format!("• {label}")))))
+                                .child(div().flex().flex_col().gap_1().children(labels.into_iter().map(|label| div().text_color(color(role::TEXT)).child(format!("• {label}")))))
                                 .child(
                                     div()
                                         .flex()
@@ -11142,10 +11144,10 @@ impl Shell {
                     .max_h(px(620.0))
                     .flex()
                     .flex_col()
-                    .rounded(px(8.0))
+                    .rounded(px(radius::PANEL))
                     .border_1()
-                    .border_color(color(observed::BORDER))
-                    .bg(color(observed::SURFACE_STATUS))
+                    .border_color(color(role::BORDER))
+                    .bg(color(role::SURFACE_RAISED))
                     .shadow_lg()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
@@ -11155,10 +11157,10 @@ impl Shell {
                             .items_center()
                             .justify_between()
                             .h(px(36.0))
-                            .px(px(14.0))
+                            .px(px(12.0))
                             .border_b_1()
-                            .border_color(color(observed::BORDER))
-                            .child(div().font_weight(FontWeight::SEMIBOLD).text_color(color(observed::TITLEBAR_TEXT)).child(title))
+                            .border_color(color(role::BORDER))
+                            .child(div().font_weight(FontWeight::SEMIBOLD).text_color(color(role::TEXT)).child(title))
                             .child(button("tool-close", "Close", true, cx.listener(|this, _, window, cx| this.close_tool(window, cx)))),
                     )
                     .child(
@@ -11184,7 +11186,7 @@ impl Shell {
                 let error = dialog.error.clone();
                 let busy = dialog.busy;
                 let source = dialog.source;
-                let mut sources = div().flex().items_center().gap(px(6.0));
+                let mut sources = div().flex().items_center().gap(px(8.0));
                 for candidate in WorktreeSource::ALL.iter().copied() {
                     let active = candidate == source;
                     sources = sources.child(
@@ -11192,16 +11194,16 @@ impl Shell {
                             .id(SharedString::from(format!("worktree-source-{}", candidate.label())))
                             .debug_selector(move || format!("worktree-source-{}", candidate.label()))
                             .flex_none()
-                            .px(px(9.0))
+                            .px(px(8.0))
                             .py(px(4.0))
-                            .rounded(px(5.0))
+                            .rounded(px(radius::CONTROL))
                             .border_1()
-                            .border_color(color(if active { observed::TAB_ACTIVE_INDICATOR } else { observed::BORDER }))
-                            .when(active, |item| item.bg(color(observed::SURFACE_SELECTED)))
-                            .when(!active, |item| item.hover(|style| style.bg(color(observed::SURFACE_HOVER))))
+                            .border_color(color(if active { role::BORDER_STRONG } else { role::BORDER }))
+                            .when(active, |item| item.bg(color(role::SURFACE_SELECTED)))
+                            .when(!active, |item| item.hover(|style| style.bg(color(role::SURFACE_HOVER))))
                             .cursor_pointer()
-                            .text_size(px(12.0))
-                            .text_color(color(if active { observed::TAB_ACTIVE_TEXT } else { observed::TAB_TEXT }))
+                            .text_size(px(type_scale::SM))
+                            .text_color(color(if active { role::TEXT } else { role::TEXT_SECONDARY }))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 if let Some(ToolOverlay::Worktree(dialog)) = this.tool.as_mut() {
                                     dialog.source = candidate;
@@ -11216,11 +11218,11 @@ impl Shell {
                 let body = div()
                     .flex()
                     .flex_col()
-                    .gap(px(10.0))
+                    .gap(px(8.0))
                     .child(
                         div()
-                            .text_size(px(12.0))
-                            .text_color(color(observed::TEXT_MUTED))
+                            .text_size(px(type_scale::SM))
+                            .text_color(color(role::TEXT_MUTED))
                             .child("Create a linked git worktree next to the project checkout. The branch, issue, PR or name decides the new folder and branch."),
                     )
                     .child(sources)
@@ -11232,13 +11234,13 @@ impl Shell {
                             .items_center()
                             .h(px(32.0))
                             .px(px(8.0))
-                            .rounded(px(5.0))
+                            .rounded(px(radius::CONTROL))
                             .border_1()
-                            .border_color(color(if error.is_some() { observed::FILES_ERROR } else { observed::BORDER }))
-                            .bg(color(observed::SURFACE_TERMINAL))
+                            .border_color(color(if error.is_some() { role::STATUS_ERROR } else { role::BORDER }))
+                            .bg(color(role::SURFACE_TERMINAL))
                             .child(Input::new(&input)),
                     )
-                    .children(error.map(|error| div().text_size(px(11.5)).text_color(color(declared::STATUS_ERROR)).child(error)))
+                    .children(error.map(|error| div().text_size(px(type_scale::SM)).text_color(color(role::STATUS_ERROR)).child(error)))
                     .child(
                         div()
                             .flex()
@@ -11271,13 +11273,13 @@ impl Shell {
                     .flex()
                     .flex_col()
                     .flex_none()
-                    .gap(px(3.0))
+                    .gap(px(4.0))
                     .w(px(210.0))
                     .max_h(px(340.0))
                     .overflow_y_scroll()
                     .child(button("notes-new", "New note", true, cx.listener(|this, _, window, cx| this.new_note(window, cx))));
                 if notes.is_empty() {
-                    list = list.child(div().px(px(4.0)).py(px(8.0)).text_size(px(11.5)).text_color(color(observed::FILES_TREE_MUTED)).child("No notes yet."));
+                    list = list.child(div().px(px(4.0)).py(px(8.0)).text_size(px(type_scale::SM)).text_color(color(role::TEXT_MUTED)).child("No notes yet."));
                 }
                 for note in notes {
                     let id = note.id.clone();
@@ -11293,26 +11295,26 @@ impl Shell {
                             .flex_col()
                             .gap(px(2.0))
                             .px(px(8.0))
-                            .py(px(5.0))
-                            .rounded(px(5.0))
+                            .py(px(4.0))
+                            .rounded(px(radius::CONTROL))
                             .cursor_pointer()
-                            .when(is_selected, |row| row.bg(color(observed::SURFACE_SELECTED)))
-                            .when(!is_selected, |row| row.hover(|style| style.bg(color(observed::SURFACE_HOVER))))
+                            .when(is_selected, |row| row.bg(color(role::SURFACE_SELECTED)))
+                            .when(!is_selected, |row| row.hover(|style| style.bg(color(role::SURFACE_HOVER))))
                             .on_click(cx.listener(move |this, _, window, cx| this.select_note(&id, window, cx)))
                             .child(
                                 div()
                                     .w_full()
                                     .truncate()
                                     .font_weight(if is_selected { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
-                                    .text_color(color(observed::TAB_ACTIVE_TEXT))
+                                    .text_color(color(role::TEXT))
                                     .child(note.display_title()),
                             )
                             .child(
                                 div()
                                     .w_full()
                                     .truncate()
-                                    .text_size(px(10.5))
-                                    .text_color(color(observed::FILES_TREE_MUTED))
+                                    .text_size(px(type_scale::XS))
+                                    .text_color(color(role::TEXT_MUTED))
                                     .child(if note.body.is_empty() { "Empty note".to_owned() } else { note.body.lines().next().unwrap_or("").to_owned() }),
                             ),
                     );
@@ -11331,8 +11333,8 @@ impl Shell {
                             .gap(px(8.0))
                             .child(
                                 div()
-                                    .text_size(px(10.5))
-                                    .text_color(color(observed::FILES_TREE_MUTED))
+                                    .text_size(px(type_scale::XS))
+                                    .text_color(color(role::TEXT_MUTED))
                                     .child(format!("PROJECT: {scope}")),
                             )
                             .child(
@@ -11343,10 +11345,10 @@ impl Shell {
                                     .items_center()
                                     .h(px(30.0))
                                     .px(px(8.0))
-                                    .rounded(px(5.0))
+                                    .rounded(px(radius::CONTROL))
                                     .border_1()
-                                    .border_color(color(observed::BORDER))
-                                    .bg(color(observed::SURFACE_TERMINAL))
+                                    .border_color(color(role::BORDER))
+                                    .bg(color(role::SURFACE_TERMINAL))
                                     .child(Input::new(&title_input)),
                             )
                             .child(
@@ -11356,13 +11358,13 @@ impl Shell {
                                     .h(px(240.0))
                                     .overflow_y_scroll()
                                     .p(px(8.0))
-                                    .rounded(px(5.0))
+                                    .rounded(px(radius::CONTROL))
                                     .border_1()
-                                    .border_color(color(observed::BORDER))
-                                    .bg(color(observed::SURFACE_TERMINAL))
+                                    .border_color(color(role::BORDER))
+                                    .bg(color(role::SURFACE_TERMINAL))
                                     .child(div().w_full().child(Textarea::new(&body_input))),
                             )
-                            .children(error.map(|error| div().text_size(px(11.5)).text_color(color(declared::STATUS_ERROR)).child(error)))
+                            .children(error.map(|error| div().text_size(px(type_scale::SM)).text_color(color(role::STATUS_ERROR)).child(error)))
                             .child(
                                 div()
                                     .flex()
@@ -11398,13 +11400,13 @@ impl Shell {
                     })
                     .cloned()
                     .collect();
-                let mut rows = div().id("github-list").flex().flex_col().gap(px(3.0)).max_h(px(400.0)).overflow_y_scroll();
+                let mut rows = div().id("github-list").flex().flex_col().gap(px(4.0)).max_h(px(400.0)).overflow_y_scroll();
                 if loading {
-                    rows = rows.child(div().py(px(8.0)).text_color(color(observed::STATUS_WORKING)).child("Loading issues and pull requests\u{2026}"));
+                    rows = rows.child(div().py(px(8.0)).text_color(color(role::STATUS_WORKING)).child("Loading issues and pull requests\u{2026}"));
                 } else if let Some(error) = error {
-                    rows = rows.child(div().py(px(8.0)).text_size(px(11.5)).text_color(color(declared::STATUS_ERROR)).child(error));
+                    rows = rows.child(div().py(px(8.0)).text_size(px(type_scale::SM)).text_color(color(role::STATUS_ERROR)).child(error));
                 } else if items.is_empty() {
-                    rows = rows.child(div().py(px(8.0)).text_color(color(observed::FILES_TREE_MUTED)).child("No issues or pull requests."));
+                    rows = rows.child(div().py(px(8.0)).text_color(color(role::TEXT_MUTED)).child("No issues or pull requests."));
                 }
                 for item in items {
                     let item_for_open = item.clone();
@@ -11419,21 +11421,21 @@ impl Shell {
                             .items_center()
                             .gap(px(8.0))
                             .px(px(8.0))
-                            .py(px(5.0))
-                            .rounded(px(5.0))
-                            .hover(|style| style.bg(color(observed::SURFACE_HOVER)))
+                            .py(px(4.0))
+                            .rounded(px(radius::CONTROL))
+                            .hover(|style| style.bg(color(role::SURFACE_HOVER)))
                             .child(
                                 div()
                                     .flex_none()
-                                    .px(px(5.0))
+                                    .px(px(4.0))
                                     .py(px(1.0))
-                                    .rounded(px(3.0))
+                                    .rounded(px(radius::CONTROL))
                                     .bg(color(if item.is_pr { 0x2B3A4A } else { 0x2B3A2D }))
-                                    .text_size(px(9.5))
-                                    .text_color(color(observed::TAB_TEXT))
+                                    .text_size(px(type_scale::XS))
+                                    .text_color(color(role::TEXT_SECONDARY))
                                     .child(if item.is_pr { "PR" } else { "ISSUE" }),
                             )
-                            .child(div().flex_none().text_color(color(observed::FILES_TREE_MUTED)).child(format!("#{}", item.number)))
+                            .child(div().flex_none().text_color(color(role::TEXT_MUTED)).child(format!("#{}", item.number)))
                             .child(
                                 div()
                                     .id(SharedString::from(format!("github-title-{}", item.number)))
@@ -11441,7 +11443,7 @@ impl Shell {
                                     .min_w_0()
                                     .truncate()
                                     .cursor_pointer()
-                                    .text_color(color(observed::FILES_TREE_TEXT))
+                                    .text_color(color(role::TEXT_SECONDARY))
                                     .on_click(cx.listener(move |_, _, _, _| {
                                         if !item_for_open.url.is_empty() {
                                             crate::links::open(&crate::links::Target::Url(item_for_open.url.clone()));
@@ -11449,9 +11451,9 @@ impl Shell {
                                     }))
                                     .child(item.title.clone()),
                             )
-                            .child(div().flex_none().text_size(px(10.5)).text_color(color(observed::FILES_TREE_MUTED)).child(item.state.clone()))
+                            .child(div().flex_none().text_size(px(type_scale::XS)).text_color(color(role::TEXT_MUTED)).child(item.state.clone()))
                             .when(!item.author.is_empty(), |row| {
-                                row.child(div().flex_none().text_size(px(10.5)).text_color(color(observed::FILES_TREE_MUTED)).child(item.author.clone()))
+                                row.child(div().flex_none().text_size(px(type_scale::XS)).text_color(color(role::TEXT_MUTED)).child(item.author.clone()))
                             })
                             .child(
                                 button("github-worktree", "Worktree", true, cx.listener(move |this, _, window, cx| {
@@ -11480,10 +11482,10 @@ impl Shell {
                                     .items_center()
                                     .h(px(30.0))
                                     .px(px(8.0))
-                                    .rounded(px(5.0))
+                                    .rounded(px(radius::CONTROL))
                                     .border_1()
-                                    .border_color(color(observed::BORDER))
-                                    .bg(color(observed::SURFACE_TERMINAL))
+                                    .border_color(color(role::BORDER))
+                                    .bg(color(role::SURFACE_TERMINAL))
                                     .child(Input::new(&filter_input)),
                             )
                             .child(button("github-refresh", "Refresh", !loading, cx.listener(|this, _, window, cx| this.refresh_github(window, cx)))),
@@ -11502,9 +11504,9 @@ impl Shell {
                 if machines.is_empty() {
                     list = list.child(
                         div()
-                            .py(px(6.0))
-                            .text_size(px(11.5))
-                            .text_color(color(observed::FILES_TREE_MUTED))
+                            .py(px(8.0))
+                            .text_size(px(type_scale::SM))
+                            .text_color(color(role::TEXT_MUTED))
                             .child("No remote machines yet. Add one with its SSH target."),
                     );
                 }
@@ -11523,11 +11525,11 @@ impl Shell {
                             .items_center()
                             .gap(px(8.0))
                             .px(px(8.0))
-                            .py(px(6.0))
-                            .rounded(px(5.0))
+                            .py(px(8.0))
+                            .rounded(px(radius::CONTROL))
                             .border_1()
-                            .border_color(color(observed::BORDER))
-                            .bg(color(observed::SURFACE_TERMINAL))
+                            .border_color(color(role::BORDER))
+                            .bg(color(role::SURFACE_TERMINAL))
                             .child(div().flex_none().size(px(7.0)).rounded_full().bg(color(machine.state_tone())))
                             .child(
                                 div()
@@ -11535,16 +11537,16 @@ impl Shell {
                                     .flex_col()
                                     .flex_1()
                                     .min_w_0()
-                                    .child(div().truncate().font_weight(FontWeight::SEMIBOLD).text_color(color(observed::TITLEBAR_TEXT)).child(machine.name.clone()))
+                                    .child(div().truncate().font_weight(FontWeight::SEMIBOLD).text_color(color(role::TEXT)).child(machine.name.clone()))
                                     .child(
                                         div()
                                             .truncate()
-                                            .text_size(px(10.5))
-                                            .text_color(color(observed::FILES_TREE_MUTED))
+                                            .text_size(px(type_scale::XS))
+                                            .text_color(color(role::TEXT_MUTED))
                                             .child(format!("{} \u{b7} {}", machine.target, if machine.version.is_empty() { &machine.state } else { &machine.version })),
                                     ),
                             )
-                            .child(div().flex_none().text_size(px(10.5)).text_color(color(machine.state_tone())).child(state.clone()))
+                            .child(div().flex_none().text_size(px(type_scale::XS)).text_color(color(machine.state_tone())).child(state.clone()))
                             .when(state != "connected", |row| {
                                 row.child(button("machine-connect", "Connect", !busy, cx.listener(move |this, _, window, cx| {
                                     this.machine_action(&name_for_connect, MachineAction::Connect, window, cx);
@@ -11568,11 +11570,11 @@ impl Shell {
                 let body = div()
                     .flex()
                     .flex_col()
-                    .gap(px(10.0))
+                    .gap(px(8.0))
                     .child(
                         div()
-                            .text_size(px(12.0))
-                            .text_color(color(observed::TEXT_MUTED))
+                            .text_size(px(type_scale::SM))
+                            .text_color(color(role::TEXT_MUTED))
                             .child("Remote machines are managed by herdr-core. Add an SSH target; terminals on removed machines keep running there."),
                     )
                     .child(
@@ -11588,10 +11590,10 @@ impl Shell {
                                     .items_center()
                                     .h(px(30.0))
                                     .px(px(8.0))
-                                    .rounded(px(5.0))
+                                    .rounded(px(radius::CONTROL))
                                     .border_1()
-                                    .border_color(color(observed::BORDER))
-                                    .bg(color(observed::SURFACE_TERMINAL))
+                                    .border_color(color(role::BORDER))
+                                    .bg(color(role::SURFACE_TERMINAL))
                                     .child(Input::new(&name_input)),
                             )
                             .child(
@@ -11603,10 +11605,10 @@ impl Shell {
                                     .items_center()
                                     .h(px(30.0))
                                     .px(px(8.0))
-                                    .rounded(px(5.0))
+                                    .rounded(px(radius::CONTROL))
                                     .border_1()
-                                    .border_color(color(observed::BORDER))
-                                    .bg(color(observed::SURFACE_TERMINAL))
+                                    .border_color(color(role::BORDER))
+                                    .bg(color(role::SURFACE_TERMINAL))
                                     .child(Input::new(&target_input)),
                             )
                             .child(button(
@@ -11616,8 +11618,8 @@ impl Shell {
                                 cx.listener(|this, _, window, cx| this.submit_add_machine(window, cx)),
                             )),
                     )
-                    .children(error.map(|error| div().text_size(px(11.5)).text_color(color(declared::STATUS_ERROR)).child(error)))
-                    .child(div().text_size(px(10.5)).font_weight(FontWeight::SEMIBOLD).text_color(color(observed::TEXT_MUTED)).child("REMOTE MACHINES"))
+                    .children(error.map(|error| div().text_size(px(type_scale::SM)).text_color(color(role::STATUS_ERROR)).child(error)))
+                    .child(div().text_size(px(type_scale::XS)).font_weight(FontWeight::SEMIBOLD).text_color(color(role::TEXT_MUTED)).child("REMOTE MACHINES"))
                     .child(list)
                     .into_any_element();
                 Some(self.tool_frame("machines", "Machines", 720.0, body, cx))
@@ -11627,9 +11629,9 @@ impl Shell {
                 let projects = self.workspace.projects.clone();
                 let total_folders = folders.len();
                 let folder_count = total_folders;
-                let mut folder_rows = div().flex().flex_col().gap(px(3.0));
+                let mut folder_rows = div().flex().flex_col().gap(px(4.0));
                 if folders.is_empty() {
-                    folder_rows = folder_rows.child(div().py(px(4.0)).text_size(px(11.5)).text_color(color(observed::FILES_TREE_MUTED)).child("No folders yet."));
+                    folder_rows = folder_rows.child(div().py(px(4.0)).text_size(px(type_scale::SM)).text_color(color(role::TEXT_MUTED)).child("No folders yet."));
                 }
                 for (index, folder) in folders.iter().enumerate() {
                     let id_up = folder.id.clone();
@@ -11643,13 +11645,13 @@ impl Shell {
                             .flex()
                             .flex_none()
                             .items_center()
-                            .gap(px(6.0))
+                            .gap(px(8.0))
                             .px(px(8.0))
-                            .py(px(5.0))
-                            .rounded(px(5.0))
-                            .bg(color(observed::SURFACE_TERMINAL))
-                            .child(icons::icon(icons::FOLDER, 13.0, 13.0, color(observed::SIDEBAR_ICON)))
-                            .child(div().flex_1().min_w_0().truncate().text_color(color(observed::TITLEBAR_TEXT)).child(folder.name.clone()))
+                            .py(px(4.0))
+                            .rounded(px(radius::CONTROL))
+                            .bg(color(role::SURFACE_TERMINAL))
+                            .child(icons::icon(icons::FOLDER, 13.0, 13.0, color(role::TEXT_SECONDARY)))
+                            .child(div().flex_1().min_w_0().truncate().text_color(color(role::TEXT)).child(folder.name.clone()))
                             .child(button("folder-up", "Up", index > 0, cx.listener(move |this, _, window, cx| {
                                 if this.workspace.move_folder(&id_up, true) {
                                     this.rebuild_sidebar();
@@ -11684,7 +11686,7 @@ impl Shell {
                     );
                 }
                 let total_projects = projects.len();
-                let mut project_rows = div().flex().flex_col().gap(px(3.0));
+                let mut project_rows = div().flex().flex_col().gap(px(4.0));
                 for (index, project) in projects.iter().enumerate() {
                     let project_id = project.id.clone();
                     let project_id_up = project.id.clone();
@@ -11712,14 +11714,14 @@ impl Shell {
                             .flex()
                             .flex_none()
                             .items_center()
-                            .gap(px(6.0))
+                            .gap(px(8.0))
                             .px(px(8.0))
-                            .py(px(5.0))
-                            .rounded(px(5.0))
-                            .bg(color(observed::SURFACE_TERMINAL))
+                            .py(px(4.0))
+                            .rounded(px(radius::CONTROL))
+                            .bg(color(role::SURFACE_TERMINAL))
                             .child(self.project_badge(Some(&project.id), &project.name, 16.0))
-                            .child(div().flex_1().min_w_0().truncate().text_color(color(if sleeping { observed::TEXT_MUTED } else { observed::TITLEBAR_TEXT })).child(project.name.clone()))
-                            .when(sleeping, |row| row.child(div().flex_none().text_size(px(10.5)).text_color(color(observed::SIDEBAR_MUTED)).child("sleeping")))
+                            .child(div().flex_1().min_w_0().truncate().text_color(color(if sleeping { role::TEXT_MUTED } else { role::TEXT })).child(project.name.clone()))
+                            .when(sleeping, |row| row.child(div().flex_none().text_size(px(type_scale::XS)).text_color(color(role::TEXT_MUTED)).child("sleeping")))
                             .child(button("project-folder", folder_label, folder_count > 0, cx.listener(move |this, _, window, cx| {
                                 if this.workspace.set_project_folder(&project_id_folder, next_folder.as_deref()) {
                                     this.rebuild_sidebar();
@@ -11784,13 +11786,13 @@ impl Shell {
                         (space.id.clone(), space.name.clone(), space.folder.clone(), project_path)
                     })
                     .collect();
-                let mut worktree_rows = div().flex().flex_col().gap(px(3.0));
+                let mut worktree_rows = div().flex().flex_col().gap(px(4.0));
                 if spaces.is_empty() {
                     worktree_rows = worktree_rows.child(
                         div()
                             .py(px(4.0))
-                            .text_size(px(11.5))
-                            .text_color(color(observed::FILES_TREE_MUTED))
+                            .text_size(px(type_scale::SM))
+                            .text_color(color(role::TEXT_MUTED))
                             .child("No linked worktrees or extra spaces yet. Use New worktree or Add space from folder."),
                     );
                 }
@@ -11803,20 +11805,20 @@ impl Shell {
                             .flex()
                             .flex_none()
                             .items_center()
-                            .gap(px(6.0))
+                            .gap(px(8.0))
                             .px(px(8.0))
-                            .py(px(5.0))
-                            .rounded(px(5.0))
-                            .bg(color(observed::SURFACE_TERMINAL))
-                            .child(icons::icon(icons::BRANCH, 12.0, 12.0, color(observed::BRANCH_ICON)))
+                            .py(px(4.0))
+                            .rounded(px(radius::CONTROL))
+                            .bg(color(role::SURFACE_TERMINAL))
+                            .child(icons::icon(icons::BRANCH, 12.0, 12.0, color(hue::BRANCH)))
                             .child(
                                 div()
                                     .flex()
                                     .flex_col()
                                     .flex_1()
                                     .min_w_0()
-                                    .child(div().truncate().text_color(color(observed::TITLEBAR_TEXT)).child(name))
-                                    .child(div().truncate().text_size(px(10.5)).text_color(color(observed::FILES_TREE_MUTED)).child(folder.clone())),
+                                    .child(div().truncate().text_color(color(role::TEXT)).child(name))
+                                    .child(div().truncate().text_size(px(type_scale::XS)).text_color(color(role::TEXT_MUTED)).child(folder.clone())),
                             )
                             .child(button("worktree-remove", "Remove worktree", !has_tabs, cx.listener(move |_this, _, window, cx| {
                                 if !project_path.trim().is_empty() {
@@ -11857,7 +11859,7 @@ impl Shell {
                             .flex()
                             .items_center()
                             .justify_between()
-                            .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(11.0)).text_color(color(observed::TEXT_MUTED)).child("FOLDERS"))
+                            .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(type_scale::SM)).text_color(color(role::TEXT_MUTED)).child("FOLDERS"))
                             .child(button("organize-new-folder", "New folder", true, cx.listener(|this, _, window, cx| {
                                 this.open_text_prompt(
                                     TextPromptAction::NewFolder,
@@ -11870,9 +11872,9 @@ impl Shell {
                             }))),
                     )
                     .child(folder_rows)
-                    .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(11.0)).text_color(color(observed::TEXT_MUTED)).child("PROJECTS"))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(type_scale::SM)).text_color(color(role::TEXT_MUTED)).child("PROJECTS"))
                     .child(project_rows)
-                    .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(11.0)).text_color(color(observed::TEXT_MUTED)).child("WORKTREES & EXTRA SPACES"))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(type_scale::SM)).text_color(color(role::TEXT_MUTED)).child("WORKTREES & EXTRA SPACES"))
                     .child(worktree_rows)
                     .into_any_element();
                 Some(self.tool_frame("organize", "Organize sidebar", 680.0, body, cx))
@@ -11886,8 +11888,8 @@ impl Shell {
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(10.0))
-                        .child(div().w(px(250.0)).flex_none().text_color(color(observed::FILES_TREE_TEXT)).child(label))
+                        .gap(px(8.0))
+                        .child(div().w(px(250.0)).flex_none().text_color(color(role::TEXT_SECONDARY)).child(label))
                         .child(
                             div()
                                 .id(id)
@@ -11897,10 +11899,10 @@ impl Shell {
                                 .w(px(120.0))
                                 .h(px(30.0))
                                 .px(px(8.0))
-                                .rounded(px(5.0))
+                                .rounded(px(radius::CONTROL))
                                 .border_1()
-                                .border_color(color(observed::BORDER))
-                                .bg(color(observed::SURFACE_TERMINAL))
+                                .border_color(color(role::BORDER))
+                                .bg(color(role::SURFACE_TERMINAL))
                                 .child(Input::new(&input)),
                         )
                 };
@@ -11909,10 +11911,10 @@ impl Shell {
                     .id("settings-scroll")
                     .flex()
                     .flex_col()
-                    .gap(px(7.0))
+                    .gap(px(8.0))
                     .max_h(px(500.0))
                     .overflow_y_scroll()
-                    .child(div().text_size(px(12.0)).text_color(color(observed::TEXT_MUTED)).child("Terminal preferences are saved in the Sasori home and apply to open terminals."))
+                    .child(div().text_size(px(type_scale::SM)).text_color(color(role::TEXT_MUTED)).child("Terminal preferences are saved in the Sasori home and apply to open terminals."))
                     .child(setting_row("settings-font-size", "Terminal font size (8-32)", font_input))
                     .child(setting_row("settings-scroll-speed", "Scroll speed (0.1-5.0)", scroll_input))
                     .child(setting_row("settings-opacity", "Opacity (0.3-1.0)", opacity_input))
@@ -11934,7 +11936,7 @@ impl Shell {
                         }
                         cx.notify();
                     })))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(11.0)).text_color(color(observed::TEXT_MUTED)).child("NOTIFICATIONS"))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(type_scale::SM)).text_color(color(role::TEXT_MUTED)).child("NOTIFICATIONS"))
                     .child(setting_toggle("settings-desktop-notifications", "Desktop notifications", dialog.desktop_notifications, cx.listener(|this, _, _, cx| {
                         if let Some(ToolOverlay::Settings(dialog)) = this.tool.as_mut() {
                             dialog.desktop_notifications = !dialog.desktop_notifications;
@@ -11959,12 +11961,12 @@ impl Shell {
                             .items_center()
                             .gap(px(8.0))
                             .child(button("settings-test-notification", "Send test notification", true, cx.listener(|this, _, _, cx| this.send_test_notification(cx))))
-                            .child(div().text_size(px(11.0)).text_color(color(observed::FILES_TREE_MUTED)).child("Uses the native OS notification center.")),
+                            .child(div().text_size(px(type_scale::SM)).text_color(color(role::TEXT_MUTED)).child("Uses the native OS notification center.")),
                     )
-                    .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(11.0)).text_color(color(observed::TEXT_MUTED)).child("AGENT INTEGRATIONS"))
-                    .child(div().text_size(px(11.5)).text_color(color(observed::FILES_TREE_MUTED)).child("Optional hooks and extensions let Claude Code, Codex, OpenCode, GitHub Copilot, Pi and Antigravity report working/blocked/done status to Sasori. Non-Sasori hooks and extensions are preserved."))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(type_scale::SM)).text_color(color(role::TEXT_MUTED)).child("AGENT INTEGRATIONS"))
+                    .child(div().text_size(px(type_scale::SM)).text_color(color(role::TEXT_MUTED)).child("Optional hooks and extensions let Claude Code, Codex, OpenCode, GitHub Copilot, Pi and Antigravity report working/blocked/done status to Sasori. Non-Sasori hooks and extensions are preserved."))
                     .children(if integrations.is_empty() {
-                        Some(div().text_size(px(11.5)).text_color(color(observed::FILES_TREE_MUTED)).child("Reading installed integrations\u{2026}"))
+                        Some(div().text_size(px(type_scale::SM)).text_color(color(role::TEXT_MUTED)).child("Reading installed integrations\u{2026}"))
                     } else {
                         None
                     })
@@ -11980,10 +11982,10 @@ impl Shell {
                         let action_selector_for_element = action_selector.clone();
                         let row_selector = format!("settings-integration-{agent_id}");
                         let tone = match integration.status {
-                            crate::agent_integrations::IntegrationStatus::Installed => observed::STATUS_DONE,
-                            crate::agent_integrations::IntegrationStatus::Outdated => observed::STATUS_WORKING,
-                            crate::agent_integrations::IntegrationStatus::Error => declared::STATUS_ERROR,
-                            crate::agent_integrations::IntegrationStatus::NotInstalled => observed::FILES_TREE_MUTED,
+                            crate::agent_integrations::IntegrationStatus::Installed => role::STATUS_DONE,
+                            crate::agent_integrations::IntegrationStatus::Outdated => role::STATUS_WORKING,
+                            crate::agent_integrations::IntegrationStatus::Error => role::STATUS_ERROR,
+                            crate::agent_integrations::IntegrationStatus::NotInstalled => role::TEXT_MUTED,
                         };
                         div()
                             .id(SharedString::from(row_selector.clone()))
@@ -11992,11 +11994,11 @@ impl Shell {
                             .items_center()
                             .gap(px(8.0))
                             .px(px(8.0))
-                            .py(px(5.0))
-                            .rounded(px(5.0))
+                            .py(px(4.0))
+                            .rounded(px(radius::CONTROL))
                             .border_1()
-                            .border_color(color(observed::BORDER))
-                            .bg(color(observed::SURFACE_TERMINAL))
+                            .border_color(color(role::BORDER))
+                            .bg(color(role::SURFACE_TERMINAL))
                             .child(
                                 div()
                                     .flex()
@@ -12007,26 +12009,26 @@ impl Shell {
                                         div()
                                             .flex()
                                             .items_center()
-                                            .gap(px(6.0))
-                                            .child(div().font_weight(FontWeight::SEMIBOLD).text_color(color(observed::TITLEBAR_TEXT)).child(integration.label))
-                                            .child(div().text_size(px(10.5)).text_color(color(observed::FILES_TREE_MUTED)).child(if integration.detected { "CLI detected" } else { "CLI not found" }))
-                                            .child(div().text_size(px(10.5)).text_color(color(tone)).child(integration.status.label())),
+                                            .gap(px(8.0))
+                                            .child(div().font_weight(FontWeight::SEMIBOLD).text_color(color(role::TEXT)).child(integration.label))
+                                            .child(div().text_size(px(type_scale::XS)).text_color(color(role::TEXT_MUTED)).child(if integration.detected { "CLI detected" } else { "CLI not found" }))
+                                            .child(div().text_size(px(type_scale::XS)).text_color(color(tone)).child(integration.status.label())),
                                     )
-                                    .child(div().truncate().text_size(px(10.5)).text_color(color(observed::FILES_TREE_MUTED)).child(integration.detail)),
+                                    .child(div().truncate().text_size(px(type_scale::XS)).text_color(color(role::TEXT_MUTED)).child(integration.detail)),
                             )
                             .child(
                                 div()
                                     .id(SharedString::from(format!("integration-action-{agent_id}")))
                                     .debug_selector(move || action_selector_for_element.clone())
                                     .flex_none()
-                                    .px(px(10.0))
-                                    .py(px(3.0))
-                                    .rounded(px(declared::RADIUS_CONTROL))
+                                    .px(px(12.0))
+                                    .py(px(4.0))
+                                    .rounded(px(radius::CONTROL))
                                     .border_1()
-                                    .border_color(color(observed::BORDER))
-                                    .text_color(color(declared::TEXT_PRIMARY))
+                                    .border_color(color(role::BORDER))
+                                    .text_color(color(role::TEXT))
                                     .cursor_pointer()
-                                    .hover(|style| style.bg(color(observed::SURFACE_HOVER)))
+                                    .hover(|style| style.bg(color(role::SURFACE_HOVER)))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.integration_action(agent_id, installable, window, cx);
                                     }))
@@ -12038,7 +12040,7 @@ impl Shell {
                     .flex_col()
                     .gap(px(8.0))
                     .child(settings_content)
-                    .children(error.map(|error| div().text_size(px(11.5)).text_color(color(declared::STATUS_ERROR)).child(error)))
+                    .children(error.map(|error| div().text_size(px(type_scale::SM)).text_color(color(role::STATUS_ERROR)).child(error)))
                     .child(
                         div()
                             .flex()
@@ -12070,16 +12072,16 @@ impl Shell {
                         .justify_between()
                         .px(px(8.0))
                         .py(px(4.0))
-                        .rounded(px(4.0))
-                        .bg(color(observed::SURFACE_TERMINAL))
-                        .child(div().text_color(color(observed::FILES_TREE_MUTED)).child(label))
-                        .child(div().text_color(color(observed::FILES_TITLE)).child(value))
+                        .rounded(px(radius::CONTROL))
+                        .bg(color(role::SURFACE_TERMINAL))
+                        .child(div().text_color(color(role::TEXT_MUTED)).child(label))
+                        .child(div().text_color(color(role::TEXT)).child(value))
                 };
                 let mut ports = div().id("ports-list").flex().flex_col().gap(px(2.0)).max_h(px(200.0)).overflow_y_scroll();
                 if dialog.loading {
-                    ports = ports.child(div().py(px(6.0)).text_color(color(observed::STATUS_WORKING)).child("Scanning local listening ports\u{2026}"));
+                    ports = ports.child(div().py(px(8.0)).text_color(color(role::STATUS_WORKING)).child("Scanning local listening ports\u{2026}"));
                 } else if dialog.ports.is_empty() {
-                    ports = ports.child(div().py(px(6.0)).text_color(color(observed::FILES_TREE_MUTED)).child("No local listening TCP ports found."));
+                    ports = ports.child(div().py(px(8.0)).text_color(color(role::TEXT_MUTED)).child("No local listening TCP ports found."));
                 } else {
                     for port in &dialog.ports {
                         ports = ports.child(
@@ -12088,31 +12090,31 @@ impl Shell {
                                 .items_center()
                                 .justify_between()
                                 .px(px(8.0))
-                                .py(px(3.0))
-                                .rounded(px(4.0))
-                                .bg(color(observed::SURFACE_TERMINAL))
-                                .child(div().text_color(color(observed::FILES_TITLE)).child(format!(":{}", port.port)))
-                                .child(div().text_color(color(observed::FILES_TREE_MUTED)).child(port.process.clone())),
+                                .py(px(4.0))
+                                .rounded(px(radius::CONTROL))
+                                .bg(color(role::SURFACE_TERMINAL))
+                                .child(div().text_color(color(role::TEXT)).child(format!(":{}", port.port)))
+                                .child(div().text_color(color(role::TEXT_MUTED)).child(port.process.clone())),
                         );
                     }
                 }
                 let body = div()
                     .flex()
                     .flex_col()
-                    .gap(px(10.0))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(11.0)).text_color(color(observed::TEXT_MUTED)).child("RESOURCES"))
+                    .gap(px(8.0))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(type_scale::SM)).text_color(color(role::TEXT_MUTED)).child("RESOURCES"))
                     .child(resource("Live terminals", live.to_string()))
                     .child(resource("Agents working / needing attention", format!("{working} / {attention}")))
                     .child(resource("Projects / spaces", format!("{projects} / {spaces}")))
                     .child(resource("Saved notes", notes.to_string()))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(11.0)).text_color(color(observed::TEXT_MUTED)).child("USAGE LIMITS"))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(type_scale::SM)).text_color(color(role::TEXT_MUTED)).child("USAGE LIMITS"))
                     .child(
                         div()
                             .px(px(8.0))
-                            .py(px(5.0))
-                            .rounded(px(4.0))
-                            .bg(color(observed::SURFACE_TERMINAL))
-                            .text_color(color(observed::FILES_TREE_MUTED))
+                            .py(px(4.0))
+                            .rounded(px(radius::CONTROL))
+                            .bg(color(role::SURFACE_TERMINAL))
+                            .text_color(color(role::TEXT_MUTED))
                             .child("No usage limits are reported by herdr-core."),
                     )
                     .child(
@@ -12120,7 +12122,7 @@ impl Shell {
                             .flex()
                             .items_center()
                             .justify_between()
-                            .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(11.0)).text_color(color(observed::TEXT_MUTED)).child("LOCAL LISTENING PORTS"))
+                            .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(type_scale::SM)).text_color(color(role::TEXT_MUTED)).child("LOCAL LISTENING PORTS"))
                             .child(button("insights-refresh", "Refresh", !dialog.loading, cx.listener(|this, _, window, cx| this.refresh_insights(window, cx)))),
                     )
                     .child(ports)
@@ -12131,7 +12133,7 @@ impl Shell {
                 let notifications = self.notifications.clone();
                 let mut list = div().id("notifications-list").flex().flex_col().gap(px(4.0)).max_h(px(420.0)).overflow_y_scroll();
                 if notifications.is_empty() {
-                    list = list.child(div().py(px(8.0)).text_color(color(observed::FILES_TREE_MUTED)).child("No notifications yet."));
+                    list = list.child(div().py(px(8.0)).text_color(color(role::TEXT_MUTED)).child("No notifications yet."));
                 }
                 for item in notifications {
                     let terminal = item.terminal.clone();
@@ -12145,13 +12147,13 @@ impl Shell {
                             .flex_col()
                             .gap(px(2.0))
                             .px(px(8.0))
-                            .py(px(6.0))
-                            .rounded(px(5.0))
+                            .py(px(8.0))
+                            .rounded(px(radius::CONTROL))
                             .border_1()
-                            .border_color(color(observed::BORDER))
-                            .bg(color(observed::SURFACE_TERMINAL))
+                            .border_color(color(role::BORDER))
+                            .bg(color(role::SURFACE_TERMINAL))
                             .when(item.terminal.is_some(), |row| {
-                                row.cursor_pointer().hover(|style| style.bg(color(observed::SURFACE_HOVER)))
+                                row.cursor_pointer().hover(|style| style.bg(color(role::SURFACE_HOVER)))
                             })
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 if let Some(tag) = toast_tag.as_deref() {
@@ -12170,10 +12172,10 @@ impl Shell {
                                     .flex()
                                     .items_center()
                                     .justify_between()
-                                    .child(div().font_weight(FontWeight::SEMIBOLD).text_color(color(observed::TITLEBAR_TEXT)).child(item.title.clone()))
-                                    .child(div().text_size(px(10.5)).text_color(color(observed::FILES_TREE_MUTED)).child(relative_activity(Some(item.time_ms), now_ms()).unwrap_or_default())),
+                                    .child(div().font_weight(FontWeight::SEMIBOLD).text_color(color(role::TEXT)).child(item.title.clone()))
+                                    .child(div().text_size(px(type_scale::XS)).text_color(color(role::TEXT_MUTED)).child(relative_activity(Some(item.time_ms), now_ms()).unwrap_or_default())),
                             )
-                            .child(div().text_size(px(11.5)).text_color(color(observed::TEXT_SECONDARY)).child(item.body.clone())),
+                            .child(div().text_size(px(type_scale::SM)).text_color(color(role::TEXT_SECONDARY)).child(item.body.clone())),
                     );
                 }
                 let body = div()
@@ -12185,7 +12187,7 @@ impl Shell {
                             .flex()
                             .items_center()
                             .justify_between()
-                            .child(div().text_size(px(12.0)).text_color(color(observed::TEXT_MUTED)).child("Agent attention changes and recent app notices."))
+                            .child(div().text_size(px(type_scale::SM)).text_color(color(role::TEXT_MUTED)).child("Agent attention changes and recent app notices."))
                             .child(button("notifications-clear", "Clear all", !self.notifications.is_empty(), cx.listener(|this, _, _, cx| {
                                 this.dismiss_notification_toasts(cx);
                                 this.notifications.clear();
@@ -12211,27 +12213,27 @@ impl Shell {
                     .flex()
                     .flex_col()
                     .gap(px(8.0))
-                    .child(div().text_color(color(observed::FILES_TREE_TEXT)).child("Sasori is a native desktop front-end for herdr-core."))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(11.0)).text_color(color(observed::TEXT_MUTED)).child("SHORTCUTS"))
+                    .child(div().text_color(color(role::TEXT_SECONDARY)).child("Sasori is a native desktop front-end for herdr-core."))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(type_scale::SM)).text_color(color(role::TEXT_MUTED)).child("SHORTCUTS"))
                     .child(
                         div()
                             .flex()
                             .flex_col()
-                            .gap(px(3.0))
+                            .gap(px(4.0))
                             .children(shortcuts.into_iter().map(|(keys, action)| {
                                 div()
                                     .flex()
                                     .items_center()
                                     .gap(px(8.0))
                                     .px(px(8.0))
-                                    .py(px(3.0))
-                                    .rounded(px(4.0))
-                                    .bg(color(observed::SURFACE_TERMINAL))
-                                    .child(div().w(px(190.0)).flex_none().text_color(color(observed::TITLEBAR_TEXT)).child(keys))
-                                    .child(div().text_color(color(observed::TEXT_SECONDARY)).child(action))
+                                    .py(px(4.0))
+                                    .rounded(px(radius::CONTROL))
+                                    .bg(color(role::SURFACE_TERMINAL))
+                                    .child(div().w(px(190.0)).flex_none().text_color(color(role::TEXT)).child(keys))
+                                    .child(div().text_color(color(role::TEXT_SECONDARY)).child(action))
                             })),
                     )
-                    .child(div().text_size(px(11.0)).text_color(color(observed::FILES_TREE_MUTED)).child(format!("Version {} \u{b7} prefix with SASORI_HOME or HC_SESSION to use an isolated core.", env!("CARGO_PKG_VERSION"))))
+                    .child(div().text_size(px(type_scale::SM)).text_color(color(role::TEXT_MUTED)).child(format!("Version {} \u{b7} prefix with SASORI_HOME or HC_SESSION to use an isolated core.", env!("CARGO_PKG_VERSION"))))
                     .into_any_element();
                 Some(self.tool_frame("help", "Help", 560.0, body, cx))
             }
@@ -12280,20 +12282,20 @@ impl Shell {
             .gap_2()
             .h(px(theme::STATUS_HEIGHT))
             .px_3()
-            .bg(color(observed::SURFACE_STATUS))
+            .bg(color(role::SURFACE_RAISED))
             .border_t_1()
-            .border_color(color(observed::BORDER))
+            .border_color(color(role::BORDER))
             
-            .text_color(color(observed::TEXT_SECONDARY))
+            .text_color(color(role::TEXT_SECONDARY))
             .child(terminals)
             .children(project.map(|project| div().min_w_0().truncate().child(format!("· {project}"))))
-            .children(branch.map(|branch| div().min_w_0().truncate().text_color(color(observed::TEXT_MUTED)).child(format!("· {branch}"))))
-            .children((!save_state.is_empty()).then(|| div().text_color(color(observed::TEXT_MUTED)).child(save_state)))
+            .children(branch.map(|branch| div().min_w_0().truncate().text_color(color(role::TEXT_MUTED)).child(format!("· {branch}"))))
+            .children((!save_state.is_empty()).then(|| div().text_color(color(role::TEXT_MUTED)).child(save_state)))
             .children((changes > 0).then(|| {
                 div()
                     .min_w(px(0.0))
                     .truncate()
-                    .text_color(color(observed::TEXT_MUTED))
+                    .text_color(color(role::TEXT_MUTED))
                     .child(format!("· {changes} {}", if changes == 1 { "change" } else { "changes" }))
             }))
             .child({
@@ -12303,12 +12305,12 @@ impl Shell {
                     .id("notifications-button")
                     .debug_selector(|| "notifications-button".to_owned())
                     .flex_none()
-                    .px(px(6.0))
+                    .px(px(8.0))
                     .py(px(1.0))
-                    .rounded(px(4.0))
+                    .rounded(px(radius::CONTROL))
                     .cursor_pointer()
-                    .hover(|style| style.bg(color(observed::SURFACE_HOVER)))
-                    .text_color(color(if unread > 0 { observed::STATUS_WORKING } else { observed::TEXT_MUTED }))
+                    .hover(|style| style.bg(color(role::SURFACE_HOVER)))
+                    .text_color(color(if unread > 0 { role::STATUS_WORKING } else { role::TEXT_MUTED }))
                     .on_click(cx.listener(|this, _, _, cx| this.open_notifications(cx)))
                     .child(label)
             })
@@ -12317,7 +12319,7 @@ impl Shell {
                     .id("notice")
                     .truncate()
                     .cursor_pointer()
-                    .text_color(color(observed::STATUS_BLOCKED))
+                    .text_color(color(role::STATUS_BLOCKED))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.notice = None;
                         cx.notify();
@@ -12330,14 +12332,14 @@ impl Shell {
 
 fn file_editor_style() -> InputEditorStyle {
     InputEditorStyle {
-        foreground: color(observed::FILES_TREE_TEXT),
-        muted_foreground: color(observed::FILES_TREE_MUTED),
-        background: color(observed::FILES_EDITOR_BG),
-        border: color(observed::BORDER),
-        selection: rgba(0x383A3FCC).into(),
-        caret: color(declared::TEXT_PRIMARY),
-        editor_gutter_background: Some(color(observed::FILES_GUTTER_BG)),
-        editor_active_line: Some(color(observed::FILES_ACTIVE_LINE)),
+        foreground: color(role::TEXT_SECONDARY),
+        muted_foreground: color(role::TEXT_MUTED),
+        background: color(role::SURFACE_PANEL),
+        border: color(role::BORDER),
+        selection: rgba(role::SURFACE_SELECTED << 8 | 0xCC).into(),
+        caret: color(role::TEXT),
+        editor_gutter_background: Some(color(role::SURFACE_APP)),
+        editor_active_line: Some(color(role::SURFACE_HOVER)),
         highlight_styles: syntax::highlight_styles(),
         ..InputEditorStyle::default()
     }
@@ -12345,10 +12347,10 @@ fn file_editor_style() -> InputEditorStyle {
 
 fn search_input_style() -> InputEditorStyle {
     InputEditorStyle {
-        foreground: color(observed::SEARCH_INPUT_TEXT),
-        muted_foreground: color(observed::SEARCH_MUTED),
-        selection: rgba(0x3A4050CC).into(),
-        caret: color(declared::TEXT_PRIMARY),
+        foreground: color(role::TEXT),
+        muted_foreground: color(role::TEXT_MUTED),
+        selection: rgba(role::SURFACE_SELECTED << 8 | 0xCC).into(),
+        caret: color(role::TEXT),
         ..InputEditorStyle::default()
     }
 }
@@ -12385,7 +12387,7 @@ fn project_git_changes(project_id: &str, changes: &GitChangeSummary) -> Div {
         .flex_none()
         .items_center()
         .gap(px(4.0))
-        .text_size(px(10.0))
+        .text_size(px(type_scale::XS))
         .line_height(relative(1.0));
     if changes.added == 0 && changes.deleted == 0 && changes.files > 0 {
         let label = if changes.files == 1 {
@@ -12393,19 +12395,19 @@ fn project_git_changes(project_id: &str, changes: &GitChangeSummary) -> Div {
         } else {
             format!("{} changes", changes.files)
         };
-        row = row.child(div().text_color(color(observed::FILES_TREE_MUTED)).child(label));
+        row = row.child(div().text_color(color(role::TEXT_MUTED)).child(label));
     }
     if changes.added > 0 {
-        row = row.child(div().text_color(color(observed::CHANGES_ADDED)).child(format!("+{}", format_diff_stat(changes.added))));
+        row = row.child(div().text_color(color(role::STATUS_DONE)).child(format!("+{}", format_diff_stat(changes.added))));
     }
     if changes.deleted > 0 {
-        row = row.child(div().text_color(color(observed::CHANGES_DELETED)).child(format!("-{}", format_diff_stat(changes.deleted))));
+        row = row.child(div().text_color(color(role::STATUS_ERROR)).child(format!("-{}", format_diff_stat(changes.deleted))));
     }
     row
 }
 
 fn links_message(text: &str, tone: u32) -> Div {
-    div().pl(px(14.0)).pr(px(4.0)).py(px(3.0)).text_size(px(10.5)).text_color(color(tone)).child(text.to_owned())
+    div().pl(px(14.0)).pr(px(4.0)).py(px(4.0)).text_size(px(type_scale::XS)).text_color(color(tone)).child(text.to_owned())
 }
 
 fn link_row(project_id: &str, section: &str, item: &GithubItem) -> AnyElement {
@@ -12414,31 +12416,31 @@ fn link_row(project_id: &str, section: &str, item: &GithubItem) -> AnyElement {
     let debug = selector.clone();
     let url = item.url.clone();
     let icon = if item.is_pr {
-        icons::icon(icons::BRANCH, 9.0, 10.0, color(0xB48CFF)).into_any_element()
+        icons::icon(icons::BRANCH, 9.0, 10.0, color(hue::PULL_REQUEST)).into_any_element()
     } else {
-        div().flex_none().size(px(6.0)).rounded_full().bg(color(0x55BC8E)).into_any_element()
+        div().flex_none().size(px(6.0)).rounded_full().bg(color(role::STATUS_DONE)).into_any_element()
     };
     div()
         .id(SharedString::from(selector))
         .debug_selector(move || debug.clone())
         .flex()
         .items_center()
-        .gap(px(6.0))
+        .gap(px(8.0))
         .h(px(22.0))
         .pl(px(14.0))
         .pr(px(4.0))
-        .rounded(px(3.0))
+        .rounded(px(radius::CONTROL))
         .cursor_pointer()
-        .hover(|style| style.bg(color(observed::SURFACE_HOVER)))
+        .hover(|style| style.bg(color(role::SURFACE_HOVER)))
         .on_click(move |_, _, _| {
             if !url.is_empty() {
                 crate::links::open(&crate::links::Target::Url(url.clone()));
             }
         })
         .child(icon)
-        .child(div().flex_none().text_size(px(10.0)).text_color(color(observed::FILES_TREE_MUTED)).child(format!("#{}", item.number)))
-        .child(div().flex_1().min_w_0().truncate().text_size(px(10.5)).text_color(color(observed::FILES_TREE_TEXT)).child(item.title.clone()))
-        .child(icons::icon(icons::EXTERNAL, 9.0, 9.0, color(observed::FILES_TREE_MUTED)))
+        .child(div().flex_none().text_size(px(type_scale::XS)).text_color(color(role::TEXT_MUTED)).child(format!("#{}", item.number)))
+        .child(div().flex_1().min_w_0().truncate().text_size(px(type_scale::XS)).text_color(color(role::TEXT_SECONDARY)).child(item.title.clone()))
+        .child(icons::icon(icons::EXTERNAL, 9.0, 9.0, color(role::TEXT_MUTED)))
         .into_any_element()
 }
 
@@ -12467,9 +12469,9 @@ fn links_section(
             .items_center()
             .gap(px(4.0))
             .h(px(20.0))
-            .rounded(px(3.0))
+            .rounded(px(radius::CONTROL))
             .cursor_pointer()
-            .hover(|style| style.bg(color(observed::SURFACE_HOVER)))
+            .hover(|style| style.bg(color(role::SURFACE_HOVER)))
             .on_click(move |_, _, cx| {
                 let key = toggle_key.clone();
                 let _ = toggle_shell.update(cx, |shell, cx| {
@@ -12482,10 +12484,10 @@ fn links_section(
                 if is_expanded { icons::CHEVRON_DOWN } else { icons::CHEVRON_RIGHT },
                 if is_expanded { 8.0 } else { 5.0 },
                 if is_expanded { 5.0 } else { 8.0 },
-                color(observed::FILES_TREE_MUTED),
+                color(role::TEXT_MUTED),
             ))
-            .child(div().text_size(px(10.5)).text_color(color(observed::TEXT_MUTED)).child(title.to_owned()))
-            .child(div().text_size(px(10.0)).text_color(color(observed::FILES_TREE_MUTED)).child(items.len().to_string())),
+            .child(div().text_size(px(type_scale::XS)).text_color(color(role::TEXT_MUTED)).child(title.to_owned()))
+            .child(div().text_size(px(type_scale::XS)).text_color(color(role::TEXT_MUTED)).child(items.len().to_string())),
     );
     if is_expanded {
         let visible = if is_show_all { items.len() } else { items.len().min(5) };
@@ -12505,11 +12507,11 @@ fn links_section(
                     .items_center()
                     .h(px(20.0))
                     .pl(px(14.0))
-                    .rounded(px(3.0))
+                    .rounded(px(radius::CONTROL))
                     .cursor_pointer()
-                    .hover(|style| style.bg(color(observed::SURFACE_HOVER)))
-                    .text_size(px(10.0))
-                    .text_color(color(observed::FILES_TREE_MUTED))
+                    .hover(|style| style.bg(color(role::SURFACE_HOVER)))
+                    .text_size(px(type_scale::XS))
+                    .text_color(color(role::TEXT_MUTED))
                     .on_click(move |_, _, cx| {
                         let key = more_key.clone();
                         let _ = more_shell.update(cx, |shell, cx| {
@@ -12558,8 +12560,8 @@ fn project_links_panel(
         .items_center()
         .gap(px(4.0))
         .h(px(22.0))
-        .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(11.0)).text_color(color(observed::TITLEBAR_TEXT)).child("Links"))
-        .child(div().text_size(px(10.0)).text_color(color(observed::FILES_TREE_MUTED)).child(format!("{open_count} open")))
+        .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(type_scale::SM)).text_color(color(role::TEXT)).child("Links"))
+        .child(div().text_size(px(type_scale::XS)).text_color(color(role::TEXT_MUTED)).child(format!("{open_count} open")))
         .child(div().flex_1())
         .child(
             div()
@@ -12569,15 +12571,15 @@ fn project_links_panel(
                 .items_center()
                 .justify_center()
                 .size(px(18.0))
-                .rounded(px(3.0))
+                .rounded(px(radius::MARK))
                 .cursor_pointer()
-                .hover(|style| style.bg(color(observed::SURFACE_HOVER)))
+                .hover(|style| style.bg(color(role::SURFACE_HOVER)))
                 .on_click(move |_, window, cx| {
                     let id = refresh_id.clone();
                     let path = refresh_path.clone();
                     let _ = refresh_shell.update(cx, |shell, cx| shell.reload_project_links(&id, &path, window, cx));
                 })
-                .child(div().text_size(px(11.0)).line_height(relative(1.0)).text_color(color(observed::FILES_TREE_MUTED)).child("\u{21bb}")),
+                .child(div().text_size(px(type_scale::SM)).line_height(relative(1.0)).text_color(color(role::TEXT_MUTED)).child("\u{21bb}")),
         )
         .child(
             div()
@@ -12587,14 +12589,14 @@ fn project_links_panel(
                 .items_center()
                 .justify_center()
                 .size(px(18.0))
-                .rounded(px(3.0))
+                .rounded(px(radius::MARK))
                 .cursor_pointer()
-                .hover(|style| style.bg(color(observed::SURFACE_HOVER)))
+                .hover(|style| style.bg(color(role::SURFACE_HOVER)))
                 .on_click(move |_, window, cx| {
                     let path = plus_path.clone();
                     let _ = plus_shell.update(cx, |shell, cx| shell.open_github_for(Some(path.clone()), window, cx));
                 })
-                .child(div().text_size(px(12.0)).line_height(relative(1.0)).text_color(color(observed::SIDEBAR_ICON)).child("+")),
+                .child(div().text_size(px(type_scale::SM)).line_height(relative(1.0)).text_color(color(role::TEXT_SECONDARY)).child("+")),
         );
     let mut panel = div()
         .id(SharedString::from(selector))
@@ -12605,15 +12607,15 @@ fn project_links_panel(
         .pt(px(6.0))
         .mt(px(2.0))
         .border_t_1()
-        .border_color(color(observed::BORDER))
+        .border_color(color(role::BORDER))
         .child(header);
     match links {
         None => {}
         Some(ProjectLinksState::Loading) => {
-            panel = panel.child(links_message("Loading links\u{2026}", observed::FILES_TREE_MUTED));
+            panel = panel.child(links_message("Loading links\u{2026}", role::TEXT_MUTED));
         }
         Some(ProjectLinksState::Error(error)) => {
-            panel = panel.child(links_message(&format!("Links unavailable: {error}"), observed::FILES_TREE_MUTED));
+            panel = panel.child(links_message(&format!("Links unavailable: {error}"), role::TEXT_MUTED));
         }
         Some(ProjectLinksState::Ready(links)) => {
             if !links.open.is_empty() {
@@ -12626,7 +12628,7 @@ fn project_links_panel(
                 panel = panel.child(links_section(project_id, "suggested", "Suggested", &links.suggested, true, expanded, show_all, shell));
             }
             if links.open.is_empty() && links.merged_closed.is_empty() && links.suggested.is_empty() {
-                panel = panel.child(links_message("No issues or pull requests.", observed::FILES_TREE_MUTED));
+                panel = panel.child(links_message("No issues or pull requests.", role::TEXT_MUTED));
             }
         }
     }
@@ -12639,27 +12641,27 @@ fn change_stats(added: u32, deleted: u32) -> Div {
         .flex_none()
         .items_center()
         .gap(px(4.0))
-        .text_size(px(10.0))
+        .text_size(px(type_scale::XS))
         .line_height(relative(1.0))
-        .children((added > 0).then(|| div().text_color(color(observed::CHANGES_ADDED)).child(format!("+{added}"))))
-        .children((deleted > 0).then(|| div().text_color(color(observed::CHANGES_DELETED)).child(format!("-{deleted}"))))
+        .children((added > 0).then(|| div().text_color(color(role::STATUS_DONE)).child(format!("+{added}"))))
+        .children((deleted > 0).then(|| div().text_color(color(role::STATUS_ERROR)).child(format!("-{deleted}"))))
 }
 
-fn diff_cell(cell: Option<DiffCell>, new_side: bool) -> Div {
+fn diff_cell(cell: Option<DiffCell>) -> Div {
     let base = div()
         .flex()
         .flex_1()
         .min_w_0()
         .h(px(20.0))
         .border_r_1()
-        .border_color(color(observed::BORDER));
+        .border_color(color(role::BORDER));
     let Some(cell) = cell else {
-        return base.bg(color(if new_side { 0x121417 } else { 0x101214 }));
+        return base.bg(color(role::SURFACE_PANEL));
     };
     let (bg, fg, sign) = match cell.kind {
-        DiffKind::Delete => (Some(observed::CHANGES_DIFF_DELETED_BG), observed::CHANGES_DIFF_DELETED_TEXT, "-"),
-        DiffKind::Add => (Some(observed::CHANGES_DIFF_ADDED_BG), observed::CHANGES_DIFF_ADDED_TEXT, "+"),
-        DiffKind::Context => (None, observed::FILES_TREE_TEXT, " "),
+        DiffKind::Delete => (Some(role::DIFF_DELETED_BG), role::DIFF_DELETED_TEXT, "-"),
+        DiffKind::Add => (Some(role::DIFF_ADDED_BG), role::DIFF_ADDED_TEXT, "+"),
+        DiffKind::Context => (None, role::TEXT_SECONDARY, " "),
     };
     let mut inner = div()
         .flex()
@@ -12667,7 +12669,7 @@ fn diff_cell(cell: Option<DiffCell>, new_side: bool) -> Div {
         .min_w_0()
         .items_center()
         .h_full()
-        .text_size(px(12.0))
+        .text_size(px(type_scale::SM))
         .line_height(relative(1.0))
         .whitespace_nowrap()
         .overflow_hidden();
@@ -12683,8 +12685,8 @@ fn diff_cell(cell: Option<DiffCell>, new_side: bool) -> Div {
                     .justify_end()
                     .w(px(44.0))
                     .pr(px(8.0))
-                    .text_size(px(10.5))
-                    .text_color(color(observed::CHANGES_GUTTER_TEXT))
+                    .text_size(px(type_scale::XS))
+                    .text_color(color(role::TEXT_MUTED))
                     .child(cell.line.map(|line| line.to_string()).unwrap_or_default()),
             )
             .child(div().flex_none().w(px(14.0)).text_color(color(fg)).child(sign))
@@ -12710,42 +12712,42 @@ fn glyph(text: &'static str, tone: u32, size: f32, weight: FontWeight) -> AnyEle
 fn file_icon(name: &str) -> AnyElement {
     let lower = name.to_ascii_lowercase();
     if matches!(lower.as_str(), ".gitignore" | ".gitattributes" | ".dockerignore" | ".npmignore") {
-        return glyph("◆", observed::FILES_GITIGNORE, 11.0, FontWeight::NORMAL);
+        return glyph("◆", hue::FILE_GITIGNORE, 11.0, FontWeight::NORMAL);
     }
     let extension = lower.rsplit_once('.').map(|(_, extension)| extension).unwrap_or("");
     match extension {
-        "rs" => icons::icon(icons::RUST, 14.0, 14.0, color(observed::FILES_RUST)).into_any_element(),
-        "toml" => glyph("T", observed::FILES_TOML, 12.0, FontWeight::BOLD),
+        "rs" => icons::icon(icons::RUST, 14.0, 14.0, color(hue::FILE_RUST)).into_any_element(),
+        "toml" => glyph("T", hue::FILE_TOML, 12.0, FontWeight::BOLD),
         "lock" => {
             if lower == "cargo.lock" {
-                icons::icon(icons::GEAR, 13.0, 13.0, color(observed::FILES_LOCK)).into_any_element()
+                icons::icon(icons::GEAR, 13.0, 13.0, color(hue::FILE_LOCK)).into_any_element()
             } else {
-                glyph("⚙", observed::FILES_LOCK, 12.0, FontWeight::NORMAL)
+                glyph("⚙", hue::FILE_LOCK, 12.0, FontWeight::NORMAL)
             }
         }
-        "md" | "markdown" => glyph("M↓", observed::FILES_MARKDOWN, 9.5, FontWeight::BOLD),
-        "json" => glyph("{}", observed::FILES_JSON, 10.5, FontWeight::BOLD),
-        "yml" | "yaml" => glyph("Y", observed::FILES_JSON, 12.0, FontWeight::BOLD),
-        "js" | "mjs" | "cjs" | "jsx" => glyph("JS", observed::FILES_WEB, 9.5, FontWeight::BOLD),
-        "ts" | "tsx" => glyph("TS", observed::FILES_WEB, 9.5, FontWeight::BOLD),
-        "css" | "scss" | "less" => glyph("#", observed::FILES_WEB, 11.5, FontWeight::BOLD),
-        "html" | "htm" => glyph("<>", observed::FILES_WEB, 9.5, FontWeight::BOLD),
-        "xml" | "svg" => glyph("</>", observed::FILES_WEB, 8.0, FontWeight::BOLD),
-        "py" => glyph("py", observed::FILES_MARKDOWN, 11.0, FontWeight::BOLD),
-        "sh" | "bash" | "zsh" | "ps1" | "bat" | "cmd" => glyph("$_", observed::FILES_SHELL, 9.5, FontWeight::BOLD),
-        "png" | "jpg" | "jpeg" | "gif" | "ico" | "webp" => glyph("IMG", observed::FILES_CODE, 7.0, FontWeight::BOLD),
-        _ => icons::icon(icons::FILE, 12.0, 14.0, color(observed::FILES_TREE_MUTED)).into_any_element(),
+        "md" | "markdown" => glyph("M↓", hue::FILE_MARKDOWN, 9.5, FontWeight::BOLD),
+        "json" => glyph("{}", hue::FILE_JSON, 10.5, FontWeight::BOLD),
+        "yml" | "yaml" => glyph("Y", hue::FILE_JSON, 12.0, FontWeight::BOLD),
+        "js" | "mjs" | "cjs" | "jsx" => glyph("JS", hue::FILE_WEB, 9.5, FontWeight::BOLD),
+        "ts" | "tsx" => glyph("TS", hue::FILE_WEB, 9.5, FontWeight::BOLD),
+        "css" | "scss" | "less" => glyph("#", hue::FILE_WEB, 11.5, FontWeight::BOLD),
+        "html" | "htm" => glyph("<>", hue::FILE_WEB, 9.5, FontWeight::BOLD),
+        "xml" | "svg" => glyph("</>", hue::FILE_WEB, 8.0, FontWeight::BOLD),
+        "py" => glyph("py", hue::FILE_MARKDOWN, 11.0, FontWeight::BOLD),
+        "sh" | "bash" | "zsh" | "ps1" | "bat" | "cmd" => glyph("$_", hue::FILE_SHELL, 9.5, FontWeight::BOLD),
+        "png" | "jpg" | "jpeg" | "gif" | "ico" | "webp" => glyph("IMG", hue::FILE_CODE, 7.0, FontWeight::BOLD),
+        _ => icons::icon(icons::FILE, 12.0, 14.0, color(role::TEXT_MUTED)).into_any_element(),
     }
 }
 
 fn git_marker(code: char) -> (String, u32) {
     match code {
-        'A' => ("A".to_owned(), observed::FILES_GIT_ADDED),
-        'D' => ("D".to_owned(), observed::FILES_GIT_DELETED),
-        'R' | 'C' => (code.to_string(), observed::FILES_GIT_RENAMED),
-        'U' => ("U".to_owned(), observed::FILES_GIT_UNTRACKED),
-        '?' => ("U".to_owned(), observed::FILES_GIT_UNTRACKED),
-        _ => ("M".to_owned(), observed::FILES_GIT_MODIFIED),
+        'A' => ("A".to_owned(), hue::GIT_ADDED),
+        'D' => ("D".to_owned(), hue::GIT_DELETED),
+        'R' | 'C' => (code.to_string(), hue::GIT_RENAMED),
+        'U' => ("U".to_owned(), hue::GIT_UNTRACKED),
+        '?' => ("U".to_owned(), hue::GIT_UNTRACKED),
+        _ => ("M".to_owned(), hue::GIT_MODIFIED),
     }
 }
 
@@ -12842,22 +12844,22 @@ fn setting_toggle(
         .debug_selector(move || id.to_owned())
         .flex()
         .items_center()
-        .gap(px(10.0))
-        .child(div().w(px(250.0)).flex_none().text_color(color(observed::FILES_TREE_TEXT)).child(label))
+        .gap(px(8.0))
+        .child(div().w(px(250.0)).flex_none().text_color(color(role::TEXT_SECONDARY)).child(label))
         .child(
             div()
                 .id(SharedString::from(format!("{id}-value")))
                 .debug_selector(move || format!("{id}-value"))
                 .flex()
                 .items_center()
-                .gap(px(6.0))
-                .rounded(px(5.0))
+                .gap(px(8.0))
+                .rounded(px(radius::CONTROL))
                 .border_1()
-                .border_color(color(if on { observed::TAB_ACTIVE_INDICATOR } else { observed::BORDER }))
-                .px(px(10.0))
-                .py(px(3.0))
+                .border_color(color(if on { role::BORDER_STRONG } else { role::BORDER }))
+                .px(px(12.0))
+                .py(px(4.0))
                 .cursor_pointer()
-                .text_color(color(if on { observed::STATUS_DONE } else { observed::TEXT_MUTED }))
+                .text_color(color(if on { role::STATUS_DONE } else { role::TEXT_MUTED }))
                 .on_click(on_click)
                 .child(if on { "On" } else { "Off" }),
         )
@@ -12869,7 +12871,7 @@ fn inspector_message(title: impl Into<SharedString>, hint: Option<&str>, tone: u
         .flex()
         .flex_col()
         .items_center()
-        .gap(px(6.0))
+        .gap(px(8.0))
         .w_full()
         .min_w_0()
         .px(px(16.0))
@@ -12880,9 +12882,9 @@ fn inspector_message(title: impl Into<SharedString>, hint: Option<&str>, tone: u
                 .w_full()
                 .min_w_0()
                 .text_center()
-                .text_size(px(12.0))
+                .text_size(px(type_scale::SM))
                 .line_height(relative(1.35))
-                .text_color(color(observed::FILES_TREE_MUTED))
+                .text_color(color(role::TEXT_MUTED))
                 .child(hint.to_owned()),
         );
     }
@@ -12931,9 +12933,9 @@ impl Render for Shell {
             .flex()
             .flex_col()
             .font_family(theme::UI_FONT)
-            .text_size(px(theme::UI_SIZE))
+            .text_size(px(type_scale::MD))
             .line_height(relative(theme::UI_LINE_HEIGHT))
-            .text_color(color(declared::TEXT_PRIMARY))
+            .text_color(color(role::TEXT))
             .child(
                 div()
                     .flex()

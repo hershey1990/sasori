@@ -1,143 +1,78 @@
-//! Semantic design tokens. `declared` mirrors design/tokens.json. The design's
-//! layers don't use those variables (gap G13), so the surfaces and text use
-//! values observed in the screen exports; docs/decisiones.md lists them.
+//! Design tokens. Every surface draws from these scales, so a change here
+//! reaches the whole app. docs/decisiones.md records where they depart from
+//! the handoff in design/ (gaps G13, G14 and G15).
 
-/// Variables declared in the design file.
-#[allow(dead_code)]
-pub mod declared {
-    pub const TEXT_PRIMARY: u32 = 0xE6EDF4;
-    pub const ACCENT_ACTION: u32 = 0xD2F36B;
+/// Colors by what they mean, never by the panel that uses them.
+pub mod role {
+    /// The window itself: title row, sidebar and the space between panels.
+    pub const SURFACE_APP: u32 = 0x151619;
+    /// Panels that sit on the window: inspector, editor, pane headers.
+    pub const SURFACE_PANEL: u32 = 0x1A1B1F;
+    /// Menus, dialogs and cards, one step above a panel.
+    pub const SURFACE_RAISED: u32 = 0x212327;
+    /// Terminals, and wells that content sits in.
+    pub const SURFACE_TERMINAL: u32 = 0x0E0F11;
+    pub const SURFACE_INPUT: u32 = 0x0F1012;
+    pub const SURFACE_HOVER: u32 = 0x292B30;
+    pub const SURFACE_SELECTED: u32 = 0x35373D;
+
+    pub const BORDER: u32 = 0x2C2E33;
+    /// Edges that must be found: drag handles, unchecked boxes, active panes.
+    pub const BORDER_STRONG: u32 = 0x5D6169;
+
+    pub const TEXT: u32 = 0xE6E8EB;
+    pub const TEXT_SECONDARY: u32 = 0xBABEC5;
+    pub const TEXT_MUTED: u32 = 0x9A9FA8;
+    /// Only for what cannot be used or is ignored; below AA on purpose.
+    pub const TEXT_DISABLED: u32 = 0x6E737B;
+
+    /// The main action and keyboard focus, nothing else.
+    pub const ACCENT: u32 = 0xD2F36B;
+
+    pub const STATUS_WORKING: u32 = 0xE5B65B;
+    /// Orange means one thing in Sasori: an agent is waiting for you.
+    pub const STATUS_BLOCKED: u32 = 0xFF8F6B;
+    pub const STATUS_DONE: u32 = 0x55BC8E;
     pub const STATUS_ERROR: u32 = 0xFF9B9B;
-    pub const SPACE_4: f32 = 4.0;
-    pub const SPACE_8: f32 = 8.0;
-    pub const SPACE_16: f32 = 16.0;
-    pub const RADIUS_CONTROL: f32 = 6.0;
+    pub const STATUS_IDLE: u32 = 0x7B8089;
+    pub const WARNING_BG: u32 = 0x2A2520;
+    pub const ERROR_BG: u32 = 0x2A2022;
+
+    pub const DIFF_ADDED_BG: u32 = 0x1F3329;
+    pub const DIFF_ADDED_TEXT: u32 = 0xD4E8D8;
+    pub const DIFF_DELETED_BG: u32 = 0x3A2228;
+    pub const DIFF_DELETED_TEXT: u32 = 0xF2D5D9;
+
+    pub const AI: u32 = 0xC3A6E8;
+    pub const WINDOW_CLOSE_HOVER: u32 = 0xE81123;
 }
 
-/// Provisional: observed in the exports, not approved variables.
-pub mod observed {
-    pub const SURFACE_SHELL: u32 = 0x18191C;
-    pub const SURFACE_STATUS: u32 = 0x202126;
-    pub const SURFACE_TERMINAL: u32 = 0x0E0F11;
-    pub const SURFACE_HOVER: u32 = 0x222328;
-    pub const SURFACE_SELECTED: u32 = 0x383A3F;
-    pub const BORDER: u32 = 0x303137;
-    pub const TEXT_SECONDARY: u32 = 0xA3A8B1;
-    pub const TEXT_MUTED: u32 = 0x81858C;
-    pub const STATUS_WORKING: u32 = 0xE5B65B;
-    pub const STATUS_BLOCKED: u32 = 0xE79770;
-    pub const STATUS_DONE: u32 = 0x55BC8E;
-    pub const STATUS_IDLE: u32 = 0x62676E;
-    // Sidebar values observed in design/screens/01-workspace-files@2x.png.
-    pub const SIDEBAR_CARD: u32 = 0x2A2C30;
-    pub const TITLEBAR_BG: u32 = 0x17181B;
-    pub const TITLEBAR_CONTROLS: u32 = 0x151619;
-    pub const WINDOW_CONTROL_ICON: u32 = 0xD7D9DC;
-    pub const WINDOW_CONTROL_HOVER: u32 = 0x2A2C30;
-    pub const WINDOW_CLOSE_HOVER: u32 = 0xE81123;
-    pub const TITLEBAR_TEXT: u32 = 0xE2E4E8;
-    pub const TITLEBAR_MUTED: u32 = 0xAEB3BB;
-    // Workspace tab bar and pane borders observed in screen 01.
-    pub const TAB_BAR_BG: u32 = 0x1C1D21;
-    pub const TAB_ACTIVE_BG: u32 = 0x292B30;
-    pub const TAB_ACTIVE_TEXT: u32 = 0xF0E7E1;
-    pub const TAB_ACTIVE_INDICATOR: u32 = 0xDA916E;
-    pub const TAB_TEXT: u32 = 0xB8BCC3;
-    pub const TAB_TERMINAL_TEXT: u32 = 0xC5C9CE;
-    pub const PANE_HEADING: u32 = 0x191A1D;
-    pub const PANE_TITLE: u32 = 0xD7DADE;
-    pub const PANE_TITLE_ACTIVE: u32 = 0xF0E7E1;
-    pub const PANE_CLAUDE_TITLE: u32 = 0xE7B398;
-    pub const PANE_CONTROL: u32 = 0xAEB6C2;
-    pub const PANE_CONTROL_HOVER: u32 = 0x24262B;
-    pub const SIDEBAR_CARD_BORDER: u32 = 0x393B40;
-    pub const SIDEBAR_CARD_TITLE: u32 = 0xF1F2F4;
-    pub const SIDEBAR_ICON: u32 = 0xAEB6C2;
-    pub const SIDEBAR_CARD_BADGE_BG: u32 = 0x34363A;
-    pub const SIDEBAR_CARD_BADGE_BORDER: u32 = 0x4A4D52;
-    pub const SIDEBAR_CARD_BADGE_TEXT: u32 = 0xB4B8BF;
-    pub const SIDEBAR_HOVER: u32 = 0x32343A;
-    pub const SIDEBAR_MUTED: u32 = 0x969CA5;
-    pub const SIDEBAR_WORKTREE_TEXT: u32 = 0xD5D8DC;
-    pub const SIDEBAR_WORKTREE_BRANCH: u32 = 0x8B9099;
-    pub const SIDEBAR_PROJECT_ACTIVE: u32 = 0xE3E5E8;
-    pub const SIDEBAR_PROJECT_INACTIVE: u32 = 0xE2E4E7;
-    pub const SIDEBAR_COUNT: u32 = 0x969BA4;
-    pub const SIDEBAR_SUMMARY: u32 = 0xA2A6AD;
-    pub const SIDEBAR_AGENT_TEXT: u32 = 0xE3E5E8;
-    pub const SIDEBAR_AGENT_DONE_TEXT: u32 = 0xD9DDE1;
-    pub const SIDEBAR_AGENT_SELECTED_TEXT: u32 = 0xECEEF0;
-    pub const SIDEBAR_AGENT_ACTIVITY: u32 = 0xA9ADB5;
-    pub const SIDEBAR_ATTENTION: u32 = 0xE5B980;
-    pub const SIDEBAR_SEARCH_TEXT: u32 = 0xAEB4BE;
-    pub const SIDEBAR_SEARCH_SHORTCUT: u32 = 0x858A93;
-    pub const SIDEBAR_RING: u32 = 0x858A91;
-    pub const SIDEBAR_CODEX_ICON: u32 = 0xD5E4DD;
-    pub const SIDEBAR_ANTIGRAVITY_ICON: u32 = 0xA8C7FA;
-    pub const SIDEBAR_FOOTER_TEXT: u32 = 0xA6AAB2;
-    pub const CLAUDE_ACCENT: u32 = 0xD97757;
-    pub const BRANCH_ICON: u32 = 0x8FB3D9;
-    // Files inspector and search observed in screens 01, 03 and 09.
-    pub const FILES_PANEL_BG: u32 = 0x18191C;
-    pub const FILES_NAV_BG: u32 = 0x151619;
-    pub const FILES_NAV_ACTIVE: u32 = 0x30343A;
-    pub const FILES_NAV_ICON: u32 = 0xAEB6C2;
-    pub const FILES_NAV_ICON_ACTIVE: u32 = 0xDCE0E3;
-    pub const FILES_TITLE: u32 = 0xDCE0E3;
-    pub const FILES_TREE_TEXT: u32 = 0xC3C7CD;
-    pub const FILES_TREE_IGNORED: u32 = 0x6E737B;
-    pub const FILES_TREE_CHEVRON: u32 = 0x898F98;
-    pub const FILES_TREE_FOLDER: u32 = 0x88A2B0;
-    pub const FILES_TREE_MUTED: u32 = 0x8B9099;
-    pub const FILES_ROW_HOVER: u32 = 0x202227;
-    pub const FILES_RUST: u32 = 0xFF7043;
-    pub const FILES_TOML: u32 = 0xE68E81;
-    pub const FILES_GITIGNORE: u32 = 0xE67648;
-    pub const FILES_LOCK: u32 = 0xC9A57C;
-    pub const FILES_MARKDOWN: u32 = 0x71B5E5;
-    pub const FILES_JSON: u32 = 0xE5C07B;
-    pub const FILES_CODE: u32 = 0xC3A6E8;
-    pub const FILES_WEB: u32 = 0xE5B65B;
-    pub const FILES_SHELL: u32 = 0xA6BD91;
-    pub const FILES_GIT_ADDED: u32 = 0xA7C9A6;
-    pub const FILES_GIT_MODIFIED: u32 = 0xD8BE87;
-    pub const FILES_GIT_DELETED: u32 = 0xDC8C95;
-    pub const FILES_GIT_RENAMED: u32 = 0x96B2D7;
-    pub const FILES_GIT_UNTRACKED: u32 = 0xA2A6AD;
-    pub const SEARCH_TITLE: u32 = 0xCBD2DD;
-    pub const SEARCH_INPUT_BG: u32 = 0x23262D;
-    pub const SEARCH_INPUT_BORDER: u32 = 0x7186A2;
-    pub const SEARCH_INPUT_TEXT: u32 = 0xE3E7ED;
-    pub const SEARCH_MUTED: u32 = 0x9EA8B6;
-    pub const SEARCH_OPTION: u32 = 0xAEB8C6;
-    pub const SEARCH_META: u32 = 0xAAB5C3;
-    pub const SEARCH_RESULT_TITLE: u32 = 0xDCE0E7;
-    pub const SEARCH_SNIPPET: u32 = 0xAAB4C2;
-    pub const SEARCH_LINE_NUMBER: u32 = 0x7F8794;
-    pub const FILES_ERROR: u32 = 0xFF9B9B;
-    pub const FILES_EDITOR_BG: u32 = 0x18191C;
-    pub const FILES_GUTTER_BG: u32 = 0x151619;
-    pub const FILES_ACTIVE_LINE: u32 = 0x1E2024;
-    pub const FILES_SAVED: u32 = 0x55BC8E;
-    pub const FILES_WARNING: u32 = 0xE5B980;
-    /// Highlight for sidebar and split drag handles while hovered or dragged.
-    pub const RESIZE_HANDLE: u32 = 0x4A4D52;
-    // Changes inspector and split diff observed in screens 02, 04 and 10-13.
-    pub const CHANGES_SECTION_BG: u32 = 0x1A1C20;
-    pub const CHANGES_CARD_BG: u32 = 0x16171A;
-    pub const CHANGES_ROW_SELECTED: u32 = 0x24262B;
-    pub const CHANGES_FILE_HEADER_BG: u32 = 0x1D1F23;
-    pub const CHANGES_HUNK_BG: u32 = 0x1A1D21;
-    pub const CHANGES_ADDED: u32 = 0x55BC8E;
-    pub const CHANGES_DELETED: u32 = 0xFF9B9B;
-    pub const CHANGES_DIFF_ADDED_BG: u32 = 0x1F3329;
-    pub const CHANGES_DIFF_DELETED_BG: u32 = 0x3A2228;
-    pub const CHANGES_DIFF_ADDED_TEXT: u32 = 0xD4E8D8;
-    pub const CHANGES_DIFF_DELETED_TEXT: u32 = 0xF2D5D9;
-    pub const CHANGES_GUTTER_TEXT: u32 = 0x7F8794;
-    pub const CHANGES_AI_ACCENT: u32 = 0xC3A6E8;
-    // Syntax tokens for the native code editor, aligned with the dark palette.
-    pub const SYNTAX_COMMENT: u32 = 0x707883;
+/// Identity colors: brands, file types, git states and syntax.
+pub mod hue {
+    pub const CLAUDE: u32 = 0xD97757;
+    pub const CODEX: u32 = 0xD5E4DD;
+    pub const ANTIGRAVITY: u32 = 0xA8C7FA;
+    pub const BRANCH: u32 = 0x8FB3D9;
+    pub const PULL_REQUEST: u32 = 0xB48CFF;
+    pub const FOLDER: u32 = 0x88A2B0;
+
+    pub const FILE_RUST: u32 = 0xFF7043;
+    pub const FILE_TOML: u32 = 0xE68E81;
+    pub const FILE_GITIGNORE: u32 = 0xE67648;
+    pub const FILE_LOCK: u32 = 0xC9A57C;
+    pub const FILE_MARKDOWN: u32 = 0x71B5E5;
+    pub const FILE_JSON: u32 = 0xE5C07B;
+    pub const FILE_CODE: u32 = 0xC3A6E8;
+    pub const FILE_WEB: u32 = 0xE5B65B;
+    pub const FILE_SHELL: u32 = 0xA6BD91;
+
+    pub const GIT_ADDED: u32 = 0xA7C9A6;
+    pub const GIT_MODIFIED: u32 = 0xD8BE87;
+    pub const GIT_DELETED: u32 = 0xDC8C95;
+    pub const GIT_RENAMED: u32 = 0x96B2D7;
+    pub const GIT_UNTRACKED: u32 = 0xA2A6AD;
+
+    pub const SYNTAX_COMMENT: u32 = 0x7F8792;
     pub const SYNTAX_STRING: u32 = 0xA6BD91;
     pub const SYNTAX_ESCAPE: u32 = 0xD8BE87;
     pub const SYNTAX_NUMBER: u32 = 0xE5B65B;
@@ -154,12 +89,62 @@ pub mod observed {
     pub const SYNTAX_INVALID: u32 = 0xFF9B9B;
 }
 
-/// The row height of lists in the sidebar, as in screen 01.
-#[allow(dead_code)]
-pub const ROW_HEIGHT: f32 = 40.0;
+/// Four sizes; weight and color carry the rest of the hierarchy.
+pub mod type_scale {
+    /// Counters, badges and shortcuts.
+    pub const XS: f32 = 11.0;
+    /// Secondary text and dense controls.
+    pub const SM: f32 = 12.0;
+    /// Body: rows, tabs, buttons and inputs.
+    pub const MD: f32 = 13.0;
+    /// Dialog titles.
+    pub const LG: f32 = 15.0;
+}
+
+pub mod radius {
+    /// Badges, checkboxes and close marks inside a control.
+    pub const MARK: f32 = 4.0;
+    /// Buttons, inputs, rows and menu items.
+    pub const CONTROL: f32 = 6.0;
+    /// Panels, dialogs and cards.
+    pub const PANEL: f32 = 10.0;
+}
+
 pub const HEADER_HEIGHT: f32 = 34.0;
 pub const STATUS_HEIGHT: f32 = 26.0;
-/// Bundled JetBrains Mono is the default UI and terminal face.
-pub const UI_FONT: &str = "JetBrains Mono";
-pub const UI_SIZE: f32 = 14.0;
+/// The interface face (OFL, bundled). Anything that came from a file, a diff
+/// or a shell uses `CODE_FONT` instead.
+pub const UI_FONT: &str = "Inter";
+pub const CODE_FONT: &str = "JetBrains Mono";
 pub const UI_LINE_HEIGHT: f32 = 1.4;
+
+#[cfg(test)]
+mod tests {
+    use super::role::*;
+
+    fn luminance(color: u32) -> f64 {
+        let channel = |shift: u32| {
+            let value = f64::from((color >> shift) & 0xFF) / 255.0;
+            if value <= 0.03928 { value / 12.92 } else { ((value + 0.055) / 1.055).powf(2.4) }
+        };
+        0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
+    }
+
+    fn contrast(a: u32, b: u32) -> f64 {
+        let (a, b) = (luminance(a), luminance(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    #[test]
+    fn readable_text_meets_aa_on_every_surface() {
+        let surfaces = [SURFACE_APP, SURFACE_PANEL, SURFACE_RAISED, SURFACE_TERMINAL, SURFACE_INPUT, SURFACE_HOVER, SURFACE_SELECTED];
+        for surface in surfaces {
+            for text in [TEXT, TEXT_SECONDARY, TEXT_MUTED, STATUS_WORKING, STATUS_BLOCKED, STATUS_DONE, STATUS_ERROR] {
+                let ratio = contrast(text, surface);
+                // Selected rows brighten their text, so muted text only has to stay legible there.
+                let floor = if surface == SURFACE_SELECTED { 4.0 } else { 4.5 };
+                assert!(ratio >= floor, "{text:06X} on {surface:06X} is {ratio:.2}:1");
+            }
+        }
+    }
+}

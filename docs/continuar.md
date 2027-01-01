@@ -6,6 +6,18 @@ Relevo para el próximo agente o desarrollador. Leer antes: `AGENTS.md`, `.agent
 
 Documentos + spike + **Corte 1** + **Corte 2**, y seguir por cortes sin pedir confirmación por cada detalle. Decisiones del usuario: conservar terminal/Ghostty/cliente y escribir la ventana desde cero; documento de workspace propio `sasori`; ramas, commits y comentarios de código en inglés desde el Corte 2.
 
+## Rediseño visual (aprobado el 2027-01-01)
+
+Cinco fases, un PR por fase. El estilo cubre toda la app, no solo las pantallas del mock-up: proyectos y folders, panel Files, editor, búsqueda, Changes e historial, panel de links, menús, diálogos, ajustes, notas, máquinas y notificaciones.
+
+1. **Base**: Inter, cuatro tamaños, tres radios, espacios y colores por rol. En `feat/visual-foundation`; reglas en [decisiones.md](decisiones.md), sección "Color y tipografía".
+2. **Paneles**: separación de 6 px, radio 10, pane activo más claro, un solo ancho de inspector y terminal con interlineado 1.3.
+3. **Controles**: variantes de botón con hover, pulsado, foco y deshabilitado; objetivos de 28 px; tooltips con atajo; interruptores reales.
+4. **Navegación**: sidebar sin tarjeta anidada, aviso "Needs input", pestañas Files/Changes/Search arriba del inspector, menú propio del pane, atajos y resumen de agentes en la barra de estado.
+5. **Revisión**: capturas a 100 % y 150 %, ventana mínima, 1 a 4 panes y pruebas de foco y ancho estable.
+
+Fuera de alcance: tema claro, panes flotantes y tabs verticales.
+
 ## Estado de los Cortes 3, 3.5, 4, 5 y 5.5 (Files, editor, Changes/commit, flujos secundarios, notificaciones nativas e instalador)
 
 Completo en `develop` (Cortes 3 y 3.5, PR #5; Corte 4, PR #6; Corte 5, PR #9; fixes posteriores #10–#14; Corte 5.5, esta rama). El Corte 3 cubre el panel Files, la búsqueda en archivos y los estados vacío/cargando/error de G06 (pantallas 03 y 09). El Corte 3.5 añade el editor nativo con panel propio, resaltado de sintaxis, búsqueda interna, ir a línea y comandos de paleta. El Corte 4 añade el inspector Changes, diffs divididos bajo demanda, stage/unstage, commit, commit & push, Publish/Push, historial y borrador de commit asistido con selector de proveedor sin confirmación automática (G07 y G09). El Corte 5 cubre la pantalla 14 y G10: selector de rama con búsqueda/teclado/confirmación por cambios locales, worktrees, espacios desde carpeta, notas, issues/PRs, hover cards, folders/orden, máquinas remotas, settings, dormir/despertar, puertos/recursos, límites (no reportados por el core) y notificaciones. El Corte 5.5 añade notificaciones nativas del OS, integraciones de estado para Claude Code/OpenCode/GitHub Copilot e instalador Windows con `herdr-core` incluido; la ampliación posterior suma integraciones de estado para Codex, Pi/Oh My Pi y Antigravity CLI (`agy`), además de corregir el icono de Codex al nudo OpenAI. El Release v0.3.0 añadió iconos de agentes con estado bajo proyectos plegados.

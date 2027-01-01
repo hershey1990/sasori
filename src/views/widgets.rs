@@ -1,6 +1,6 @@
 //! Small drawing helpers shared by the shell's parts.
 
-use crate::theme::{declared, observed};
+use crate::theme::{radius, role};
 use gpui::{prelude::FluentBuilder as _, *};
 use sasori_domain::{AgentState, AgentStatus};
 use std::time::Duration;
@@ -18,11 +18,11 @@ pub fn scrim() -> Hsla {
 
 fn status_color(state: &AgentState) -> u32 {
     match state {
-        AgentState::Working => observed::STATUS_WORKING,
-        AgentState::Blocked => observed::STATUS_BLOCKED,
-        AgentState::Done => observed::STATUS_DONE,
-        AgentState::Failed => declared::STATUS_ERROR,
-        AgentState::Idle | AgentState::Other(_) => observed::STATUS_IDLE,
+        AgentState::Working => role::STATUS_WORKING,
+        AgentState::Blocked => role::STATUS_BLOCKED,
+        AgentState::Done => role::STATUS_DONE,
+        AgentState::Failed => role::STATUS_ERROR,
+        AgentState::Idle | AgentState::Other(_) => role::STATUS_IDLE,
     }
 }
 
@@ -48,7 +48,7 @@ pub fn status_dot_sized(status: Option<&AgentStatus>, size: f32) -> AnyElement {
     let dot = div().flex_none().size(px(size)).rounded_full();
     match status {
         Some(status) => dot.bg(color(status_color(&status.state))),
-        None => dot.border_1().border_color(color(observed::SIDEBAR_RING)),
+        None => dot.border_1().border_color(color(role::BORDER_STRONG)),
     }
     .into_any_element()
 }
@@ -62,8 +62,8 @@ pub fn status_dot(status: Option<&AgentStatus>) -> AnyElement {
 /// The word shown beside a terminal that needs the person.
 pub fn attention(status: Option<&AgentStatus>) -> Option<(&'static str, Hsla)> {
     match status.map(|s| &s.state)? {
-        AgentState::Blocked => Some(("needs input", color(observed::STATUS_BLOCKED))),
-        AgentState::Failed => Some(("error", color(declared::STATUS_ERROR))),
+        AgentState::Blocked => Some(("needs input", color(role::STATUS_BLOCKED))),
+        AgentState::Failed => Some(("error", color(role::STATUS_ERROR))),
         _ => None,
     }
 }
@@ -80,14 +80,14 @@ pub fn button(
         .id(id)
         .debug_selector(move || id.to_owned())
         .flex_none()
-        .px(px(10.0))
-        .py(px(3.0))
-        .rounded(px(declared::RADIUS_CONTROL))
+        .px(px(12.0))
+        .py(px(4.0))
+        .rounded(px(radius::CONTROL))
         .border_1()
-        .border_color(color(observed::BORDER))
-        .text_color(color(if enabled { declared::TEXT_PRIMARY } else { observed::TEXT_MUTED }))
+        .border_color(color(role::BORDER))
+        .text_color(color(if enabled { role::TEXT } else { role::TEXT_MUTED }))
         .when(enabled, |d| {
-            d.cursor_pointer().hover(|d| d.bg(color(observed::SURFACE_HOVER))).on_click(on_click)
+            d.cursor_pointer().hover(|d| d.bg(color(role::SURFACE_HOVER))).on_click(on_click)
         })
         .child(label)
 }
