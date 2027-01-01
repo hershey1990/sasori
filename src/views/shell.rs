@@ -4,7 +4,7 @@
 //! UI thread through background tasks.
 
 use super::icons;
-use super::widgets::{attention, button, color, scrim, status_dot, status_dot_sized};
+use super::widgets::{PANEL_INNER_RADIUS, attention, button, color, panel, scrim, status_dot, status_dot_sized};
 use crate::action::ShellAction;
 use crate::agents::AgentInfo;
 use crate::editors::EditorInfo;
@@ -23,8 +23,8 @@ use gpui_base::input::{
 };
 use gpui_base::{HoverCard, Scrollbar, ScrollbarMode};
 use sasori_domain::{
-    AgentState, AgentStatus, Change, ConnectionState, DEFAULT_CHANGES_WIDTH, DEFAULT_EDITOR_WIDTH, DEFAULT_FILES_WIDTH,
-    DEFAULT_SEARCH_WIDTH, DEFAULT_SIDEBAR_WIDTH, PaneNode, SplitAxis, Tab, Terminal, TerminalId, TerminalStore, Workspace,
+    AgentState, AgentStatus, Change, ConnectionState, DEFAULT_EDITOR_WIDTH, DEFAULT_INSPECTOR_WIDTH,
+    DEFAULT_SIDEBAR_WIDTH, PaneNode, SplitAxis, Tab, Terminal, TerminalId, TerminalStore, Workspace,
     WORKSPACE_DOC,
 };
 use sasori_protocol::{Core, Session, SessionEvent};
@@ -46,7 +46,8 @@ const SIDEBAR_CARD_AGENT_HEIGHT: f32 = 26.0;
 const SIDEBAR_CARD_BOTTOM_HEIGHT: f32 = 11.0;
 const SIDEBAR_WORKTREE_HEIGHT: f32 = 48.0;
 const SIDEBAR_MACHINE_HEIGHT: f32 = 30.0;
-const TAB_BAR_HEIGHT: f32 = 34.0;
+const TAB_BAR_HEIGHT: f32 = 40.0;
+const TAB_HEIGHT: f32 = 28.0;
 const FILES_HEADER_HEIGHT: f32 = 32.0;
 const FILES_ROW_HEIGHT: f32 = 22.0;
 const FILES_NAV_HEIGHT: f32 = 34.0;
@@ -60,8 +61,10 @@ const EDITOR_MIN_WIDTH: f32 = 360.0;
 const EDITOR_MAX_WIDTH: f32 = 800.0;
 /// Below this viewport width the editor takes the inspector slot instead of
 /// sitting side by side with Files/Search.
-const EDITOR_SPLIT_VIEWPORT: f32 = 1180.0;
+const EDITOR_SPLIT_VIEWPORT: f32 = 1260.0;
 const CENTER_MIN_WIDTH: f32 = 320.0;
+/// Alpha of the veil over panes that do not have the focus.
+const INACTIVE_PANE_DIM: u32 = 0x26;
 
 struct Attached {
     view: Entity<TerminalView>,
@@ -3749,7 +3752,7 @@ impl Shell {
                 SidebarEdge::Right => {
                     let sidebar = if self.sidebar_collapsed { 0.0 } else { self.sidebar_width(viewport) };
                     let next = clamp_inspector_width(self.inspector_width(viewport) - delta, viewport, sidebar);
-                    self.set_inspector_width(next);
+                    self.workspace.inspector_width = next;
                 }
                 SidebarEdge::Editor => {
                     let sidebar = if self.sidebar_collapsed { 0.0 } else { self.sidebar_width(viewport) };
@@ -3904,39 +3907,10 @@ impl Shell {
     }
 
     fn inspector_width(&self, viewport: f32) -> f32 {
-        let (stored, default) = match self.files.mode {
-            InspectorMode::Search => (self.workspace.search_width, DEFAULT_SEARCH_WIDTH),
-            InspectorMode::Changes => (self.workspace.changes_width, DEFAULT_CHANGES_WIDTH),
-            InspectorMode::Files => (self.workspace.files_width, DEFAULT_FILES_WIDTH),
-        };
-        let stored = if stored.is_finite() && stored > 0.0 { stored } else { default };
+        let stored = self.workspace.inspector_width;
+        let stored = if stored.is_finite() && stored > 0.0 { stored } else { DEFAULT_INSPECTOR_WIDTH };
         let sidebar = if self.sidebar_collapsed { 0.0 } else { self.sidebar_width(viewport) };
         clamp_inspector_width(stored, viewport, sidebar)
-    }
-
-    fn set_inspector_width(&mut self, width: f32) {
-        match self.files.mode {
-            InspectorMode::Search => self.workspace.search_width = width,
-            InspectorMode::Changes => self.workspace.changes_width = width,
-            InspectorMode::Files => self.workspace.files_width = width,
-        }
-    }
-
-    fn files_panel_width(&self) -> f32 {
-        match self.files.mode {
-            InspectorMode::Search => {
-                let stored = self.workspace.search_width;
-                if stored.is_finite() && stored > 0.0 { stored } else { DEFAULT_SEARCH_WIDTH }
-            }
-            InspectorMode::Changes => {
-                let stored = self.workspace.changes_width;
-                if stored.is_finite() && stored > 0.0 { stored } else { DEFAULT_CHANGES_WIDTH }
-            }
-            InspectorMode::Files => {
-                let stored = self.workspace.files_width;
-                if stored.is_finite() && stored > 0.0 { stored } else { DEFAULT_FILES_WIDTH }
-            }
-        }
     }
 
     fn editor_panel_width(&self, viewport: f32) -> f32 {
@@ -3954,16 +3928,18 @@ impl Shell {
             SidebarEdge::Right => ("inspector-resize", "inspector-resize"),
             SidebarEdge::Editor => ("editor-resize", "editor-resize"),
         };
-        let mut handle = div()
+        let handle = div()
             .id(id)
+            .group(id)
             .debug_selector(move || selector.to_owned())
             .absolute()
             .top_0()
             .bottom_0()
-            .w(px(7.0))
+            .w(px(theme::PANEL_GAP))
+            .flex()
+            .justify_center()
             .cursor_col_resize()
-            .hover(|style| style.bg(color(role::BORDER_STRONG)))
-            .when(active, |style| style.bg(color(role::BORDER_STRONG)))
+            .child(gap_line(id, active).w(px(2.0)).h_full())
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, _, cx| {
@@ -3973,11 +3949,11 @@ impl Shell {
                     cx.notify();
                 }),
             );
-        handle = match edge {
-            SidebarEdge::Left => handle.right(px(-3.0)),
-            SidebarEdge::Right | SidebarEdge::Editor => handle.left(px(-3.0)),
-        };
-        handle
+        // Panels place children inside their 1 px border.
+        match edge {
+            SidebarEdge::Left => handle.right(px(-theme::PANEL_GAP)),
+            SidebarEdge::Right | SidebarEdge::Editor => handle.left(px(-theme::PANEL_GAP - 1.0)),
+        }
     }
 
     fn files_root_for_active(&self) -> Option<String> {
@@ -6507,14 +6483,14 @@ impl Shell {
             .id("show-files")
             .debug_selector(|| "show-files".to_owned())
             .absolute()
-            .top(px(4.0))
+            .top(px(5.0))
             // The Files panel is pinned to the right edge, so its reopen
             // button stays at the far right, after the pane/editor close control.
             .right(px(12.0))
             .flex()
             .items_center()
             .gap(px(8.0))
-            .h(px(30.0))
+            .h(px(26.0))
             .px(px(12.0))
             .rounded(px(radius::CONTROL))
             .bg(color(role::SURFACE_SELECTED))
@@ -6545,16 +6521,9 @@ impl Shell {
         };
         let handle = self.resize_handle(SidebarEdge::Right, cx);
         Some(
-            div()
-                .relative()
-                .flex()
-                .flex_col()
+            panel()
                 .flex_none()
                 .w(px(width))
-                .h_full()
-                .bg(color(role::SURFACE_PANEL))
-                .border_l_1()
-                .border_color(color(role::BORDER))
                 .child(div().flex().flex_col().flex_1().min_h_0().child(content))
                 .child(self.inspector_nav(cx))
                 .child(handle),
@@ -6570,9 +6539,9 @@ impl Shell {
             .flex_none()
             .items_stretch()
             .h(px(FILES_HEADER_HEIGHT))
+            .px(px(8.0))
             .border_b_1()
-            .border_color(color(role::BORDER))
-            .bg(color(role::SURFACE_PANEL));
+            .border_color(color(role::BORDER));
         for (kind, label, id) in [
             (ChangesTab::Changes, format!("Changes ({total})"), "changes-tab-changes"),
             (ChangesTab::History, "History".to_owned(), "changes-tab-history"),
@@ -6589,7 +6558,7 @@ impl Shell {
                     .justify_center()
                     .cursor_pointer()
                     .when(selected, |item| {
-                        item.bg(color(role::SURFACE_SELECTED)).border_b_2().border_color(color(role::TEXT))
+                        item.border_b_2().border_color(color(role::TEXT))
                     })
                     .when(!selected, |item| {
                         item.hover(|style| style.bg(color(role::SURFACE_HOVER)))
@@ -7196,20 +7165,23 @@ impl Shell {
             .flex_none()
             .items_center()
             .gap(px(8.0))
-            .h(px(34.0))
+            .h(px(theme::HEADER_HEIGHT))
             .px(px(12.0))
             .border_b_1()
             .border_color(color(role::BORDER))
-            .bg(color(role::SURFACE_APP))
+            .rounded_t(px(PANEL_INNER_RADIUS))
+            .bg(color(role::SURFACE_PANEL))
             .text_size(px(type_scale::SM))
             .child(icons::icon(icons::BRANCH, 12.0, 14.0, color(role::TEXT_SECONDARY)))
             .child(
                 div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(color(role::TEXT))
                     .child(format!("Uncommitted changes · {total} {file_word}")),
             )
-            .child(div().flex_1())
             .child(div().text_color(color(role::STATUS_DONE)).child(format!("+{added}")))
             .child(div().text_color(color(role::STATUS_ERROR)).child(format!("-{deleted}")))
             .child(div().px(px(4.0)).text_color(color(role::TEXT_MUTED)).child("Split"))
@@ -7240,13 +7212,8 @@ impl Shell {
                 Some("Pick a staged or unstaged file in the Changes panel."),
                 role::TEXT_MUTED,
             ));
-            return div()
-                .flex()
-                .flex_col()
+            return panel()
                 .flex_1()
-                .min_w_0()
-                .min_h_0()
-                .h_full()
                 .bg(color(role::SURFACE_TERMINAL))
                 .child(header)
                 .child(body)
@@ -7445,17 +7412,12 @@ impl Shell {
                             }
                         }
                     }
-                    div().flex().flex_col().flex_1().min_h_0().child(list)
+                    div().flex().flex_col().flex_1().min_h_0().pb(px(8.0)).child(list)
                 }
             }
         };
-        div()
-            .flex()
-            .flex_col()
+        panel()
             .flex_1()
-            .min_w_0()
-            .min_h_0()
-            .h_full()
             .bg(color(role::SURFACE_TERMINAL))
             .child(header)
             .child(file_header)
@@ -7778,7 +7740,6 @@ impl Shell {
             .pr(px(if self.workspace.files_visible { 4.0 } else { 4.0 + FILES_REOPEN_RESERVED_RIGHT }))
             .border_b_1()
             .border_color(color(role::BORDER))
-            .bg(color(role::SURFACE_PANEL))
             .child(file_icon(&name))
             .child(
                 div()
@@ -7866,16 +7827,16 @@ impl Shell {
             );
         }
         header = header.child(close);
-        let mut panel = div().flex().flex_col().flex_1().min_h_0().min_w_0().child(header);
+        let mut content = div().flex().flex_col().flex_1().min_h_0().min_w_0().child(header);
         if let Some(bar) = self.editor_bar_panel(cx) {
-            panel = panel.child(bar);
+            content = content.child(bar);
         }
         match snapshot {
             Snapshot::Loading { .. } => {
-                panel = panel.child(inspector_message("Loading file…", None, role::TEXT_MUTED));
+                content = content.child(inspector_message("Loading file…", None, role::TEXT_MUTED));
             }
             Snapshot::Error { message, .. } => {
-                panel = panel.child(
+                content = content.child(
                     div()
                         .flex()
                         .flex_1()
@@ -7918,7 +7879,7 @@ impl Shell {
             } => {
                 let _ = saving;
                 if let Some(text) = external.clone() {
-                    panel = panel.child(
+                    content = content.child(
                         div()
                             .flex()
                             .flex_none()
@@ -7952,7 +7913,7 @@ impl Shell {
                 if let Some(text) = save_error.clone()
                     && external.as_deref() != Some(text.as_str())
                 {
-                    panel = panel.child(
+                    content = content.child(
                         div()
                             .flex()
                             .flex_none()
@@ -7965,7 +7926,7 @@ impl Shell {
                             .child(div().flex_1().min_w_0().text_size(px(type_scale::SM)).text_color(color(role::STATUS_ERROR)).child(text)),
                     );
                 }
-                panel = panel
+                content = content
                     .child(
                         div()
                             .flex()
@@ -7986,7 +7947,6 @@ impl Shell {
                             .px(px(12.0))
                             .border_t_1()
                             .border_color(color(role::BORDER))
-                            .bg(color(role::SURFACE_APP))
                             .text_size(px(type_scale::SM))
                             .text_color(color(role::TEXT_MUTED))
                             .child(div().flex_1().min_w_0().truncate().child(rel))
@@ -8008,19 +7968,12 @@ impl Shell {
         let viewport = window.viewport_size().width.as_f32();
         let width = self.editor_panel_width(viewport);
         let handle = self.resize_handle(SidebarEdge::Editor, cx);
-        div()
+        panel()
             .id("editor-panel")
             .debug_selector(|| "editor-panel".to_owned())
-            .relative()
-            .flex()
-            .flex_col()
             .flex_none()
             .w(px(width))
-            .h_full()
-            .bg(color(role::SURFACE_PANEL))
-            .border_l_1()
-            .border_color(color(role::BORDER))
-            .child(panel)
+            .child(content)
             .child(handle)
             .into_any_element()
     }
@@ -8330,7 +8283,6 @@ impl Shell {
             .gap(px(4.0))
             .h(px(FILES_NAV_HEIGHT))
             .px(px(12.0))
-            .bg(color(role::SURFACE_APP))
             .border_t_1()
             .border_color(color(role::BORDER))
             .child(
@@ -8733,7 +8685,7 @@ impl Shell {
             .id("branch-selector")
             .debug_selector(|| "branch-selector".to_owned())
             .absolute()
-            .top(px(theme::HEADER_HEIGHT + 4.0))
+            .top(px(TAB_BAR_HEIGHT + 2.0))
             .left(px(8.0))
             .w(px(276.0))
             .max_h(px(360.0))
@@ -8909,7 +8861,7 @@ impl Shell {
             .flex_none()
             .items_center()
             .gap(px(8.0))
-            .h(px(theme::HEADER_HEIGHT))
+            .h(px(TAB_BAR_HEIGHT))
             .pl(px(14.0))
             .pr(px(6.0))
             .bg(color(role::SURFACE_APP))
@@ -9137,9 +9089,6 @@ impl Shell {
             .flex_none()
             .w(px(width))
             .h_full()
-            .bg(color(role::SURFACE_APP))
-            .border_r_1()
-            .border_color(color(role::BORDER))
             .child(titlebar)
             .child(search_row)
             .child(projects_header)
@@ -9988,12 +9937,11 @@ impl Shell {
             .gap(px(8.0))
             .min_w(px(160.0))
             .max_w(px(226.0))
-            .h_full()
+            .h(px(TAB_HEIGHT))
             .px(px(12.0))
+            .rounded(px(radius::CONTROL))
             .cursor_pointer()
-            .bg(color(if active { role::SURFACE_SELECTED } else { role::SURFACE_APP }))
-            .border_b_2()
-            .border_color(color(if active { role::TEXT } else { role::SURFACE_APP }))
+            .when(active, |tab| tab.bg(color(role::SURFACE_SELECTED)))
             .hover(|style| style.bg(color(if active { role::SURFACE_SELECTED } else { role::SURFACE_HOVER })))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.changes.center_open = true;
@@ -10050,10 +9998,8 @@ impl Shell {
                 .flex()
                 .flex_none()
                 .items_center()
-                .h(px(TAB_BAR_HEIGHT))
-                .bg(color(role::SURFACE_APP))
-                .border_b_1()
-                .border_color(color(role::BORDER));
+                .gap(px(2.0))
+                .h(px(TAB_BAR_HEIGHT));
             if self.sidebar_collapsed {
                 bar = bar.child(self.tab_bar_sidebar_toggle(cx));
             }
@@ -10109,11 +10055,9 @@ impl Shell {
             let mut bar = div()
                 .flex()
                 .flex_none()
-                .items_stretch()
-                .h(px(TAB_BAR_HEIGHT))
-                .bg(color(role::SURFACE_APP))
-                .border_b_1()
-                .border_color(color(role::BORDER));
+                .items_center()
+                .gap(px(2.0))
+                .h(px(TAB_BAR_HEIGHT));
             if self.sidebar_collapsed {
                 bar = bar.child(self.tab_bar_sidebar_toggle(cx));
             }
@@ -10138,8 +10082,6 @@ impl Shell {
                 .child(Self::window_controls());
         }
         let viewport = window.viewport_size().width.as_f32();
-        let files_width = if self.files_panel_visible(viewport) { self.inspector_width(viewport) } else { 0.0 };
-        let editor_width = if self.editor_panel_visible(viewport) { self.editor_panel_width(viewport) } else { 0.0 };
         let sidebar_width = if self.sidebar_collapsed { 0.0 } else { self.sidebar_width(viewport) };
         let sidebar_toggle_width = if self.sidebar_collapsed { 36.0 } else { 0.0 };
         let changes_width = if changes_center_open { 160.0 } else { 0.0 };
@@ -10148,8 +10090,6 @@ impl Shell {
         let right_controls_width = 86.0 + 28.0 + 138.0 + 8.0;
         let available = (viewport
             - sidebar_width
-            - editor_width
-            - files_width
             - sidebar_toggle_width
             - changes_width
             - right_controls_width)
@@ -10162,11 +10102,9 @@ impl Shell {
         let mut bar = div()
             .flex()
             .flex_none()
-            .items_stretch()
-            .h(px(TAB_BAR_HEIGHT))
-            .bg(color(role::SURFACE_APP))
-            .border_b_1()
-            .border_color(color(role::BORDER));
+            .items_center()
+            .gap(px(2.0))
+            .h(px(TAB_BAR_HEIGHT));
         if self.sidebar_collapsed {
             bar = bar.child(self.tab_bar_sidebar_toggle(cx));
         }
@@ -10181,17 +10119,16 @@ impl Shell {
                 div()
                     .id(SharedString::from(format!("tab-{tab_id}")))
                     .flex()
-                    .flex_none()
+                    .flex_initial()
                     .items_center()
                     .gap(px(8.0))
                     .min_w(px(118.0))
                     .max_w(px(226.0))
-                    .h_full()
+                    .h(px(TAB_HEIGHT))
                     .px(px(12.0))
+                    .rounded(px(radius::CONTROL))
                     .cursor_pointer()
-                    .bg(color(if active { role::SURFACE_SELECTED } else { role::SURFACE_APP }))
-                    .border_b_2()
-                    .border_color(color(if active { role::TEXT } else { role::SURFACE_APP }))
+                    .when(active, |tab| tab.bg(color(role::SURFACE_SELECTED)))
                     .hover(|style| style.bg(color(if active { role::SURFACE_SELECTED } else { role::SURFACE_HOVER })))
                     .on_click(cx.listener(move |this, _, window, cx| this.select_tab(&space_for_select, &tab_id, window, cx)))
                     .child(
@@ -10277,7 +10214,7 @@ impl Shell {
             .id("tab-menu")
             .absolute()
             .top(px(TAB_BAR_HEIGHT + 2.0))
-            .right(px(self.files_panel_width() + 8.0))
+            .right(px(150.0))
             .w(px(230.0))
             .max_h(px(320.0))
             .overflow_y_scroll()
@@ -10344,13 +10281,8 @@ impl Shell {
             Some(program) => format!("{label} · {program}"),
             None => label.clone(),
         };
-        let title_color = if focused && kind == AgentIconKind::Claude {
-            color(role::TEXT)
-        } else if focused {
-            color(role::TEXT)
-        } else {
-            color(role::TEXT_SECONDARY)
-        };
+        // With a single pane there is nothing to tell apart.
+        let split = self.workspace.active_tab().is_some_and(|(_, tab)| matches!(tab.shown_root(), PaneNode::Split { .. }));
         let space_for_focus = space_id.to_owned();
         let tab_for_focus = tab_id.to_owned();
         let pane_for_focus = pane_id.to_owned();
@@ -10388,17 +10320,11 @@ impl Shell {
                 .hover(|style| style.bg(color(role::SURFACE_HOVER)))
                 .child(icons::icon(icon, size, size, color(role::TEXT_SECONDARY)))
         };
-        div()
+        panel()
             .id(SharedString::from(format!("pane-{pane_id}")))
-            .flex()
-            .flex_col()
             .flex_1()
-            .min_w_0()
-            .min_h_0()
-            .h_full()
             .bg(color(role::SURFACE_TERMINAL))
-            .border_1()
-            .border_color(color(role::BORDER))
+            .when(split && focused, |pane| pane.border_color(color(role::BORDER_STRONG)))
             .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| this.focus_pane(&space_for_focus, &tab_for_focus, &pane_for_focus, window, cx)))
             .child(
                 div()
@@ -10409,9 +10335,6 @@ impl Shell {
                     .h(px(theme::HEADER_HEIGHT))
                     .pl(px(14.0))
                     .pr(px(if reserve_files_button { 10.0 + FILES_REOPEN_RESERVED_RIGHT } else { 10.0 }))
-                    .bg(color(role::SURFACE_PANEL))
-                    .border_b_1()
-                    .border_color(color(role::BORDER))
                     .child(
                         div()
                             .flex_none()
@@ -10428,7 +10351,7 @@ impl Shell {
                             .truncate()
                             
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(title_color)
+                            .text_color(color(if focused { role::TEXT } else { role::TEXT_MUTED }))
                             .child(title),
                     )
                     .child(
@@ -10453,7 +10376,11 @@ impl Shell {
                         })),
                     ),
             )
-            .child(body)
+            // The inset keeps the terminal's own background off the corners.
+            .child(div().flex().flex_1().min_w_0().min_h_0().px(px(4.0)).pb(px(4.0)).child(body))
+            .when(split && !focused, |pane| {
+                pane.child(div().absolute().inset_0().rounded(px(PANEL_INNER_RADIUS)).bg(rgba(role::SURFACE_APP << 8 | INACTIVE_PANE_DIM)))
+            })
             .into_any_element()
     }
 
@@ -10495,52 +10422,16 @@ impl Shell {
                         };
                         let space_for_drag = space_id.to_owned();
                         let tab_for_drag = tab_id.to_owned();
-                        // A 7 px hit area over a 3 px line, with 2 px overlapping each
-                        // neighbor so the visible layout keeps the 3 px divider.
+                        // The gap itself is the handle, widened by 2 px over each neighbor.
                         let group = SharedString::from(format!("split-divider-{space_id}-{tab_id}-{split_id}-{index}"));
-                        let line_group = group.clone();
-                        let line = if is_row {
-                            div()
-                                .flex_none()
-                                .w(px(3.0))
-                                .h_full()
-                                .mx_auto()
-                                .bg(color(role::BORDER))
-                                .group_hover(line_group, |style| style.bg(color(role::BORDER_STRONG)))
-                        } else {
-                            div()
-                                .flex_none()
-                                .h(px(3.0))
-                                .w_full()
-                                .my_auto()
-                                .bg(color(role::BORDER))
-                                .group_hover(line_group, |style| style.bg(color(role::BORDER_STRONG)))
-                        };
+                        let dragging = self.pane_drag.as_ref().is_some_and(|drag| drag.split_id == split_id && drag.index == index);
+                        let line = gap_line(group.clone(), dragging);
+                        let hit = px(theme::PANEL_GAP + 4.0);
+                        let divider = div().group(group).id(("split-divider", index)).flex().flex_none().justify_center();
                         let mut divider = if is_row {
-                            div()
-                                .group(group)
-                                .id(("split-divider", index))
-                                .flex()
-                                .flex_none()
-                                .w(px(7.0))
-                                .h_full()
-                                .ml(px(-2.0))
-                                .mr(px(-2.0))
-                                .cursor_col_resize()
-                                .child(line)
+                            divider.w(hit).h_full().mx(px(-2.0)).cursor_col_resize().child(line.w(px(2.0)).h_full())
                         } else {
-                            div()
-                                .group(group)
-                                .id(("split-divider", index))
-                                .flex()
-                                .flex_col()
-                                .flex_none()
-                                .h(px(7.0))
-                                .w_full()
-                                .mt(px(-2.0))
-                                .mb(px(-2.0))
-                                .cursor_row_resize()
-                                .child(line)
+                            divider.flex_col().h(hit).w_full().my(px(-2.0)).cursor_row_resize().child(line.h(px(2.0)).w_full())
                         };
                         divider = divider.debug_selector(|| "split-divider".to_owned());
                         divider = divider.on_mouse_down(
@@ -10578,13 +10469,8 @@ impl Shell {
                 .active_project_id()
                 .and_then(|id| self.workspace.project(&id).map(|project| project.name.clone()))
                 .unwrap_or_else(|| "Project".to_owned());
-            div()
-                .flex()
+            panel()
                 .flex_1()
-                .min_w_0()
-                .h_full()
-                .flex()
-                .flex_col()
                 .items_center()
                 .justify_center()
                 .gap_2()
@@ -10605,17 +10491,11 @@ impl Shell {
                 .min_w_0()
                 .min_h_0()
                 .h_full()
-                .p(px(2.0))
                 .child(self.render_pane_node(&space.id, &tab.id, &shown, focused.as_deref(), reserve_files_button, cx))
                 .into_any_element()
         } else {
-            div()
-                .flex()
+            panel()
                 .flex_1()
-                .min_w_0()
-                .h_full()
-                .flex()
-                .flex_col()
                 .items_center()
                 .justify_center()
                 .gap_2()
@@ -10628,7 +10508,7 @@ impl Shell {
         if files_visible {
             self.sync_files_panel(window, cx);
         }
-        let mut body = div().flex().flex_1().min_h_0().min_w_0().relative().child(center);
+        let mut body = div().flex().flex_1().min_h_0().min_w_0().relative().gap(px(theme::PANEL_GAP)).px(px(theme::PANEL_GAP)).child(center);
         if editor_visible {
             body = body.child(self.open_file_panel(window, cx));
         }
@@ -10645,7 +10525,6 @@ impl Shell {
             .flex_1()
             .min_w_0()
             .h_full()
-            .bg(color(role::SURFACE_TERMINAL))
             .children(banner)
             .child(tab_bar)
             .child(body)
@@ -12282,10 +12161,7 @@ impl Shell {
             .gap_2()
             .h(px(theme::STATUS_HEIGHT))
             .px_3()
-            .bg(color(role::SURFACE_RAISED))
-            .border_t_1()
-            .border_color(color(role::BORDER))
-            
+            .text_size(px(type_scale::SM))
             .text_color(color(role::TEXT_SECONDARY))
             .child(terminals)
             .children(project.map(|project| div().min_w_0().truncate().child(format!("· {project}"))))
@@ -12932,6 +12808,7 @@ impl Render for Shell {
             .size_full()
             .flex()
             .flex_col()
+            .bg(color(role::SURFACE_APP))
             .font_family(theme::UI_FONT)
             .text_size(px(type_scale::MD))
             .line_height(relative(theme::UI_LINE_HEIGHT))
@@ -12967,18 +12844,27 @@ impl Render for Shell {
     }
 }
 
+/// The mark a gap shows while it can be dragged.
+fn gap_line(group: impl Into<SharedString>, active: bool) -> Div {
+    div()
+        .flex_none()
+        .rounded(px(1.0))
+        .when(active, |line| line.bg(color(role::BORDER_STRONG)))
+        .group_hover(group, |style| style.bg(color(role::BORDER_STRONG)))
+}
+
 fn clamp_sidebar_width(width: f32, viewport: f32) -> f32 {
     let max = SIDEBAR_MAX_WIDTH.min((viewport - CENTER_MIN_WIDTH).max(SIDEBAR_MIN_WIDTH));
     width.clamp(SIDEBAR_MIN_WIDTH, max)
 }
 
 fn clamp_inspector_width(width: f32, viewport: f32, sidebar: f32) -> f32 {
-    let max = INSPECTOR_MAX_WIDTH.min((viewport - sidebar - CENTER_MIN_WIDTH).max(INSPECTOR_MIN_WIDTH));
+    let max = INSPECTOR_MAX_WIDTH.min((viewport - sidebar - CENTER_MIN_WIDTH - 3.0 * theme::PANEL_GAP).max(INSPECTOR_MIN_WIDTH));
     width.clamp(INSPECTOR_MIN_WIDTH, max)
 }
 
 fn clamp_editor_width(width: f32, viewport: f32, sidebar: f32, inspector: f32) -> f32 {
-    let max = EDITOR_MAX_WIDTH.min((viewport - sidebar - inspector - CENTER_MIN_WIDTH).max(EDITOR_MIN_WIDTH));
+    let max = EDITOR_MAX_WIDTH.min((viewport - sidebar - inspector - CENTER_MIN_WIDTH - 4.0 * theme::PANEL_GAP).max(EDITOR_MIN_WIDTH));
     width.clamp(EDITOR_MIN_WIDTH, max)
 }
 
@@ -13182,14 +13068,26 @@ mod tests {
         cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
         shell.read_with(cx, |shell, _| {
             assert!(shell.sidebar_drag.is_none());
-            assert_eq!(shell.files_panel_width(), 320.0, "Files panel grew to 320 px");
-            assert_eq!(shell.inspector_width(1440.0), 320.0);
+            assert_eq!(shell.inspector_width(1440.0), 400.0, "the inspector grew by the drag");
         });
         assert_eq!(clamp_sidebar_width(50.0, 1440.0), 180.0);
         assert_eq!(clamp_sidebar_width(900.0, 1440.0), 420.0);
         assert_eq!(clamp_inspector_width(50.0, 1440.0, 288.0), 200.0);
         assert_eq!(clamp_inspector_width(900.0, 1440.0, 288.0), 720.0);
-        assert_eq!(clamp_inspector_width(900.0, 1000.0, 288.0), 392.0, "the center keeps at least 320 px");
+        assert_eq!(clamp_inspector_width(900.0, 1000.0, 288.0), 374.0, "the center keeps at least 320 px");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    fn switching_inspector_panels_keeps_the_layout_still(cx: &mut TestAppContext) {
+        let (_shell, cx, dir) = files_shell(cx, "stable-width");
+        let edge = cx.debug_bounds("inspector-resize").expect("inspector edge");
+        for panel in ["files-nav-changes", "files-nav-search", "files-nav-files"] {
+            click(cx, panel);
+            cx.run_until_parked();
+            draw(cx);
+            assert_eq!(cx.debug_bounds("inspector-resize").expect("inspector edge"), edge, "{panel} moved the inspector");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -13894,10 +13792,10 @@ mod tests {
         cx.run_until_parked();
         shell.read_with(cx, |shell, _| {
             assert!(matches!(shell.files.open_file, Some(OpenFileView::Ready(_))));
-            assert_eq!(shell.files_panel_width(), 240.0, "the Files tree keeps its own width");
+            assert_eq!(shell.inspector_width(1440.0), 320.0, "opening a file leaves the inspector alone");
             assert_eq!(shell.files.mode, InspectorMode::Files);
             let width = shell.editor_panel_width(1280.0);
-            assert!((400.0..=520.0).contains(&width), "editor dock width is {width}");
+            assert!((360.0..=520.0).contains(&width), "editor dock width is {width}");
         });
         assert!(cx.debug_bounds("file-row-src").is_some(), "Files tree stays visible beside the editor");
         assert!(cx.debug_bounds("editor-panel").is_some(), "editor opens in its own dock");
@@ -14232,8 +14130,8 @@ mod tests {
             let Some(OpenFileView::Ready(file)) = &shell.files.open_file else { panic!("file opened") };
             assert_eq!(file.language, "rust");
             assert_eq!(file.editor.read(cx).language_name().as_ref(), "rust");
-            assert_eq!(shell.files_panel_width(), 240.0);
-            shell.editor_panel_width(1280.0)
+            assert_eq!(shell.inspector_width(1440.0), 320.0);
+            shell.editor_panel_width(1440.0)
         });
         cx.update(|_, app| crate::keys::install(app));
         cx.simulate_keystrokes("ctrl-f");
@@ -14303,7 +14201,7 @@ mod tests {
         cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
         shell.read_with(cx, |shell, _| {
             assert!(shell.sidebar_drag.is_none());
-            assert!(shell.editor_panel_width(1280.0) < before_width, "dragging right narrows the editor dock");
+            assert!(shell.editor_panel_width(1440.0) < before_width, "dragging right narrows the editor dock");
         });
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -14373,7 +14271,7 @@ mod tests {
         let (shell, cx, dir) = changes_shell(cx, "panel");
         shell.read_with(cx, |shell, _| {
             assert_eq!(shell.files.mode, InspectorMode::Changes);
-            assert_eq!(shell.inspector_width(1400.0), 320.0, "Changes inspector defaults to 320");
+            assert_eq!(shell.inspector_width(1400.0), 320.0, "Changes shares the inspector width");
             let repo = shell.changes.status.as_ref().expect("repository status");
             assert_eq!(repo.staged_count(), 1);
             assert_eq!(repo.unstaged_count(), 2);

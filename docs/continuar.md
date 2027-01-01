@@ -10,8 +10,8 @@ Documentos + spike + **Corte 1** + **Corte 2**, y seguir por cortes sin pedir co
 
 Cinco fases, un PR por fase. El estilo cubre toda la app, no solo las pantallas del mock-up: proyectos y folders, panel Files, editor, búsqueda, Changes e historial, panel de links, menús, diálogos, ajustes, notas, máquinas y notificaciones.
 
-1. **Base**: Inter, cuatro tamaños, tres radios, espacios y colores por rol. En `feat/visual-foundation`; reglas en [decisiones.md](decisiones.md), sección "Color y tipografía".
-2. **Paneles**: separación de 6 px, radio 10, pane activo más claro, un solo ancho de inspector y terminal con interlineado 1.3.
+1. **Base**: Inter, cuatro tamaños, tres radios, espacios y colores por rol. Integrada en `develop` (PR #36); reglas en [decisiones.md](decisiones.md), sección "Color y tipografía".
+2. **Paneles**: separación de 6 px, radio 10, pane activo más claro, un solo ancho de inspector y terminal con interlineado 1.3. En `feat/panel-layout`.
 3. **Controles**: variantes de botón con hover, pulsado, foco y deshabilitado; objetivos de 28 px; tooltips con atajo; interruptores reales.
 4. **Navegación**: sidebar sin tarjeta anidada, aviso "Needs input", pestañas Files/Changes/Search arriba del inspector, menú propio del pane, atajos y resumen de agentes en la barra de estado.
 5. **Revisión**: capturas a 100 % y 150 %, ventana mínima, 1 a 4 panes y pruebas de foco y ancho estable.

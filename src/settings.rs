@@ -75,7 +75,7 @@ impl Default for Settings {
             font_weight_bold: 700,
             font_ligatures: false,
             terminal_rtl: false,
-            terminal_line_height: 1.4,
+            terminal_line_height: 1.3,
             terminal_cell_width: 1.0,
             terminal_scroll_speed: 1.0,
             zoom: 1.0,
